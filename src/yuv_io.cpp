@@ -1,9 +1,10 @@
 #include "pixvqa/yuv_io.hpp"
 
-#include <cctype>
 #include <cerrno>
+#include <charconv>
 #include <cstring>
 #include <stdexcept>
+#include <string_view>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -97,36 +98,38 @@ bool YuvReader::read_frame(Frame& out) {
 bool parse_size(const std::string& s, int& w, int& h) {
   const auto x = s.find('x');
   if (x == std::string::npos) return false;
-  try {
-    w = std::stoi(s.substr(0, x));
-    h = std::stoi(s.substr(x + 1));
-  } catch (...) {
-    return false;
-  }
-  return w > 0 && h > 0;
+  const auto parse_dimension = [](std::string_view text, int& value) {
+    const char* end = text.data() + text.size();
+    const auto result = std::from_chars(text.data(), end, value);
+    return result.ec == std::errc{} && result.ptr == end && value > 0;
+  };
+  const std::string_view text(s);
+  int width, height;
+  if (!parse_dimension(text.substr(0, x), width) ||
+      !parse_dimension(text.substr(x + 1), height)) return false;
+  w = width;
+  h = height;
+  return true;
 }
 
 bool parse_format(const std::string& s, ChromaFormat& chroma, int& bit_depth) {
-  std::string t = s;
-  for (char& c : t) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-  bit_depth = 10;
-  auto colon = t.find(':');
-  if (colon != std::string::npos) {
-    const std::string bits = t.substr(colon + 1);
-    size_t idx = 0;
-    try {
-      bit_depth = std::stoi(bits, &idx);
-    } catch (...) {
-      return false;
-    }
-    if (idx != bits.size()) return false;
-    t = t.substr(0, colon);
+  const std::string_view text(s);
+  const auto colon = text.find(':');
+  int depth = 10;
+  if (colon != std::string_view::npos) {
+    const auto bits = text.substr(colon + 1);
+    if (bits == "8") depth = 8;
+    else if (bits != "10") return false;
   }
-  if (t.find("444") != std::string::npos) chroma = ChromaFormat::YUV444;
-  else if (t.find("422") != std::string::npos) chroma = ChromaFormat::YUV422;
-  else if (t.find("420") != std::string::npos) chroma = ChromaFormat::YUV420;
+  auto format = text.substr(0, colon);
+  // Preserve the case-insensitive planar suffix and the bare chroma shorthand.
+  if (!format.empty() && (format.back() == 'p' || format.back() == 'P')) format.remove_suffix(1);
+  if (format == "420") chroma = ChromaFormat::YUV420;
+  else if (format == "422") chroma = ChromaFormat::YUV422;
+  else if (format == "444") chroma = ChromaFormat::YUV444;
   else return false;
-  return bit_depth == 8 || bit_depth == 10;
+  bit_depth = depth;
+  return true;
 }
 
 }  // namespace pixvqa
