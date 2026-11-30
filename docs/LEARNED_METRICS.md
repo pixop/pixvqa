@@ -82,6 +82,8 @@ CVQA-HDR-NR and SimpleVQA use the pinned FFmpeg BGR24 playback decoder, without 
 
 A full capture validates the decoder's exit status and exact byte count on the final expected frame. Partial frames, unreconciled count discrepancies, probe errors and nonzero decoder exits fail closed rather than padding a failed decode. Explicit frame-limited reads still release early. The temporal midpoint formula is unchanged.
 
+The shared decoder uses the coded orientation, as native metrics do. Container display rotation is not applied to the pixels being scored.
+
 Regression: `python scripts/test_ffmpeg_bgr_capture.py` in the learned environment with an encoder-capable host FFmpeg (set `PIXVQA_TEST_FIXTURE_FFMPEG` if needed). The regular full QA suite also runs the synthetic edit-list case with its host FFmpeg pair; the hosted CPU workflow runs the decoder contracts without models.
 
 ## Concurrent jobs

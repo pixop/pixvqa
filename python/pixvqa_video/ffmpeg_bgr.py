@@ -109,8 +109,10 @@ class FFmpegCapture:
             ffprobe, source, self.advertised_frame_count,
             (meta.get("format") or {}).get("format_name"),
         )
+        # ffprobe reports coded dimensions. Keep raw BGR frames in that same
+        # orientation, matching native decoding, rather than reshaping rotated pixels.
         self._command = [
-            ffmpeg, "-hide_banner", "-loglevel", "error", "-xerror", "-nostdin",
+            ffmpeg, "-hide_banner", "-loglevel", "error", "-xerror", "-nostdin", "-noautorotate",
             "-threads", "1", "-i", source, "-map", "0:v:0",
             "-an", "-sn", "-dn", "-fps_mode", "passthrough",
             "-pix_fmt", "bgr24", "-f", "rawvideo", "-",
