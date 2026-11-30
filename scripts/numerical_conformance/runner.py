@@ -20,7 +20,7 @@ from .environment import Environment, bin_runnable, discover
 from .fixtures import ensure_all_families
 from .metric_caps import GROUP_METRICS, includes_cvqa, includes_learned, includes_native
 from .metric_fields import baseline_case_entry, read_field, required_fields_for_case, write_selected_fields_to_row
-from .parse_metrics import parse_run
+from .parse_metrics import frame_count_problem, parse_run
 from .provenance import build_provenance
 from .registry import Scenario, incompatible_reason, not_applicable_reason, resolve_media_paths
 from .tolerances import close
@@ -143,10 +143,8 @@ def build_cases(profile: Profile) -> list[NumericalCase]:
 
 def _validate_parsed(case: NumericalCase, parsed, invoke, proc) -> str | None:
     if invoke.expected_frames is not None and includes_native(case.metric):
-        if parsed.total_frames is None:
-            return f"expected {invoke.expected_frames} native frames, missing Total frames summary"
-        if parsed.total_frames != invoke.expected_frames:
-            return f"expected {invoke.expected_frames} frames, got {parsed.total_frames}"
+        if problem := frame_count_problem(parsed.total_frames, invoke.expected_frames):
+            return problem
 
     required = required_fields_for_case(case.metric, case.family)
     for field in required:

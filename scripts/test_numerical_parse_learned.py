@@ -26,6 +26,21 @@ def test_native_total_frames() -> None:
     assert parsed.psnr_avg == 40.0
 
 
+def test_native_total_frames_requires_one_complete_stdout_line() -> None:
+    assert parse_run("Total frames: 5  native fps:1.00  evaluation fps:1.00\n", "", 0).total_frames == 5
+    assert parse_run("", "Total frames:5\n", 0).total_frames is None
+    for stdout in (
+        "decoder note: Total frames:5\n",
+        "Total frames:\n5\n",
+        "Total frames:5oops\n",
+        "Total frames:5.0\n",
+        "Total frames:5\nTotal frames:2\n",
+        "Total frames:5\nTotal frames:5\n",
+        "Total frames:5\nTotal frames:unknown\n",
+    ):
+        assert parse_run(stdout, "", 0).total_frames is None, stdout
+
+
 def test_cvqa_json_quality() -> None:
     stdout = (
         '{"metric":"cvqa-hdr-nr","quality_score":7.41,'
@@ -146,6 +161,8 @@ def main() -> int:
     print("OK   cvvdp-json-no-total-frames")
     test_native_total_frames()
     print("OK   native-total-frames")
+    test_native_total_frames_requires_one_complete_stdout_line()
+    print("OK   native-total-frames-unique-stdout")
     test_cvqa_json_quality()
     print("OK   cvqa-json-quality")
     test_cvqa_mixed_summary_line()
