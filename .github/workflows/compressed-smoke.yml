@@ -1,0 +1,66 @@
+name: Compressed Input Smoke
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'include/**'
+      - 'Makefile'
+      - 'build_decode.sh'
+      - 'install_pixvqa.sh'
+      - 'scripts/deps_layout.sh'
+      - 'scripts/libvmaf_flags.sh'
+      - 'scripts/make_config.sh'
+      - 'scripts/run_qa.py'
+      - 'scripts/qa/**'
+      - '.github/workflows/compressed-smoke.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: compressed-smoke-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  swdec:
+    name: SDR and PQ software decode parity
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install tools and fixture encoder
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg g++ make python3
+
+      - name: Build pinned FFmpeg libraries (H.264 and HEVC only)
+        run: |
+          git clone --depth 1 --branch n8.1.3 https://github.com/FFmpeg/FFmpeg.git "$RUNNER_TEMP/ffmpeg"
+          cd "$RUNNER_TEMP/ffmpeg"
+          # Match the revision in install_pixvqa.sh. This is only a smoke build.
+          test "$(git rev-parse HEAD)" = 1041abdc962f4cc4f394aa8de9dc5236c0c3b9e7
+          ./configure --prefix="$RUNNER_TEMP/ffmpeg-install" \
+            --enable-shared --disable-static --disable-everything --disable-autodetect \
+            --disable-programs --disable-doc --disable-avdevice --disable-avfilter \
+            --disable-swresample --disable-swscale --disable-x86asm \
+            --enable-decoder=h264,hevc --enable-parser=h264,hevc \
+            --enable-demuxer=mov --enable-protocol=file
+          make -j"$(nproc)"
+          make install
+
+      - name: Build PixVQA software decoder
+        run: FFMPEG_PREFIX="$RUNNER_TEMP/ffmpeg-install" make -j"$(nproc)" swdec
+
+      - name: Compare fixture decodes against distribution FFmpeg
+        run: python3 scripts/run_qa.py --profile compressed-smoke --cpu build/swdec/pixvqa
+
+      - name: Upload smoke report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa-compressed-smoke
+          path: reports/qa/compressed-smoke.*

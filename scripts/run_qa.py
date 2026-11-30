@@ -2,6 +2,7 @@
 """Run a PixVQA QA profile.
 
     python3 scripts/run_qa.py --profile smoke
+    python3 scripts/run_qa.py --profile compressed-smoke --cpu build/swdec/pixvqa
     python3 scripts/run_qa.py --profile full
     python3 scripts/run_qa.py --profile hardware
 
@@ -31,6 +32,8 @@ from qa.inventory import build_inventory
 def selected(case, profile: str) -> bool:
     if profile == "smoke":
         return "smoke" in case.profiles
+    if profile == "compressed-smoke":
+        return "compressed-smoke" in case.profiles
     if profile == "full":
         return "smoke" in case.profiles or "full" in case.profiles
     if profile == "hardware":
@@ -162,7 +165,7 @@ def companion_binaries(root: Path, primary: Path) -> tuple[Path, Path]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="PixVQA QA profiles")
-    parser.add_argument("--profile", required=True, choices=("smoke", "full", "hardware"))
+    parser.add_argument("--profile", required=True, choices=("smoke", "compressed-smoke", "full", "hardware"))
     parser.add_argument("--output-dir", type=Path, default=ROOT / "reports" / "qa")
     parser.add_argument(
         "--cpu",
@@ -179,6 +182,9 @@ def main() -> int:
 
     all_cases = cli_cases() + media_cases()
     chosen = [case for case in all_cases if selected(case, args.profile)]
+    if not chosen:
+        print(f"no QA cases for profile {args.profile}", file=sys.stderr)
+        return 2
     ids = [case.id for case in chosen]
     if len(ids) != len(set(ids)):
         print("duplicate case id", file=sys.stderr)
