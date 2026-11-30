@@ -8,11 +8,55 @@ from __future__ import annotations
 
 import json
 import os
+import select
 import subprocess
+import threading
 from fractions import Fraction
 
 from pixvqa_video.ffmpeg_bins import FFmpegBinError, resolve_ffmpeg_bin, resolve_ffprobe_bin
 from pixvqa_video.frame_count import probe_checked, resolve_presentation_frame_count
+
+
+_STDERR_TAIL_BYTES = 8192
+
+
+class _DecoderStderr:
+    """Continuously drain the child while retaining only its diagnostic tail."""
+
+    def __init__(self, stream):
+        self._fd = stream.fileno()
+        os.set_blocking(self._fd, False)
+        self._tail = bytearray()
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._drain, daemon=True)
+        self._thread.start()
+
+    def _read_chunk(self):
+        chunk = os.read(self._fd, 4096)
+        self._tail.extend(chunk)
+        del self._tail[:-_STDERR_TAIL_BYTES]
+        return bool(chunk)
+
+    def _drain(self):
+        poll = select.poll()
+        poll.register(self._fd, select.POLLIN)
+        try:
+            while not self._stop.is_set():
+                if poll.poll(100) and not self._read_chunk():
+                    return
+            # The decoder has exited. Pick up buffered diagnostics, but bound
+            # cleanup even if a wrapper's descendant inherited its stderr.
+            for _ in range(16):
+                if not self._read_chunk():
+                    break
+        except OSError:
+            pass
+
+    def finish(self):
+        self._stop.set()
+        self._thread.join()
+        tail = self._tail.decode("utf-8", errors="replace").strip()
+        return f"\nFFmpeg stderr (tail):\n{tail}" if tail else ""
 
 
 class FFmpegCapture:
@@ -20,6 +64,7 @@ class FFmpegCapture:
 
     def __init__(self, path=None, *args):
         self._proc = None
+        self._stderr = None
         self._width = 0
         self._height = 0
         self._frames = 0
@@ -90,6 +135,23 @@ class FFmpegCapture:
             cv2.CAP_PROP_FRAME_HEIGHT: float(self._height),
         }.get(prop, 0.0)
 
+    def _close_stderr(self, proc):
+        stderr, self._stderr = self._stderr, None
+        try:
+            return stderr.finish() if stderr is not None else ""
+        finally:
+            if proc.stderr is not None:
+                proc.stderr.close()
+
+    def _wait_for_decode(self):
+        proc = self._proc
+        assert proc is not None and proc.stdout is not None
+        status = proc.wait()
+        proc.stdout.close()
+        diagnostics = self._close_stderr(proc)
+        self._proc = None
+        return status, diagnostics
+
     def _finish_decode(self):
         """Validate completion even when the caller reads exactly the count."""
         proc = self._proc
@@ -99,29 +161,33 @@ class FFmpegCapture:
             # Do NOT wait while the child can still be writing to a full pipe.
             self.release()
             raise RuntimeError("FFmpegCapture decoded more frames than the presentation count")
-        status = proc.wait()
-        proc.stdout.close()
-        self._proc = None
+        status, diagnostics = self._wait_for_decode()
         if status != 0:
             self._released = True
-            raise RuntimeError(f"FFmpegCapture decoder failed at EOF (exit={status})")
+            raise RuntimeError(f"FFmpegCapture decoder failed at EOF (exit={status}){diagnostics}")
 
     def read(self):
         if not self.isOpened() or self._read_frames >= self._frames:
             return False, None
         if self._proc is None:
             self._proc = subprocess.Popen(
-                self._command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+                self._command, stdout=subprocess.PIPE, stderr=subprocess.PIPE
             )
+            assert self._proc.stderr is not None
+            try:
+                self._stderr = _DecoderStderr(self._proc.stderr)
+            except Exception:
+                self.release()
+                raise
         assert self._proc.stdout is not None
         size = self._width * self._height * 3
         data = self._proc.stdout.read(size)
         if len(data) != size:
-            status = self._proc.wait()
-            self.release()
+            status, diagnostics = self._wait_for_decode()
+            self._released = True
             raise RuntimeError(
                 f"FFmpegCapture truncated frame {self._read_frames}: "
-                f"expected {size} bytes, got {len(data)} (exit={status})"
+                f"expected {size} bytes, got {len(data)} (exit={status}){diagnostics}"
             )
         self._read_frames += 1
         if self._read_frames == self._frames:
@@ -144,13 +210,16 @@ class FFmpegCapture:
             return
         if proc.stdout is not None:
             proc.stdout.close()
-        if proc.poll() is None:
-            proc.terminate()
-            try:
-                proc.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait()
+        try:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+        finally:
+            self._close_stderr(proc)
 
     def __enter__(self):
         return self

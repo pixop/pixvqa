@@ -32,14 +32,20 @@ CV2 = SimpleNamespace(CAP_PROP_FRAME_COUNT=7, CAP_PROP_FRAME_WIDTH=3,
                       CAP_PROP_FRAME_HEIGHT=4, CAP_PROP_FPS=5)
 
 
-def fake_decoder(frames: int, nbytes: int, exit_code: int = 0) -> FFmpegCapture:
+def fake_decoder(
+    frames: int, nbytes: int, exit_code: int = 0, stderr_code: str = ""
+) -> FFmpegCapture:
     cap = FFmpegCapture()
     cap._width = 2
     cap._height = 2
     cap._frames = frames
     cap._released = False
-    cap._command = [sys.executable, "-c",
-                    f"import sys; sys.stdout.buffer.write(bytes({nbytes})); sys.stdout.flush(); sys.exit({exit_code})"]
+    cap._command = [
+        sys.executable, "-c",
+        "import signal, sys; signal.alarm(10); "
+        f"{stderr_code}"
+        f"sys.stdout.buffer.write(bytes({nbytes})); sys.stdout.flush(); sys.exit({exit_code})",
+    ]
     return cap
 
 
@@ -66,17 +72,32 @@ class PipeContracts(unittest.TestCase):
                 cap.read()
 
     def test_decoder_nonzero_exit_at_boundary_is_failure(self):
-        with fake_decoder(2, 24, 7) as cap:
+        with fake_decoder(2, 24, 7, "sys.stderr.write('EOF error'); ") as cap:
             self.assertTrue(cap.read()[0])
-            with self.assertRaisesRegex(RuntimeError, r"decoder failed at EOF.*exit=7"):
+            with self.assertRaisesRegex(RuntimeError, r"(?s)decoder failed at EOF.*exit=7.*EOF error"):
                 cap.read()
             self.assertFalse(cap.isOpened())
 
     def test_decoder_nonzero_exit_before_boundary_is_failure(self):
-        with fake_decoder(2, 12, 9) as cap:
+        with fake_decoder(2, 12, 9, "sys.stderr.write('invalid decoded data'); ") as cap:
             self.assertTrue(cap.read()[0])
-            with self.assertRaisesRegex(RuntimeError, r"truncated frame 1.*exit=9"):
+            with self.assertRaisesRegex(RuntimeError, r"(?s)truncated frame 1.*exit=9.*invalid decoded data"):
                 cap.read()
+
+    def test_large_stderr_is_drained_and_retains_only_tail(self):
+        # Write more than the pipe capacity before any stdout. The fixture's
+        # alarm avoids a hanging suite if a future change stops draining stderr.
+        emit = ("sys.stderr.buffer.write(b'early marker' + b'x' * 2097152 + "
+                "b'\\nlast decoder error\\n'); sys.stderr.flush(); ")
+        with fake_decoder(2, 12, 9, emit) as cap:
+            self.assertTrue(cap.read()[0])
+            with self.assertRaisesRegex(RuntimeError, r"(?s)truncated frame 1.*exit=9.*last decoder error") as raised:
+                cap.read()
+            diagnostic = str(raised.exception).split("FFmpeg stderr (tail):\n", 1)[1]
+            self.assertNotIn("early marker", diagnostic)
+            self.assertLessEqual(len(diagnostic.encode()), ffmpeg_bgr._STDERR_TAIL_BYTES)
+            self.assertIsNone(cap._stderr)
+            self.assertFalse(cap.isOpened())
 
     def test_extra_frames_do_not_deadlock(self):
         # Output exceeds pipe capacity. Waiting before closing the pipe hangs.
@@ -91,6 +112,7 @@ class PipeContracts(unittest.TestCase):
             self.assertTrue(cap.read()[0])
         self.assertFalse(cap.isOpened())
         self.assertIsNone(cap._proc)
+        self.assertIsNone(cap._stderr)
 
 
 class CountContracts(unittest.TestCase):
@@ -226,6 +248,21 @@ def real_fixtures():
         with FFmpegCapture(str(ordinary)) as early:
             assert early.read()[0]
         print("PASS: ordinary MP4, deterministic pixels, prefix release")
+
+        # Preflight succeeds, but the source disappears before lazy decode.
+        vanished = root / "vanished.mp4"
+        shutil.copyfile(ordinary, vanished)
+        with FFmpegCapture(str(vanished)) as cap:
+            vanished.unlink()
+            try:
+                cap.read()
+            except RuntimeError as exc:
+                assert "truncated frame 0" in str(exc), exc
+                assert "FFmpeg stderr (tail):" in str(exc), exc
+                assert "vanished.mp4" in str(exc), exc
+            else:
+                raise AssertionError("decoder silently accepted a missing input")
+        print("PASS: real FFmpeg failure reports stderr after successful preflight")
 
         source=root/"source.mp4"
         edited=root/"edited.mp4"
