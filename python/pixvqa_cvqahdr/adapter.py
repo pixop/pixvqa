@@ -23,6 +23,7 @@ from pixvqa_cvqahdr.mos_calibration import (
 from pixvqa_device import (
     DEVICE_CHOICES, DeviceError, auto_notice, device_record, peak_rss_bytes, resolve_device,
 )
+from pixvqa_video.stream_selection import VIDEO_ENTRIES, select_video_track
 from pixvqa_video.ffmpeg_bins import resolve_ffprobe_legacy
 
 
@@ -169,8 +170,8 @@ def reject_unsupported_cl(path: str) -> None:
     ffprobe = resolve_ffprobe_legacy("PIXVQA_CVQAHDR_FFPROBE")
     try:
         result = subprocess.run(
-            [ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries",
-             "stream=color_space", "-of", "json", path],
+            [ffprobe, "-v", "error", "-select_streams", "v", "-show_entries",
+             f"stream=color_space:{VIDEO_ENTRIES}", "-of", "json", path],
             capture_output=True, text=True, check=True,
         )
         streams = json.loads(result.stdout).get("streams") or []
@@ -178,7 +179,10 @@ def reject_unsupported_cl(path: str) -> None:
         raise PreflightError(f"could not verify input color matrix with ffprobe: {exc}") from exc
     if not streams:
         raise PreflightError("ffprobe found no video stream for NR input")
-    if streams[0].get("color_space") == "bt2020c":
+    stream = select_video_track(streams)
+    if stream is None:
+        raise PreflightError("ffprobe found no playback video track for NR input")
+    if stream.get("color_space") == "bt2020c":
         raise PreflightError("bt2020c is unsupported by CVQA-HDR-NR (no validated CL conversion)")
 
 

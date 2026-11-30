@@ -14,6 +14,7 @@ import threading
 from fractions import Fraction
 
 from pixvqa_video.ffmpeg_bins import FFmpegBinError, resolve_ffmpeg_bin, resolve_ffprobe_bin
+from pixvqa_video.stream_selection import VIDEO_ENTRIES, select_video_track
 from pixvqa_video.frame_count import probe_checked, resolve_presentation_frame_count
 
 
@@ -90,14 +91,17 @@ class FFmpegCapture:
         except FFmpegBinError as exc:
             raise RuntimeError(str(exc)) from exc
         meta = json.loads(probe_checked(ffprobe, [
-            "-select_streams", "v:0",
-            "-show_entries", "stream=width,height,nb_frames,avg_frame_rate:format=format_name",
+            "-select_streams", "v",
+            "-show_entries", f"stream=index,width,height,nb_frames,avg_frame_rate:format=format_name:{VIDEO_ENTRIES}",
             "-of", "json", source,
         ]))
         streams = meta.get("streams") or []
         if not streams:
             raise ValueError(f"ffprobe found no video stream: {source}")
-        stream = streams[0]
+        stream = select_video_track(streams)
+        if stream is None:
+            raise ValueError(f"ffprobe found no playback video track: {source}")
+        index = stream["index"]
         self._width = int(stream["width"])
         self._height = int(stream["height"])
         self._fps = float(Fraction(stream["avg_frame_rate"]))
@@ -107,11 +111,11 @@ class FFmpegCapture:
         self.advertised_frame_count = None if count in (None, "N/A") else int(count)
         self._frames, self.frame_count_basis = resolve_presentation_frame_count(
             ffprobe, source, self.advertised_frame_count,
-            (meta.get("format") or {}).get("format_name"),
+            (meta.get("format") or {}).get("format_name"), stream=str(index),
         )
         self._command = [
             ffmpeg, "-hide_banner", "-loglevel", "error", "-xerror", "-nostdin",
-            "-threads", "1", "-i", source, "-map", "0:v:0",
+            "-threads", "1", "-i", source, "-map", f"0:{index}",
             "-an", "-sn", "-dn", "-fps_mode", "passthrough",
             "-pix_fmt", "bgr24", "-f", "rawvideo", "-",
         ]

@@ -255,6 +255,22 @@ bool copy_nv12_planar(Frame& out, const VideoFormat& fmt, const AVFrame* sw, std
 }
 #endif
 
+// Match the learned decoder: prefer the first default playback track, then
+// the first playback track. Cover art and timed thumbnails are not video inputs.
+int select_video_track(const AVFormatContext* format) {
+  int first = AVERROR_STREAM_NOT_FOUND;
+  constexpr int excluded = AV_DISPOSITION_ATTACHED_PIC | AV_DISPOSITION_TIMED_THUMBNAILS |
+                           AV_DISPOSITION_STILL_IMAGE;
+  for (unsigned i = 0; i < format->nb_streams; ++i) {
+    const AVStream* stream = format->streams[i];
+    if (stream->codecpar->codec_type != AVMEDIA_TYPE_VIDEO ||
+        (stream->disposition & excluded)) continue;
+    if (first < 0) first = static_cast<int>(i);
+    if (stream->disposition & AV_DISPOSITION_DEFAULT) return static_cast<int>(i);
+  }
+  return first;
+}
+
 std::string pix_name(AVPixelFormat fmt) {
   const char* name = av_get_pix_fmt_name(fmt);
   return name ? name : "unknown";
@@ -278,7 +294,7 @@ bool probe_video_input(const std::string& path, std::string* codec_name) {
   bool video = false;
   if (opened >= 0) {
     const int best = avformat_find_stream_info(fmt, nullptr) >= 0
-                          ? av_find_best_stream(fmt, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0)
+                          ? select_video_track(fmt)
                           : AVERROR_STREAM_NOT_FOUND;
     if (best >= 0) {
       video = true;
@@ -356,7 +372,7 @@ bool probe_one_picture(const std::string& path, CompressedInfo& out, std::string
     err = "failed to reopen the compressed input to detect its picture format";
     return false;
   }
-  const int best = av_find_best_stream(fmt, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
+  const int best = select_video_track(fmt);
   if (best < 0) {
     cleanup();
     err = "compressed input has no video stream";
@@ -468,7 +484,7 @@ bool detect_compressed_info(const std::string& path, CompressedInfo& out, std::s
     err = "failed to read compressed stream information";
     return false;
   }
-  const int best = av_find_best_stream(fmt, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
+  const int best = select_video_track(fmt);
   if (best < 0) {
     avformat_close_input(&fmt);
     av_log_set_level(saved);
@@ -526,7 +542,7 @@ bool probe_stream_hdr(const std::string& path, HdrSide& out, std::string& err) {
     err = "failed to read compressed stream information";
     return false;
   }
-  const int best = av_find_best_stream(fmt, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
+  const int best = select_video_track(fmt);
   if (best < 0) {
     avformat_close_input(&fmt);
     av_log_set_level(saved);
@@ -676,7 +692,7 @@ bool CompressedTestReader::open(const std::string& path, const VideoFormat& expe
     impl_->reset();
     return false;
   }
-  ret = av_find_best_stream(impl_->fmt, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
+  ret = select_video_track(impl_->fmt);
   if (ret < 0) {
     err = impl_->role + " input has no video stream: " + av_error(ret);
     impl_->reset();

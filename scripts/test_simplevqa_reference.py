@@ -36,7 +36,7 @@ def _completed(rc: int, stdout: str = "", stderr: str = "") -> CompletedProcess[
 
 def _ffprobe_json_pair(stream_obj: dict, fmt_obj: dict) -> list[CompletedProcess[str]]:
     return [
-        _completed(0, json.dumps({"streams": [stream_obj]})),
+        _completed(0, json.dumps({"streams": [{"index": 0, **stream_obj}]})),
         _completed(0, json.dumps({"format": fmt_obj})),
     ]
 
