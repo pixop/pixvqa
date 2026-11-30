@@ -108,6 +108,13 @@ Groups interpret samples; they do not convert video pixel values. With `--qcs`, 
 
 Full-reference metrics compare matching frames in presentation order, stopping at the **shorter** input with a warning. Decode/I/O errors, truncated raw frames, and incompatible geometry remain errors. An NR-only invocation ignores `-r`.
 
+For files with multiple video tracks, native metrics, CompressedVQA-HDR-NR and
+SimpleVQA select the first default playback track, or the first playback track
+if none is marked default. Cover art, timed thumbnails and still-image tracks
+are ignored. ColorVideoVDP and HDR-ChipQA require one video stream because
+their upstream readers cannot be told which track to use. Remux the desired
+track into a single-video-stream file before scoring with either metric.
+
 ## Command-Line Options
 
 Common options are listed below. For less frequently used backend, HDR, and compatibility settings, use `./bin/pixvqa --help-advanced` or `./bin/pixvqa --help-hdr`.

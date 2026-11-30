@@ -18,6 +18,7 @@ from pathlib import Path
 from pixvqa_device import (
     DEVICE_CHOICES, DeviceError, auto_notice, device_record, peak_rss_bytes, resolve_device,
 )
+from pixvqa_video.stream_selection import VIDEO_ENTRIES, select_video_track
 from pixvqa_video.ffmpeg_bins import resolve_ffprobe_legacy
 from pixvqa_cvvdp import (
     DISPLAY_MODELS,
@@ -168,9 +169,9 @@ def runtime_metadata() -> dict:
 def probe_video(path: str) -> dict:
     ffprobe = _ffprobe_bin()
     cmd = [
-        ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries",
+        ffprobe, "-v", "error", "-select_streams", "v", "-show_entries",
         "stream=codec_name,profile,width,height,pix_fmt,color_transfer,color_primaries,"
-        "color_space,color_range,nb_frames,duration,r_frame_rate", "-of", "json", path,
+        "color_space,color_range,nb_frames,duration,r_frame_rate:" + VIDEO_ENTRIES, "-of", "json", path,
     ]
     try:
         proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -184,6 +185,9 @@ def probe_video(path: str) -> dict:
         raise AdapterError(f"ffprobe returned invalid JSON for {path}") from exc
     if not streams:
         raise AdapterError(f"no video stream in {path}")
+    # Upstream chooses its own track; do not score a different track silently.
+    if len(streams) != 1 or select_video_track(streams) is None:
+        raise AdapterError("ColorVideoVDP requires exactly one video stream (a playback track); remux the desired track first")
     s = streams[0]
     return {
         "path": path, "codec": s.get("codec_name"), "profile": s.get("profile"),

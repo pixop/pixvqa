@@ -23,6 +23,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
 from pixvqa_video import ffmpeg_bgr, frame_count
+from pixvqa_video.stream_selection import select_video_track
 from pixvqa_video.ffmpeg_bgr import FFmpegCapture
 from pixvqa_cvqahdr.adapter import sampling_plan, sample_schedule
 from pixvqa_simplevqa import adapter as simple
@@ -115,6 +116,29 @@ class PipeContracts(unittest.TestCase):
         self.assertIsNone(cap._stderr)
 
 
+class TrackContracts(unittest.TestCase):
+    def test_default_track_and_fallback_skip_cover_art(self):
+        cover = {"index": 0, "disposition": {"attached_pic": 1, "default": 1}}
+        motion = {"index": 2, "disposition": {"default": 0}}
+        default = {"index": 3, "disposition": {"default": 1}}
+        self.assertIs(select_video_track([cover, motion, default]), default)
+        self.assertIs(select_video_track([cover, motion]), motion)
+        self.assertIsNone(select_video_track([cover]))
+
+    def test_count_cache_is_scoped_to_the_absolute_video_track(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "two.mp4"
+            path.touch()
+            with patch.object(frame_count, "_resolve_count",
+                              side_effect=[(2, "container"), (4, "container")]) as count:
+                for _ in range(2):
+                    self.assertEqual(frame_count.resolve_presentation_frame_count(
+                        "probe", path, 4, "mp4", stream="1")[0], 2)
+                    self.assertEqual(frame_count.resolve_presentation_frame_count(
+                        "probe", path, 4, "mp4", stream="2")[0], 4)
+                self.assertEqual(count.call_count, 2)
+
+
 class CountContracts(unittest.TestCase):
     def test_no_scan_for_known_non_mov(self):
         with patch.object(frame_count, "_mp4_packet_summary") as scan, patch.object(frame_count, "_decoded_count") as decode:
@@ -164,7 +188,7 @@ class CountContracts(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             path=Path(d)/"edit.mp4"
             path.write_bytes(b"x")
-            stream={"nb_frames":"110","avg_frame_rate":"12/1","codec_name":"h264",
+            stream={"index":0,"nb_frames":"110","avg_frame_rate":"12/1","codec_name":"h264",
                     "width":96,"height":64,"color_transfer":"bt709"}
             fmt={"duration":"9.2","format_name":"mov,mp4,m4a,3gp,3g2,mj2"}
             def response(obj):
@@ -227,7 +251,7 @@ def decode_hashes(path, expected_advertised, expected_presented, expected_basis)
         return hashes,fps
 
 
-def real_fixtures():
+def real_fixtures(native=None):
     encoder,host_probe=host_pair()
     host_mode=os.environ.get("PIXVQA_CAPTURE_TEST_HOST")=="1"
     if host_mode:
@@ -248,6 +272,53 @@ def real_fixtures():
         with FFmpegCapture(str(ordinary)) as early:
             assert early.read()[0]
         print("PASS: ordinary MP4, deterministic pixels, prefix release")
+
+        # Different geometry, pixels and counts catch a probe/decode mismatch.
+        # Audio occupies the first container index; the selected video is 0:2.
+        multi = root / "two_tracks.mp4"
+        run_command(encoder, ["-y", "-f", "lavfi", "-i", "sine=d=2",
+                              "-f", "lavfi", "-i", "color=red:s=64x64:r=1:d=2",
+                              "-f", "lavfi", "-i", "color=blue:s=96x64:r=2:d=2",
+                              "-map", "0:a", "-map", "1:v", "-map", "2:v",
+                              "-c:v", "libx264", "-threads", "1", "-pix_fmt", "yuv420p",
+                              "-disposition:v:0", "0", "-disposition:v:1", "default",
+                              str(multi)])
+        with FFmpegCapture(str(multi)) as cap:
+            assert cap.advertised_frame_count == 4
+            for _ in range(4):
+                ok, frame = cap.read()
+                assert ok and frame.shape == (64, 96, 3)
+                assert frame[0, 0, 0] > 200 and frame[0, 0, 2] < 30  # BGR blue
+            assert cap.read() == (False, None)
+        # These upstream readers do not expose a stream selector to PixVQA.
+        from pixvqa_cvvdp import adapter as cvvdp
+        from pixvqa_hdr_chipqa import adapter as chipqa
+        with patch.object(cvvdp, "_ffprobe_bin", return_value=probe):
+            try:
+                cvvdp.probe_video(str(multi))
+            except cvvdp.AdapterError as exc:
+                assert "requires exactly one video stream" in str(exc), exc
+            else:
+                raise AssertionError("ColorVideoVDP accepted ambiguous multi-track input")
+        with patch.object(chipqa, "_resolved_ffprobe", return_value=probe):
+            try:
+                chipqa.inspect_compressed(multi)
+            except chipqa.SetupError as exc:
+                assert "requires exactly one video stream" in str(exc), exc
+            else:
+                raise AssertionError("HDR-ChipQA accepted ambiguous multi-track input")
+        if native is not None:
+            # Compare native PSNR against the raw decoded blue track, not a
+            # second copy of the same ambiguous container.
+            oracle = root / "selected.yuv"
+            run_command(decoder, ["-y", "-i", str(multi), "-map", "0:2",
+                                  "-pix_fmt", "yuv420p", "-f", "rawvideo", str(oracle)])
+            score = subprocess.run(
+                [str(native.resolve()), "--metrics", "psnr", "-r", str(oracle),
+                 "-t", str(multi), "-s", "96x64", "-f", "420p:8", "-v", "0"],
+                capture_output=True, text=True, check=True, timeout=30)
+            assert "Total frames:4" in score.stdout and "999.99" in score.stdout, score.stdout
+        print("PASS: default playback video track, not the first video track")
 
         # Preflight succeeds, but the source disappears before lazy decode.
         vanished = root / "vanished.mp4"
@@ -309,15 +380,16 @@ def real_fixtures():
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--unit-only",action="store_true")
+    parser.add_argument("--native", type=Path, help="Also test the software-decoder PixVQA binary")
     args=parser.parse_args()
     suite=unittest.TestSuite()
-    for cls in (PipeContracts,CountContracts):
+    for cls in (PipeContracts, CountContracts, TrackContracts):
         suite.addTests(unittest.defaultTestLoader.loadTestsFromTestCase(cls))
     result=unittest.TextTestRunner(verbosity=2).run(suite)
     if not result.wasSuccessful() or result.skipped:
         return 1
     if not args.unit_only:
-        real_fixtures()
+        real_fixtures(args.native)
     return 0
 
 

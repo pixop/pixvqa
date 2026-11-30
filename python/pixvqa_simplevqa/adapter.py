@@ -23,6 +23,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+from pixvqa_video.stream_selection import VIDEO_ENTRIES, select_video_track
 from pixvqa_video.ffmpeg_bins import FFmpegBinError, resolve_ffprobe_bin
 from pixvqa_video.frame_count import is_mov_container, resolve_presentation_frame_count
 
@@ -432,9 +433,9 @@ def inspect_video(path: Path, ffprobe: str | None = None) -> dict:
         ffprobe,
         [
             "-select_streams",
-            "v:0",
+            "v",
             "-show_entries",
-            "stream=nb_frames,avg_frame_rate,codec_name,width,height,color_transfer",
+            f"stream=index,nb_frames,avg_frame_rate,codec_name,width,height,color_transfer:{VIDEO_ENTRIES}",
             "-of",
             "json",
             str(path),
@@ -449,9 +450,11 @@ def inspect_video(path: Path, ffprobe: str | None = None) -> dict:
     streams = stream_root.get("streams")
     if not isinstance(streams, list) or not streams:
         raise SetupError("video has no video stream for SimpleVQA preflight")
-    stream = streams[0]
-    if not isinstance(stream, dict):
+    if not all(isinstance(item, dict) for item in streams):
         raise SetupError("ffprobe stream record is not a JSON object")
+    stream = select_video_track(streams)
+    if stream is None:
+        raise SetupError("video has no playback video track for SimpleVQA preflight")
 
     format_proc = _run_ffprobe(
         ffprobe,
@@ -485,9 +488,11 @@ def inspect_video(path: Path, ffprobe: str | None = None) -> dict:
     advertised_frame_count = nb_parsed
     frame_count_basis = "container" if nb_parsed is not None else "duration_estimate"
     if is_mov_container(fmt.get("format_name")):
+        if type(stream.get("index")) is not int:
+            raise SetupError("ffprobe did not identify the selected video track")
         try:
             nb_parsed, frame_count_basis = resolve_presentation_frame_count(
-                ffprobe, path, nb_parsed, fmt.get("format_name"),
+                ffprobe, path, nb_parsed, fmt.get("format_name"), stream=str(stream["index"]),
             )
         except (OSError, ValueError, RuntimeError) as exc:
             raise SetupError(f"could not establish SimpleVQA presentation-frame count: {exc}") from exc

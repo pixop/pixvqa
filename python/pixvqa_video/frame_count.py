@@ -43,10 +43,10 @@ def _positive_count(value: str, label: str) -> int:
     return count
 
 
-def _mp4_packet_summary(ffprobe: str, source: str) -> tuple[int, bool]:
+def _mp4_packet_summary(ffprobe: str, source: str, stream: str) -> tuple[int, bool]:
     """Stream packet flags rather than accumulating a packet list in memory."""
     command = [
-        ffprobe, "-v", "error", "-select_streams", "v:0", "-show_packets",
+        ffprobe, "-v", "error", "-select_streams", stream, "-show_packets",
         "-show_entries", "packet=flags", "-of", "csv=p=0", source,
     ]
     count = 0
@@ -76,28 +76,28 @@ def _mp4_packet_summary(ffprobe: str, source: str) -> tuple[int, bool]:
     return count, discarded
 
 
-def _decoded_count(ffprobe: str, source: str) -> int:
+def _decoded_count(ffprobe: str, source: str, stream: str) -> int:
     return _positive_count(probe_checked(ffprobe, [
-        "-count_frames", "-select_streams", "v:0",
+        "-count_frames", "-select_streams", stream,
         "-show_entries", "stream=nb_read_frames", "-of", "default=nw=1:nk=1", source,
     ]), "decoded frame count")
 
 
 def _resolve_count(ffprobe: str, source: str, advertised: int | None,
-                   mov: bool) -> tuple[int, str]:
+                   mov: bool, stream: str = "v:0") -> tuple[int, str]:
     if advertised is None:
-        return _decoded_count(ffprobe, source), "decoded_count"
+        return _decoded_count(ffprobe, source, stream), "decoded_count"
     if advertised <= 0:
         raise RuntimeError("FFmpegCapture requires a known positive frame count")
     if not mov:
         return advertised, "container"
-    packets, discarded = _mp4_packet_summary(ffprobe, source)
+    packets, discarded = _mp4_packet_summary(ffprobe, source, stream)
     if not discarded and packets == advertised:
         return advertised, "container"
     # Prove the underlying track is complete before treating a playback-count
     # discrepancy as an edit-list effect. Never use ignore_editlist for scoring.
     coded = _positive_count(probe_checked(ffprobe, [
-        "-ignore_editlist", "1", "-count_packets", "-select_streams", "v:0",
+        "-ignore_editlist", "1", "-count_packets", "-select_streams", stream,
         "-show_entries", "stream=nb_read_packets", "-of", "default=nw=1:nk=1", source,
     ]), "unrestricted coded packet count")
     if coded != advertised:
@@ -105,7 +105,7 @@ def _resolve_count(ffprobe: str, source: str, advertised: int | None,
             f"MP4 coded track count mismatch: container={advertised}, "
             f"packets_without_edit_list={coded}"
         )
-    return _decoded_count(ffprobe, source), "mp4_edit_list_decoded_count"
+    return _decoded_count(ffprobe, source, stream), "mp4_edit_list_decoded_count"
 
 
 def _fingerprint(source: str) -> tuple[int, ...] | None:
@@ -120,13 +120,14 @@ def _fingerprint(source: str) -> tuple[int, ...] | None:
 
 @lru_cache(maxsize=32)
 def _cached_count(ffprobe: str, source: str, advertised: int | None,
-                  mov: bool, fingerprint: tuple[int, ...]) -> tuple[int, str]:
-    return _resolve_count(ffprobe, source, advertised, mov)
+                  mov: bool, stream: str, fingerprint: tuple[int, ...]) -> tuple[int, str]:
+    return _resolve_count(ffprobe, source, advertised, mov, stream)
 
 
 def resolve_presentation_frame_count(ffprobe: str, path: str | os.PathLike,
                                      advertised: int | None,
-                                     format_name: str | None) -> tuple[int, str]:
+                                     format_name: str | None, *,
+                                     stream: str = "v:0") -> tuple[int, str]:
     """Return a positive presentation count and its provenance.
 
     The raw MP4 sample count remains available to callers as separate metadata.
@@ -135,12 +136,12 @@ def resolve_presentation_frame_count(ffprobe: str, path: str | os.PathLike,
     source = os.fspath(path)
     mov = is_mov_container(format_name)
     if advertised is not None and not mov:
-        return _resolve_count(ffprobe, source, advertised, mov)
+        return _resolve_count(ffprobe, source, advertised, mov, stream)
     fingerprint = _fingerprint(source)
     if fingerprint is None:
-        return _resolve_count(ffprobe, source, advertised, mov)
+        return _resolve_count(ffprobe, source, advertised, mov, stream)
     source = os.path.abspath(source)
-    count = _cached_count(ffprobe, source, advertised, mov, fingerprint)
+    count = _cached_count(ffprobe, source, advertised, mov, stream, fingerprint)
     if _fingerprint(source) != fingerprint:
         raise RuntimeError("video changed during presentation-frame-count probe")
     return count

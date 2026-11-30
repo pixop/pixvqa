@@ -12,6 +12,7 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from pixvqa_cvqahdr import PINNED_CHECKPOINT_SHA256, PINNED_COMMIT, PINNED_PROFILE_SHA256
+from pixvqa_video.stream_selection import VIDEO_ENTRIES, select_video_track
 from pixvqa_video.ffmpeg_bins import resolve_ffprobe_legacy
 from pixvqa_cvqahdr import cvqa_mos_b08 as mapping
 
@@ -150,9 +151,9 @@ def probe_encoded_geometry(path: str) -> tuple[int, int, str | None]:
                 "-v",
                 "error",
                 "-select_streams",
-                "v:0",
+                "v",
                 "-show_entries",
-                "stream=width,height,color_transfer",
+                f"stream=width,height,color_transfer:{VIDEO_ENTRIES}",
                 "-of",
                 "json",
                 path,
@@ -179,9 +180,11 @@ def probe_encoded_geometry(path: str) -> tuple[int, int, str | None]:
         return 0, 0, "invalid_ffprobe_payload"
     if not streams:
         return 0, 0, "no_video_stream"
-    stream = streams[0]
-    if not isinstance(stream, dict):
+    if not all(isinstance(item, dict) for item in streams):
         return 0, 0, "invalid_ffprobe_payload"
+    stream = select_video_track(streams)
+    if stream is None:
+        return 0, 0, "no_video_stream"
     try:
         width = int(stream.get("width") or 0)
         height = int(stream.get("height") or 0)

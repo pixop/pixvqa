@@ -18,6 +18,7 @@ from pixvqa_hdr_chipqa.inference import (
     resolve_python,
     validate_repo,
 )
+from pixvqa_video.stream_selection import VIDEO_ENTRIES, select_video_track
 from pixvqa_video.ffmpeg_bins import (
     FFmpegBinError,
     resolve_ffmpeg_bin,
@@ -195,10 +196,10 @@ def inspect_compressed(path: Path, ffprobe: str | None = None) -> dict:
         ffprobe,
         [
             "-select_streams",
-            "v:0",
+            "v",
             "-show_entries",
             "stream=codec_name,profile,width,height,pix_fmt,bits_per_raw_sample,"
-            "color_transfer,color_primaries,color_space,color_range",
+            "color_transfer,color_primaries,color_space,color_range:" + VIDEO_ENTRIES,
             "-of",
             "json",
             str(path),
@@ -210,6 +211,9 @@ def inspect_compressed(path: Path, ffprobe: str | None = None) -> dict:
         raise SetupError("ffprobe stream output is not valid JSON") from exc
     if not streams:
         raise SetupError("video has no video stream")
+    # Upstream chooses its own track; do not score a different track silently.
+    if len(streams) != 1 or select_video_track(streams) is None:
+        raise SetupError("HDR-ChipQA requires exactly one video stream (a playback track); remux the desired track first")
     stream = streams[0]
     tr_raw = stream.get("color_transfer")
     tr_norm = _norm_tag(tr_raw)
