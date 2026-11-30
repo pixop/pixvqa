@@ -3,16 +3,21 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
 from collections import Counter
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNNER = ROOT / "scripts" / "run_real_video_integration.py"
 sys.path.insert(0, str(RUNNER.parent))
-from run_real_video_integration import can_resume, command, manifest, parse_metrics  # noqa: E402
+from run_real_video_integration import (  # noqa: E402
+    can_resume, case_signature, command, file_stamp, manifest, parse_metrics,
+)
 
 
 def run(*args: str) -> subprocess.CompletedProcess[str]:
@@ -50,6 +55,31 @@ def main() -> None:
         assert report['counts']['PASS'] == 1 and report['complete'] and not report['complete_full_campaign']
         p1 = run(*opts,'--resume')
         assert p1.returncode == 0 and '(resumed)' in p1.stdout, p1.stderr + p1.stdout
+        # Path, size and mtime can all match after in-place fixture changes.
+        before = fixture.stat()
+        fixture.write_bytes(b'X' * before.st_size)
+        os.utime(fixture, ns=(before.st_atime_ns, before.st_mtime_ns))
+        after = fixture.stat()
+        assert (after.st_ino, after.st_size, after.st_mtime_ns) == (
+            before.st_ino, before.st_size, before.st_mtime_ns,
+        )
+        in_place = run(*opts, '--resume')
+        assert in_place.returncode == 0 and '(resumed)' not in in_place.stdout, in_place.stdout
+
+        # A same-size replacement can also preserve the original mtime.
+        replacement = fixture.with_suffix('.replace')
+        replacement.write_bytes(b'Y' * after.st_size)
+        os.utime(replacement, ns=(after.st_atime_ns, after.st_mtime_ns))
+        replacement.replace(fixture)
+        replaced = fixture.stat()
+        assert replaced.st_ino != after.st_ino
+        assert (replaced.st_size, replaced.st_mtime_ns) == (after.st_size, after.st_mtime_ns)
+        swapped = run(*opts, '--resume')
+        assert swapped.returncode == 0 and '(resumed)' not in swapped.stdout, swapped.stdout
+        unchanged = run(*opts, '--resume')
+        assert unchanged.returncode == 0 and '(resumed)' in unchanged.stdout, unchanged.stdout
+
+        report = json.loads(report_path.read_text())
         # A malformed cached count cannot skip the fresh run, even with a matching stamp.
         report['cases'][0]['cpu']['frames'] = 2
         report_path.write_text(json.dumps(report))
@@ -97,6 +127,17 @@ def main() -> None:
         assert can_resume(cached, parity, "matching", 3)
         for gpu in (None, {"status": "PASS", "frames": 2}, {"status": "PASS", "frames": 3.0}):
             assert not can_resume({**cached, "gpu": gpu}, parity, "matching", 3)
+
+        assert file_stamp(p / "not-present") is None
+        assert file_stamp(fixture.parent) is None
+        assert not can_resume({**cached, "signature": None}, parity, None, 3)
+        unsigned = SimpleNamespace(st_mode=replaced.st_mode, st_dev=replaced.st_dev,
+                                   st_ino=0, st_size=replaced.st_size,
+                                   st_mtime_ns=replaced.st_mtime_ns,
+                                   st_ctime_ns=replaced.st_ctime_ns)
+        with patch.object(Path, "stat", return_value=unsigned):
+            assert file_stamp(fixture) is None
+            assert case_signature(items[0], executable, fixture.parent, 3, ROOT) is None
     print('PASS 146-case manifest, original A order, F device flag, PASS/FAIL/BLOCKED, resume invalidation')
 
 

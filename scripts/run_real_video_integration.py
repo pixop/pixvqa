@@ -11,7 +11,9 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
+import stat
 import subprocess
 import sys
 import time
@@ -184,20 +186,41 @@ def parse_metrics(stdout: str, metrics: str) -> dict[str, float] | None:
     return result
 
 
-def file_stamp(path: Path) -> dict:
+def file_stamp(path: Path) -> dict[str, int | str] | None:
+    """Return a cheap local file identity, or disable reuse if it is unavailable.
+
+    Hashing UHD media for each case would reread potentially large inputs.
+    On POSIX, device/inode identify replacements and ctime exposes in-place
+    changes even when mtime is restored. This is a cache stamp, not a digest.
+    """
+    if os.name != "posix":  # On Windows, st_ctime may mean creation time.
+        return None
     try:
         st = path.stat()
     except OSError:
-        return {"path": str(path), "missing": True}
-    return {"path": str(path), "size": st.st_size, "mtime_ns": st.st_mtime_ns}
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        return None
+
+    values = {"size": st.st_size, "mtime_ns": getattr(st, "st_mtime_ns", None),
+              "device": getattr(st, "st_dev", None), "inode": getattr(st, "st_ino", None),
+              "ctime_ns": getattr(st, "st_ctime_ns", None)}
+    if any(type(value) is not int for value in values.values()):
+        return None
+    if values["device"] < 0 or values["inode"] <= 0 or values["ctime_ns"] <= 0:
+        return None
+    return {"path": str(path), **values}
 
 
-def case_signature(case: Case, exe: Path, root: Path, frames: int, repository: Path) -> str:
+def case_signature(case: Case, exe: Path, root: Path, frames: int, repository: Path) -> str | None:
     paths = [exe, input_path(root, case.mode, case.ref_format),
              input_path(root, case.mode, case.test_format)]
     if case.model:
         paths.append(repository / case.model)
-    payload = {"case": asdict(case), "frames": frames, "files": [file_stamp(p) for p in paths],
+    stamps = [file_stamp(path) for path in paths]
+    if any(stamp is None for stamp in stamps):
+        return None
+    payload = {"case": asdict(case), "frames": frames, "files": stamps,
                "frame_count_policy": FRAME_COUNT_POLICY,
                "cpu_command": command(case, exe, root, frames, "cpu", repository),
                "gpu_command": command(case, exe, root, frames, "gpu", repository)
@@ -226,8 +249,8 @@ def execute(cmd: list[str], frames: int, metrics: str, timeout: int) -> dict:
             "output_tail": out[-4500:] if error else "", **({"error": error} if error else {})}
 
 
-def can_resume(previous: dict, case: Case, signature: str, frames: int) -> bool:
-    if previous.get("status") != "PASS" or previous.get("signature") != signature:
+def can_resume(previous: dict, case: Case, signature: str | None, frames: int) -> bool:
+    if signature is None or previous.get("status") != "PASS" or previous.get("signature") != signature:
         return False
     for backend in ("cpu", "gpu") if case.backend == "parity" else ("cpu",):
         record = previous.get(backend)
