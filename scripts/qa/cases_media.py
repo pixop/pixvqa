@@ -4,6 +4,7 @@ from __future__ import annotations
 import itertools
 import os
 import random
+import re
 from pathlib import Path
 
 from qa.harness import Case, Result, World, frame_bytes, run_cmd, scored, write_yuv
@@ -188,10 +189,17 @@ def _combinatorial() -> list:
 def _codec_cases() -> list:
     specs = [
         ("h264-ip", "420", 8, "yuv420p", "mp4", ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast", "-qp", "0", "-bf", "0"], "h264", 4, None),
-        ("h264-b", "420", 8, "yuv420p", "mp4", ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast", "-qp", "18", "-bf", "2", "-g", "4"], "h264", 8, None),
+        ("h264-b", "420", 8, "yuv420p", "mp4", ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast", "-qp", "18", "-bf", "2", "-g", "4", "-color_primaries", "bt709", "-color_trc", "bt709",
+            "-colorspace", "bt709", "-color_range", "tv", "-movflags", "+write_colr",
+            "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709"], "h264", 8, None),
         ("h264-long", "420", 8, "yuv420p", "mp4", ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast", "-qp", "0", "-bf", "0"], "h264", 16, None),
         ("h264-one", "420", 8, "yuv420p", "mp4", ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast", "-qp", "0", "-bf", "0"], "h264", 1, None),
         ("hevc", "420", 10, "yuv420p10le", "mov", ["-c:v", "libx265", "-pix_fmt", "yuv420p10le", "-x265-params", "lossless=1:bframes=0", "-tag:v", "hvc1"], "hevc", 4, None),
+        ("hevc-pq", "420", 10, "yuv420p10le", "mov",
+         ["-c:v", "libx265", "-pix_fmt", "yuv420p10le", "-preset", "ultrafast",
+          "-x265-params", "pools=none:frame-threads=1:lossless=1:bframes=0:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc",
+          "-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc",
+          "-color_range", "tv", "-movflags", "+write_colr", "-tag:v", "hvc1"], "hevc", 4, None),
         ("av1-8", "420", 8, "yuv420p", "mp4", ["-c:v", "libaom-av1", "-pix_fmt", "yuv420p", "-cpu-used", "8"], "libdav1d", 4, ["-c:v", "libdav1d"]),
         ("av1-10", "420", 10, "yuv420p10le", "mp4", ["-c:v", "libaom-av1", "-pix_fmt", "yuv420p10le", "-cpu-used", "8",
             "-aom-params", "color-primaries=9:transfer-characteristics=16:matrix-coefficients=9",
@@ -273,14 +281,23 @@ def _codec_cases() -> list:
                 "-t", str(enc), "--input", "compressed", "-s", f"{w}x{h}", "-f", fmt,
             ], timeout=180)
             text = proc.stdout + proc.stderr
-            if proc.returncode != 0 or "999.99" not in proc.stdout:
+            if proc.returncode != 0 or "avg:999.99" not in proc.stdout:
                 return Result("FAIL", text[-500:], cmd)
-            if f"Total frames:{count}" not in proc.stdout or "decoder threads: 8" not in proc.stdout:
+            if (not re.search(rf"^Total frames:{count}\b", proc.stdout, re.MULTILINE)
+                    or "decoder threads: 8" not in proc.stdout):
                 return Result("FAIL", f"frame count or decoder threads\n{proc.stdout[-400:]}", cmd)
             if f"decoder={decoder}" not in proc.stderr or "backend=software" not in proc.stderr:
                 return Result("FAIL", proc.stderr[-400:], cmd)
             if "reference: raw" not in proc.stdout or "distorted: cpu" not in proc.stdout:
                 return Result("FAIL", proc.stdout[-300:], cmd)
+            expected_color = {
+                "h264-b": ("distorted: transfer=bt709 (stream) primaries=bt709 (stream) "
+                           "matrix=bt709 (stream) range=limited (stream)"),
+                "hevc-pq": ("distorted: transfer=pq (stream) primaries=bt2020 (stream) "
+                            "matrix=bt2020nc (stream) range=limited (stream)"),
+            }.get(label)
+            if expected_color and expected_color not in text:
+                return Result("FAIL", f"missing stream color metadata: {expected_color}\n{text[-1100:]}", cmd)
             if decoder == "vvc" and world.vvdec and not synthetic_vvc:
                 elem = world.tmp / f"{label}.266"
                 extracted = _ff(world, ["-i", str(enc), "-c", "copy", "-f", "vvc", str(elem)])
@@ -293,7 +310,10 @@ def _codec_cases() -> list:
 
     out = []
     for spec in specs:
-        out.append(_case(f"codec-{spec[0]}", "codec", ["full"], [f"codec:{spec[0]}", f"layout:{spec[1]}p:{spec[2]}"], make(spec)))
+        profiles = ["full"]
+        if spec[0] in {"h264-b", "hevc-pq"}:
+            profiles.append("compressed-smoke")
+        out.append(_case(f"codec-{spec[0]}", "codec", profiles, [f"codec:{spec[0]}", f"layout:{spec[1]}p:{spec[2]}"], make(spec)))
     return out
 
 
