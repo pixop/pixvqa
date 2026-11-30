@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 import sys
 import tempfile
@@ -13,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 RUNNER = ROOT / "scripts" / "run_real_video_integration.py"
 sys.path.insert(0, str(RUNNER.parent))
-from run_real_video_integration import manifest, parse_metrics, command  # noqa: E402
+from run_real_video_integration import can_resume, command, manifest, parse_metrics  # noqa: E402
 
 
 def run(*args: str) -> subprocess.CompletedProcess[str]:
@@ -46,10 +45,34 @@ def main() -> None:
                 '--output',str(report_dir),'--case-id',items[0].id)
         p0 = run(*opts)
         assert p0.returncode == 0, p0.stderr + p0.stdout
-        report = json.loads(next(report_dir.glob('selected_1_*_results.json')).read_text())
+        report_path = next(report_dir.glob('selected_1_*_results.json'))
+        report = json.loads(report_path.read_text())
         assert report['counts']['PASS'] == 1 and report['complete'] and not report['complete_full_campaign']
         p1 = run(*opts,'--resume')
         assert p1.returncode == 0 and '(resumed)' in p1.stdout, p1.stderr + p1.stdout
+        # A malformed cached count cannot skip the fresh run, even with a matching stamp.
+        report['cases'][0]['cpu']['frames'] = 2
+        report_path.write_text(json.dumps(report))
+        rerun = run(*opts, '--resume')
+        assert rerun.returncode == 0 and '(resumed)' not in rerun.stdout, rerun.stdout
+        assert json.loads(report_path.read_text())['cases'][0]['cpu']['frames'] == 3
+
+        # Zero exit and a valid-looking score aren't enough.
+        score = 'echo "[ PSNR y:42.01 u:43 v:44 avg:43.0 ]"\n'
+        for output, expected in (
+            ('echo "Total frames:2"\n', 'expected 3 frames, got 2'),
+            ('echo "Total frames:30"\n', 'expected 3 frames, got 30'),
+            ('echo "Total frames:3" >&2\n', 'invalid Total frames summary'),
+            ('echo "diagnostic: Total frames:3"\n', 'invalid Total frames summary'),
+            ('echo "Total frames:3oops"\n', 'invalid Total frames summary'),
+            ('echo "Total frames:3"\necho "Total frames:2"\n', 'invalid Total frames summary'),
+        ):
+            executable.write_text('#!/bin/sh\n' + score + output)
+            failed = run(*opts)
+            assert failed.returncode == 1 and expected in failed.stdout, failed.stdout + failed.stderr
+            record = json.loads(report_path.read_text())['cases'][0]['cpu']
+            assert record['returncode'] == 0 and record['metrics'] is None
+
         # Invalidate stamp: previously passing case must be rerun and fail.
         executable.write_text('#!/bin/sh\necho "broken result"\nexit 1\n')
         p2 = run(*opts,'--resume')
@@ -67,7 +90,13 @@ def main() -> None:
         parity = next(c for c in items if c.phase == 'F')
         args = command(parity,executable,fixture.parent,3,'gpu',ROOT)
         assert args.count('--device') == 1 and args[args.index('--device')+1] == 'gpu'
-        assert '--device' not in args
+        cpu_args = command(parity, executable, fixture.parent, 3, 'cpu', ROOT)
+        assert cpu_args.count('--device') == 1 and cpu_args[cpu_args.index('--device') + 1] == 'cpu'
+        ok = {"status": "PASS", "frames": 3}
+        cached = {"status": "PASS", "signature": "matching", "cpu": ok, "gpu": ok}
+        assert can_resume(cached, parity, "matching", 3)
+        for gpu in (None, {"status": "PASS", "frames": 2}, {"status": "PASS", "frames": 3.0}):
+            assert not can_resume({**cached, "gpu": gpu}, parity, "matching", 3)
     print('PASS 146-case manifest, original A order, F device flag, PASS/FAIL/BLOCKED, resume invalidation')
 
 

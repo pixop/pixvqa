@@ -19,10 +19,13 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+from numerical_conformance.parse_metrics import frame_count_problem, parse_native_frame_count
+
 MODES = {"sdr": 60, "pq": 60, "hlg": 30}
 FORMATS = ("yuv", "hevc", "av1", "vvc")
 PU21 = "pu21-psnr,pu21-ssim,pu21-msssim"
 VERSION = "pixvqa-integration-146-v1"
+FRAME_COUNT_POLICY = "unique-native-stdout-summary-v1"
 PSNR = re.compile(r"\[\s*PSNR\s+y:([0-9.+-]+).*?avg:([0-9.+-]+)")
 PU21_PSNR = re.compile(r"\[ PU21-PSNR\s+r:([0-9.]+) g:([0-9.]+) b:([0-9.]+) avg:([0-9.]+) \]")
 PU21_LUMA = {metric: re.compile(rf"\[ {metric}\s+y:([0-9.]+) u:n/a v:n/a avg:([0-9.]+) \]")
@@ -195,6 +198,7 @@ def case_signature(case: Case, exe: Path, root: Path, frames: int, repository: P
     if case.model:
         paths.append(repository / case.model)
     payload = {"case": asdict(case), "frames": frames, "files": [file_stamp(p) for p in paths],
+               "frame_count_policy": FRAME_COUNT_POLICY,
                "cpu_command": command(case, exe, root, frames, "cpu", repository),
                "gpu_command": command(case, exe, root, frames, "gpu", repository)
                if case.backend == "parity" else None}
@@ -208,12 +212,31 @@ def execute(cmd: list[str], frames: int, metrics: str, timeout: int) -> dict:
     except (subprocess.TimeoutExpired, OSError) as exc:
         return {"status": "FAIL", "error": repr(exc), "elapsed_s": round(time.monotonic()-start, 2)}
     out = run.stdout + "\n" + run.stderr
-    count = re.search(r"Total frames:\s*(\d+)", out)
+    count = parse_native_frame_count(run.stdout)
     parsed = parse_metrics(run.stdout, metrics)
-    valid = run.returncode == 0 and count is not None and int(count.group(1)) == frames and parsed is not None
-    return {"status": "PASS" if valid else "FAIL", "returncode": run.returncode,
-            "frames": int(count.group(1)) if count else None, "metrics": parsed,
-            "elapsed_s": round(time.monotonic()-start, 2), "output_tail": out[-4500:] if not valid else ""}
+    if run.returncode:
+        error = f"PixVQA exited {run.returncode}"
+    else:
+        error = frame_count_problem(count, frames)
+        if error is None and parsed is None:
+            error = "missing expected metric output"
+    return {"status": "PASS" if error is None else "FAIL", "returncode": run.returncode,
+            "frames": count, "metrics": parsed if error is None else None,
+            "elapsed_s": round(time.monotonic()-start, 2),
+            "output_tail": out[-4500:] if error else "", **({"error": error} if error else {})}
+
+
+def can_resume(previous: dict, case: Case, signature: str, frames: int) -> bool:
+    if previous.get("status") != "PASS" or previous.get("signature") != signature:
+        return False
+    for backend in ("cpu", "gpu") if case.backend == "parity" else ("cpu",):
+        record = previous.get(backend)
+        if not isinstance(record, dict) or record.get("status") != "PASS":
+            return False
+        count = record.get("frames")
+        if type(count) is not int or count != frames:
+            return False
+    return True
 
 
 def report_write(path: Path, selected: list[Case], results: dict[str, dict], args: argparse.Namespace) -> None:
@@ -297,7 +320,7 @@ def main(argv: list[str] | None = None) -> int:
     for index, case in enumerate(selected, 1):
         signature = case_signature(case, args.exe, args.data, args.frames, args.repository)
         previous = old.get(case.id, {})
-        if previous.get("status") == "PASS" and previous.get("signature") == signature:
+        if can_resume(previous, case, signature, args.frames):
             results[case.id] = previous
             print(f"[{index}/{len(selected)}] {case.id}: PASS (resumed)", flush=True)
             continue
@@ -332,11 +355,14 @@ def main(argv: list[str] | None = None) -> int:
                         result["reason"] = "CPU/GPU metric discrepancy"
                 else:
                     result["status"] = "FAIL"
-                    result["reason"] = "mandatory GPU run failed"
+                    result["reason"] = f"GPU: {gpu['error']}"
             else:
                 result["status"] = cpu["status"]
+                if cpu["status"] == "FAIL":
+                    result["reason"] = f"CPU: {cpu['error']}"
         results[case.id] = result
-        print(f"[{index}/{len(selected)}] {case.id}: {result['status']}", flush=True)
+        detail = f" ({result['reason']})" if "reason" in result else ""
+        print(f"[{index}/{len(selected)}] {case.id}: {result['status']}{detail}", flush=True)
         report_write(report, selected, results, args)
         if args.stop_on_fail and result["status"] != "PASS":
             break

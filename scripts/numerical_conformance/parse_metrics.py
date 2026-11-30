@@ -6,7 +6,7 @@ import math
 import re
 from dataclasses import dataclass
 
-TOTAL_FRAMES = re.compile(r"Total frames:(\d+)")
+TOTAL_FRAMES = re.compile(r"Total frames:[ \t]*([0-9]+)(?:[ \t]+.*)?")
 
 _NUMERIC_TOKEN = r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?"
 _PLANE_VALUE = rf"(?:{_NUMERIC_TOKEN}|inf|nan|n/a)"
@@ -149,9 +149,25 @@ def _xpsnr_avg_from_stdout(stdout: str) -> float | None:
     return _finite_metric_float(matches[-1].group(4))
 
 
+def parse_native_frame_count(stdout: str) -> int | None:
+    """Read one unambiguous native summary, never a diagnostic or a substring."""
+    summaries = [line for line in stdout.splitlines() if line.startswith("Total frames:")]
+    if len(summaries) != 1:
+        return None
+    count = TOTAL_FRAMES.fullmatch(summaries[0])
+    return int(count.group(1)) if count else None
+
+
+def frame_count_problem(actual: int | None, expected: int) -> str | None:
+    if actual is None:
+        return f"expected {expected} native frames, missing or invalid Total frames summary on stdout"
+    if actual != expected:
+        return f"expected {expected} frames, got {actual}"
+    return None
+
+
 def parse_run(stdout: str, stderr: str, rc: int) -> ParsedRun:
     combined = stdout + stderr
-    tf = TOTAL_FRAMES.search(stdout)
     psnr = _last(PSNR_SUMMARY, stdout)
     ssim = _last(SSIM_SUMMARY, stdout)
     msssim = _last(MSSSIM_SUMMARY, stdout)
@@ -164,7 +180,7 @@ def parse_run(stdout: str, stderr: str, rc: int) -> ParsedRun:
     cvqa_q = _cvqa_quality_from_text(combined)
     return ParsedRun(
         returncode=rc,
-        total_frames=int(tf.group(1)) if tf else None,
+        total_frames=parse_native_frame_count(stdout),
         psnr_avg=_optional_avg(psnr),
         ssim_avg=_optional_avg(ssim),
         msssim_avg=_optional_avg(msssim),
