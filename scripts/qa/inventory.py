@@ -93,8 +93,8 @@ CONSTRAINTS = [
     {
         "id": "formats",
         "file": "src/yuv_io.cpp",
-        "needle": "return bit_depth == 8 || bit_depth == 10",
-        "rule": "Declared layouts are 420, 422, or 444 at 8 or 10 bits. 4:2:0 requires even width and height. nv12, rgb24, and 12-bit are rejected.",
+        "needle": 'else if (bits != "10") return false;',
+        "rule": "Declared layouts are 420, 422, or 444 at 8 or 10 bits. Names are matched exactly, not by substring. 4:2:0 requires even width and height. nv12, rgb24, and 12-bit are rejected.",
     },
     {
         "id": "geometry-match",

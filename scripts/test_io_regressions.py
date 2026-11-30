@@ -192,6 +192,43 @@ def test_one_frame(path_ref: Path, path_test: Path):
     return 0
 
 
+def test_raw_argument_syntax(path_ref: Path, path_test: Path):
+    """Reject malformed metadata before scoring, while retaining valid raw formats."""
+    args = ["--metrics", "psnr", "-r", str(path_ref), "-t", str(path_test)]
+    size = f"{W}x{H}"
+    for chroma, samples in ((420, W * H * 3 // 2), (422, W * H * 2), (444, W * H * 3)):
+        for suffix, depth in (("", 10), (":8", 8), (":10", 10)):
+            frame = bytes(samples * (1 if depth == 8 else 2))
+            path_ref.write_bytes(frame)
+            path_test.write_bytes(frame)
+            for planar in ("p", "P", ""):
+                fmt = f"{chroma}{planar}{suffix}"
+                done = run([*args, "-s", size, "-f", fmt])
+                if done.returncode != 0 or "Total frames:1 " not in done.stdout:
+                    return fail(f"raw arguments rejected {size} {fmt}: {done.stderr!r}")
+    path_ref.write_bytes(bytes(FRAME_BYTES))
+    path_test.write_bytes(bytes(FRAME_BYTES))
+    invalid_sizes = (
+        f"{size}demo", f"{W}demox{H}", f"{size}x2", f"x{H}", f"{W}x",
+        f"0x{H}", f"{W}x-1", f" {size}", "2147483648x64",
+    )
+    invalid_formats = (
+        "mistyped420:8", "420pzzz:10", "420p422p:10", "420p:10:8",
+        "420p:", "420p:12", "420p: 10", "420p10be",
+    )
+    cases = [(value, "420p:10", "bad -s size") for value in invalid_sizes]
+    cases += [(size, value, "unsupported -f format") for value in invalid_formats]
+    for geometry, fmt, error in cases:
+        label = f"raw arguments {geometry!r} {fmt!r}"
+        done = run([*args, "-s", geometry, "-f", fmt])
+        if assert_not_a_score(done, label):
+            return 1
+        if done.returncode != 2 or error not in done.stderr:
+            return fail(f"{label}: rc={done.returncode}, stderr={done.stderr!r}")
+    print("OK   raw-argument-syntax")
+    return 0
+
+
 def test_common_frame_prefix(path_ref: Path, path_test: Path):
     """Different clean EOF positions are not native failures; partial frames remain errors."""
     frame = bytes(FRAME_BYTES)
@@ -266,6 +303,7 @@ def main():
         rc |= test_short(ref, test)
         rc |= test_empty_files(ref, test)
         rc |= test_one_frame(ref, test)
+        rc |= test_raw_argument_syntax(ref, test)
         rc |= test_common_frame_prefix(ref, test)
         rc |= test_prod_style_cli(ref, test)
         rc |= test_mismatch_size(ref, test)
