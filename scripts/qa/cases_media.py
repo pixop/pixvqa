@@ -317,6 +317,57 @@ def _codec_cases() -> list:
     return out
 
 
+def _frame_rate_case() -> Case:
+    def run(world: World) -> Result:
+        label = "compressed-frame-rates"
+        if not world.ffmpeg or world.binary("swdec") is None:
+            return Result("FAIL", "ffmpeg or swdec is absent", label)
+        source = world.tmp / "frame-rates.yuv"
+        write_yuv(source, 64, 64, "420", 8, 24)
+        ref = world.tmp / "24fps.mp4"
+        different = world.tmp / "12fps.mp4"
+        short = world.tmp / "short-24fps.mp4"
+        for video, fps, count in ((ref, 24, 24), (different, 12, 24), (short, 24, 12)):
+            encoded = _ff(world, [
+                "-f", "rawvideo", "-pixel_format", "yuv420p", "-video_size", "64x64",
+                "-framerate", str(fps), "-i", str(source), "-frames:v", str(count),
+                "-c:v", "libx264", "-qp", "0", "-bf", "0", "-threads", "1", str(video),
+            ])
+            if encoded.returncode != 0:
+                return Result("FAIL", encoded.stderr[-400:], label)
+
+        warning = "reference/test frame rates differ"
+        short_warning = "reference/test lengths differ"
+        for test, expected_count, expect_rate, expect_length in (
+            (different, 24, True, False),
+            (ref, 24, False, False),
+            (short, 12, False, True),
+            (source, 24, False, False),
+        ):
+            args = ["--metrics", "psnr", "--decode", "cpu", "-v", "0",
+                    "-r", str(ref), "-t", str(test)]
+            if test == source:
+                args.extend(["--input", "raw", "-s", "64x64", "-f", "420p:8"])
+            proc, cmd = _pix(world, "swdec", args)
+            matches = (
+                proc.returncode == 0
+                and "avg:999.99" in proc.stdout
+                and re.search(rf"^Total frames:{expected_count}\b", proc.stdout, re.MULTILINE)
+                and warning not in proc.stdout
+                and proc.stderr.count(warning) == int(expect_rate)
+                and (short_warning in proc.stderr) == expect_length
+            )
+            if expect_rate:
+                matches = (matches and "reference 24/1 fps, test 12/1 fps" in proc.stderr
+                           and "without timestamp alignment" in proc.stderr)
+            if not matches:
+                return Result("FAIL", f"{test.name}: {proc.stderr[-400:]}\n{proc.stdout[-400:]}", cmd)
+        return Result("PASS", "constant-rate warning only on mismatched compressed pair; scoring unchanged", label)
+
+    return _case("compressed-frame-rates", "codec", ["compressed-smoke", "full"],
+                 ["codec:h264", "timing:constant-frame-rate"], run)
+
+
 def _negative_cases() -> list:
     out = []
 
@@ -718,4 +769,5 @@ def _hardware_cases() -> list:
 
 
 def cases() -> list:
-    return _combinatorial() + _codec_cases() + _negative_cases() + _hdr_cases() + _stability_cases() + _regression_cases() + _hardware_cases()
+    return (_combinatorial() + _codec_cases() + [_frame_rate_case()] + _negative_cases()
+            + _hdr_cases() + _stability_cases() + _regression_cases() + _hardware_cases())

@@ -4486,6 +4486,16 @@ int run_cli(int argc, char** argv) {
       throw;
     }
 
+    if (ref_side.compressed && test_side.compressed &&
+        ref_side.rate == FrameRateKind::Constant && test_side.rate == FrameRateKind::Constant &&
+        !same_rate(ref_side, test_side)) {
+      std::fprintf(stderr,
+                   "pixvqa: warning: reference/test frame rates differ "
+                   "(reference %s fps, test %s fps); native metrics pair frames in presentation "
+                   "order without timestamp alignment\n",
+                   rate_phrase(ref_side).c_str(), rate_phrase(test_side).c_str());
+    }
+
     std::printf("%s image/video comparison - v%s\n\n", PIXVQA_PRODUCT_NAME, PIXVQA_VERSION);
     HdrSide ref_meta;
     HdrSide dist_meta;

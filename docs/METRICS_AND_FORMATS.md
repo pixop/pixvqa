@@ -80,7 +80,7 @@ Compressed video support depends on the available FFmpeg decoders. PixVQA accept
 
 AV1 software decoding requires an FFmpeg build with an AV1 decoder (for example, dav1d). NVDEC supports selected HEVC/AV1 formats; `--decode gpu` has no software fallback. `--decode auto` selects a supported decoder when available.
 
-Inputs are paired in presentation order. If lengths differ, full-reference metrics evaluate the common frame prefix and emit a warning; incompatible geometry remains an error. PixVQA does not resynchronize timestamps.
+Inputs are paired in presentation order. If lengths differ, full-reference metrics evaluate the common frame prefix and emit a warning; incompatible geometry remains an error. Native comparisons also warn when both inputs are compressed and their detected constant frame rates differ. PixVQA does not resynchronize timestamps.
 
 ## Metric Execution Backends
 
