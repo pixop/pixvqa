@@ -18,7 +18,7 @@ export PIXVQA_LIBCUDA_DIR PIXVQA_FULL_LINK_CXX
 
 DEPFLAGS := -MMD -MP
 
-.PHONY: all cpu swdec cuda full clean help install test-cpu test config-force
+.PHONY: all cpu swdec cuda full clean help install test-cpu test config-force cambi-cuda-check
 .DEFAULT_GOAL := all
 
 # Only initialize the configurations needed by the selected target(s).
@@ -147,7 +147,7 @@ build/cuda/config.mk: config-force scripts/make_config.sh scripts/deps_layout.sh
 	@scripts/make_config.sh cuda > $@.tmp || { rm -f $@.tmp; exit 1; }
 	@if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv -f $@.tmp $@; fi
 
-ifneq ($(filter cuda full,$(GOALS)),)
+ifneq ($(filter cuda full cambi-cuda-check,$(GOALS)),)
 VERSION_HEADER_CUDA := $(shell bash scripts/write_version_header.sh build/cuda/version_generated.hpp && echo ok)
 include build/cuda/config.mk
 endif
@@ -163,7 +163,7 @@ build/cuda/gcc13_host.stamp: build/cuda/config.mk
 	touch $@
 
 CUDA_SIMD_OBJ := build/cuda/ssim_simd.o build/cuda/msssim_avx2.o
-CUDA_NV_OBJ := build/cuda/cuda_metrics.o build/cuda/cuda_pu21.o
+CUDA_NV_OBJ := build/cuda/cuda_metrics.o build/cuda/cuda_pu21.o build/cuda/cuda_cambi.o
 FULL_CUDA_EXTRA_OBJS := build/cuda/hdr.o build/cuda/ref_rgb_gamut_clamp.o build/cuda/pu21.o build/cuda/ssim_ref.o build/cuda/msssim.o
 
 build/cuda/%.o: $(ROOT)/src/%.cpp build/cuda/config.mk | build/cuda
@@ -189,12 +189,24 @@ build/cuda/cuda_pu21.o: $(ROOT)/src/cuda_pu21.cu build/cuda/config.mk build/cuda
 	  -gencode arch=compute_120,code=compute_120 \
 	  -MMD -MP -c $< -o $@
 
+build/cuda/cuda_cambi.o: $(ROOT)/src/cuda_cambi.cu build/cuda/config.mk build/cuda/gcc13_host.stamp | build/cuda
+	$(CUDA_NVCC) -O3 -std=c++17 -Iinclude --fmad=false --compiler-bindir $(CUDA_GCC13)/bin \
+	  -gencode arch=compute_89,code=sm_89 \
+	  -gencode arch=compute_120,code=sm_120 \
+	  -gencode arch=compute_120,code=compute_120 \
+	  -MMD -MP -c $< -o $@
+
 -include $(CUDA_LIB_OBJS:.o=.d)
 -include build/cuda/ssim_simd.d build/cuda/msssim_avx2.d
--include build/cuda/cuda_metrics.d build/cuda/cuda_pu21.d
+-include build/cuda/cuda_metrics.d build/cuda/cuda_pu21.d build/cuda/cuda_cambi.d
 
 build/cuda/main.o: $(ROOT)/src/main.cpp build/cuda/config.mk build/cuda/version_generated.hpp | build/cuda
 	$(CUDA_CXX) $(CUDA_CXXFLAGS) $(DEPFLAGS) -DPIXVQA_BUILD_KIND=\"cuda\" -include build/cuda/version_generated.hpp -c $< -o $@
+
+cambi-cuda-check: build/cuda/cambi_cuda_harness
+
+build/cuda/cambi_cuda_harness: $(ROOT)/src/cambi_cuda_harness.cpp build/cuda/cuda_cambi.o build/cuda/cambi_cuda_params.o
+	$(CUDA_CXX) $(CUDA_CXXFLAGS) -I$(CUDA_CUDA_HOME)/targets/x86_64-linux/include -I$(CUDA_CUDA_HOME)/include $^ -o $@ $(CUDA_LDFLAGS)
 
 cuda: build/cuda/pixvqa
 
@@ -226,8 +238,9 @@ build/full/metric_resolve.o: $(ROOT)/src/metric_resolve.cpp build/full/config.mk
 
 FULL_LINK_OBJS = build/full/main.o build/full/decode.o build/full/metric_resolve.o \
 	build/cuda/yuv_io.o build/cuda/psnr.o build/cuda/thread_pool.o build/cuda/xpsnr.o \
+	build/cuda/cambi_cuda_params.o build/cuda/cambi_report.o build/cuda/cambi_live.o \
 	$(FULL_CUDA_EXTRA_OBJS) $(CUDA_SIMD_OBJ) $(CUDA_NV_OBJ) \
-	$(filter build/cuda/vmaf.o,$(CUDA_LIB_OBJS))
+	$(filter build/cuda/vmaf.o build/cuda/cambi.o,$(CUDA_LIB_OBJS))
 
 full: build/full/pixvqa
 

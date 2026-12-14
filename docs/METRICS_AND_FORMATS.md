@@ -14,6 +14,7 @@
 | [`cvqa-hdr-nr`](LEARNED_METRICS.md) | CompressedVQA-HDR NR, optional external Python backend. No-reference |
 | [`simplevqa`](LEARNED_METRICS.md) | SimpleVQA NR UGC score; compressed SDR only. Pooled-video scalar |
 | [`hdr-chipqa`](LEARNED_METRICS.md) | HDR-ChipQA NR dark-scene MOS-like score; SDR and PQ validated, HLG experimental. Pooled-video scalar |
+| `cambi` | Performance-optimized implementation of [Netflix's CAMBI banding detector](https://netflixtechblog.com/cambi-a-banding-artifact-detector-96777ae12fe2) for SDR and HDR-PQ. No-reference |
 | [`--qcs`](QCS.md) | Quality Consistency Score (QCS): temporal quality reliability descriptor derived from per-frame VQA scores |
 
 PU21 is a perceptually uniform encoding of display light for HDR quality assessment. `pu21-xpsnr` and `pu21-vmaf` are not implemented.
@@ -39,6 +40,7 @@ Select VQA metrics using `--metrics`; enable the QCS descriptor separately using
 | CompressedVQA-HDR | No-reference | ✅ | ✅ | ❌ |
 | SimpleVQA | No-reference | ✅ | ❌ | ❌ |
 | HDR-ChipQA | No-reference | ✅ | ✅ | 🔬 |
+| CAMBI (banding detector) | No-reference | ✅ | ✅ | ❌ |
 
 **Legend:** ✅ Supported · 🔬 Experimental support (validation incomplete) · ❌ Unsupported.
 
@@ -49,8 +51,10 @@ Select VQA metrics using `--metrics`; enable the QCS descriptor separately using
 - **HDR interpretation:** PSNR, XPSNR, SSIM, and MS-SSIM use encoded sample values without perceptual HDR adaptation. SDR VMAF is SDR-only; HDR VMAF supports PQ/BT.2020, not HLG. PU21 metrics support PQ and HLG, not SDR.
 - **SimpleVQA:** Compressed SDR video only (no raw YUV or PQ/HLG). Produces one score per video; no QCS.
 - **HDR-ChipQA:** Raw or compressed 8-/10-bit YUV 4:2:0, supporting SDR and PQ. HLG is experimental. Raw HDR needs 10-bit 4:2:0 input and `--fps`. Produces one score per video; no QCS. See [HDR-ChipQA details](dev/CHIPQA_REFERENCE.md).
-- **Metric groups:** `sdr`, `pq`, and `hlg` select the standard metrics. Add resource-intensive `cvvdp` or `hdr-chipqa` explicitly (e.g., `--metrics pq,cvvdp`); `all` includes CVVDP. SimpleVQA is SDR-only. See [CLI usage](CLI_USAGE.md#metric-groups).
-- **QCS:** Available only for per-frame or sampled scores, not pooled-only SimpleVQA or HDR-ChipQA. See [QCS](QCS.md).
+- **CAMBI:** Limited-range SDR (8/10-bit) or HDR-PQ (10-bit); higher scores indicate more banding. Select explicitly with `--metrics cambi`. See [CLI usage](CLI_USAGE.md#no-reference-cambi).
+- **Window reporting:** `--window-frames N` groups temporal scores in consecutive source-frame windows without changing scoring or CompressedVQA sampling. Pooled-only metrics explicitly report that temporal windows are unavailable. See [window reporting](CLI_USAGE.md#window-reporting).
+- **Metric groups:** `sdr`, `pq`, and `hlg` select the standard metrics. Add resource-intensive `cvvdp` or `hdr-chipqa` explicitly (e.g., `--metrics pq,cvvdp`); `all` includes CVVDP. SimpleVQA is SDR-only. CAMBI is opt-in and excluded from all metric groups. See [CLI usage](CLI_USAGE.md#metric-groups).
+- **QCS:** Available only for per-frame or sampled scores, not pooled-only SimpleVQA or HDR-ChipQA, nor CAMBI. See [QCS](QCS.md).
 
 ## Metric Capabilities
 
@@ -58,7 +62,8 @@ PixVQA supports native and Python-based quality metrics. Metrics can be combined
 
 | Metric | Reference (`-r`) | Test (`-t`) | QCS | Execution |
 |---|---|---|---|---|
-| Native metrics | Raw YUV or compressed video | Raw YUV or compressed video | Per-frame scores; metric-specific default ranges | PixVQA |
+| Native full-reference metrics | Raw YUV or compressed video | Raw YUV or compressed video | Per-frame scores; metric-specific default ranges | PixVQA |
+| `cambi` | Not required | Limited-range raw YUV or compressed SDR/PQ | Not supported | PixVQA |
 | `cvvdp` | Raw YUV420p10le (SDR/PQ/HLG) or compressed | Raw YUV420p10le (SDR/PQ/HLG) or compressed | Per-frame JOD-equivalent scores; default range [0, 10] | Python adapter |
 | `cvqa-hdr-nr` | Not required | Compressed video only | Sampled-frame scores; default range [0, 10] | Python adapter |
 | `simplevqa` | Not required | Compressed SDR video only | Pooled-video scalar; QCS unsupported | Python adapter (`python -m pixvqa_simplevqa`; optional `--use-worker` for CUDA batch) |
@@ -98,12 +103,13 @@ Inputs are paired in presentation order. If lengths differ, full-reference metri
 | CompressedVQA-HDR | — | — | — | ✅ | ✅ |
 | SimpleVQA | — | — | — | ✅ | ✅ |
 | HDR-ChipQA | — | — | ✅ | — | — |
+| CAMBI | ✅ | ✅ | — | — | — |
 
 A ✅ shows where each metric runs. The table refers to **metric computation**, not video decoding. VMAF runs on CPU through `libvmaf`, while HDR-ChipQA uses Python with NumPy and SciPy. ColorVideoVDP uses PyTorch but is not a neural-network model. For SimpleVQA, the persistent CUDA worker is available through its standalone Python module, not yet through the PixVQA CLI.
 
-**Input bit depth:** PSNR, XPSNR, SSIM, MS-SSIM, and PU21 metrics accept 8-bit and 10-bit input on CPU and CUDA. PU21 requires PQ or HLG video with the correct HDR settings. VMAF runs on CPU: SDR models accept 8-bit and 10-bit input, while HDR models require 10-bit 4:2:0 PQ/BT.2020 video (limited range, non-constant luminance). For Python-based metrics, see [Metric Capabilities](#metric-capabilities) and [Learned Metrics](LEARNED_METRICS.md).
+**Input bit depth:** PSNR, XPSNR, SSIM, MS-SSIM, and PU21 metrics accept 8-bit and 10-bit input on CPU and CUDA. PU21 requires PQ or HLG video with the correct HDR settings. VMAF runs on CPU: SDR models accept 8-bit and 10-bit input, while HDR models require 10-bit 4:2:0 PQ/BT.2020 video (limited range, non-constant luminance). CAMBI supports 8/10-bit SDR and 10-bit PQ (CPU: 4:2:0/4:2:2/4:4:4; CUDA: 4:2:0). For Python-based metrics, see [Metric Capabilities](#metric-capabilities) and [Learned Metrics](LEARNED_METRICS.md).
 
-`--device auto` uses CUDA for supported metrics when the build, GPU and input format permit; otherwise it uses CPU. `--device gpu` requests GPU execution without silently substituting CPU for GPU-only requests. `--decode gpu` supports selected HEVC/AV1 formats via NVDEC. CPU and GPU floating-point results may differ slightly.
+`--device auto` uses CUDA for supported metrics when the build, GPU and input format permit; otherwise it uses CPU. `--device gpu` requests GPU execution without silently substituting CPU for GPU-only requests. CAMBI defaults to CPU; `--device gpu` requests CUDA when supported, otherwise it reports CPU fallback. `--decode gpu` supports selected HEVC/AV1 formats via NVDEC. CPU and GPU floating-point results may differ slightly.
 
 **Limitations:**
 - HDR transfer characteristics (PQ/HLG) come from the stream or from `--hdr-transfer`. They are not inferred from bit depth, BT.2020 primaries, or the filename.

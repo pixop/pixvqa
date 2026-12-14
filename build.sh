@@ -17,12 +17,13 @@ CXX="${CXX:-g++}"
 CXXFLAGS="-O3 -Wall -Wextra -std=c++17 -Iinclude -pthread -march=native"
 LINK_LIBS=""
 srcs=(src/yuv_io.cpp src/psnr.cpp src/ssim_ref.cpp src/msssim.cpp
-      src/thread_pool.cpp src/xpsnr.cpp src/hdr.cpp src/ref_rgb_gamut_clamp.cpp src/pu21.cpp src/metric_resolve.cpp)
+      src/thread_pool.cpp src/xpsnr.cpp src/hdr.cpp src/ref_rgb_gamut_clamp.cpp src/pu21.cpp src/metric_resolve.cpp
+      src/cambi_report.cpp src/cambi_live.cpp)
 if [[ "$PIXVQA_HAS_VMAF" == "1" ]]; then
   echo "libvmaf: enabled ($PIXVQA_VMAF_CFLAGS)"
   CXXFLAGS+=" -DPIXVQA_HAS_VMAF=1 $PIXVQA_VMAF_CFLAGS"
   LINK_LIBS="$PIXVQA_VMAF_LIBS"
-  srcs+=(src/vmaf.cpp)
+  srcs+=(src/vmaf.cpp src/cambi.cpp)
 else
   echo "libvmaf: disabled (optional). Run: bash scripts/build_libvmaf.sh"
 fi

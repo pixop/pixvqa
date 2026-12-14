@@ -147,7 +147,7 @@ VMAF_SRCS=""
 if [[ "$PIXVQA_HAS_VMAF" == "1" ]]; then
   BASE_CXXFLAGS+=" -DPIXVQA_HAS_VMAF=1 $PIXVQA_VMAF_CFLAGS"
   LINK_LIBS="$PIXVQA_VMAF_LIBS"
-  VMAF_SRCS="src/vmaf.cpp"
+  VMAF_SRCS="src/vmaf.cpp src/cambi.cpp"
 fi
 
 case "$VARIANT" in
@@ -225,12 +225,13 @@ case "$VARIANT" in
 esac
 
 LIB_SRCS="$ROOT/src/yuv_io.cpp $ROOT/src/psnr.cpp $ROOT/src/ssim_ref.cpp $ROOT/src/msssim.cpp \
-$ROOT/src/thread_pool.cpp $ROOT/src/xpsnr.cpp $ROOT/src/hdr.cpp $ROOT/src/ref_rgb_gamut_clamp.cpp $ROOT/src/pu21.cpp $ROOT/src/metric_resolve.cpp"
+$ROOT/src/thread_pool.cpp $ROOT/src/xpsnr.cpp $ROOT/src/hdr.cpp $ROOT/src/ref_rgb_gamut_clamp.cpp $ROOT/src/pu21.cpp $ROOT/src/metric_resolve.cpp $ROOT/src/cambi_report.cpp $ROOT/src/cambi_live.cpp"
+if [[ "$VARIANT" == "cuda" || "$VARIANT" == "full" ]]; then LIB_SRCS+=" $ROOT/src/cambi_cuda_params.cpp"; fi
 case "$VARIANT" in
   swdec|full) LIB_SRCS+=" $ROOT/src/decode.cpp" ;;
 esac
 if [[ "$PIXVQA_HAS_VMAF" == "1" ]]; then
-  LIB_SRCS+=" $ROOT/src/vmaf.cpp"
+  LIB_SRCS+=" $ROOT/src/vmaf.cpp $ROOT/src/cambi.cpp"
 fi
 
 CONFIG_ID="$(printf '%s\0' "$VARIANT" "$CXX" "$CXXFLAGS" "$LDFLAGS" "${NVCC:-}" "${GCC13:-}" "$FFMPEG_PREFIX" "$DAV1D_LIB_RESOLVED" "$LINK_LIBS" | sha256sum | awk '{print $1}')"

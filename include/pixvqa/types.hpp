@@ -153,6 +153,8 @@ struct HdrCli {
   double gamma = 0;
 };
 
+enum class CambiEotf { Bt1886, Pq };
+
 struct Options {
   std::string ref_path;
   std::string test_path;
@@ -162,6 +164,12 @@ struct Options {
   bool enable_msssim = false;
   bool enable_xpsnr = false;
   bool enable_vmaf = false;
+  bool enable_cambi = false;
+  bool cambi_gpu = false;
+  CambiEotf cambi_eotf = CambiEotf::Bt1886;
+  bool cambi_eotf_set = false;
+  int window_frames = 0;  // metric-specific default when omitted
+  int cambi_window_frames = 0;  // 0 = deferred batch mode (default)
   bool enable_pu21_psnr = false;
   bool enable_pu21_ssim = false;
   bool enable_pu21_msssim = false;

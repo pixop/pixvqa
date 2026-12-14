@@ -6,6 +6,7 @@
 #include "pixvqa/pu21.hpp"
 #include "pixvqa/ref_rgb_gamut_clamp.hpp"
 #include "pixvqa/qcs.hpp"
+#include "pixvqa/window_report.hpp"
 #include "pixvqa/msssim.hpp"
 #include "pixvqa/ssim.hpp"
 #include "pixvqa/types.hpp"
@@ -13,6 +14,12 @@
 #include "pixvqa/xpsnr.hpp"
 #include "pixvqa/yuv_io.hpp"
 #ifdef PIXVQA_HAS_VMAF
+#include "pixvqa/cambi.hpp"
+#ifdef PIXVQA_HAS_CUDA
+#include "pixvqa/cuda_cambi.hpp"
+#endif
+#include "pixvqa/cambi_live.hpp"
+#include "pixvqa/cambi_report.hpp"
 #include "pixvqa/vmaf.hpp"
 #endif
 #ifdef PIXVQA_HAS_CUDA
@@ -49,6 +56,8 @@ using namespace pixvqa;
 namespace {
 
 bool pu21_selected(const Options& opt);
+void print_execution_summary(const Options& opt);
+int validate_cambi_metadata(const HdrSide& hdr, const Options& opt);
 
 struct SideSpec {
   std::string path;
@@ -227,7 +236,7 @@ void print_input_summary(const Options& opt, const HdrSide& ref_meta, const HdrS
 #endif
   };
   if (!legacy_cs_line && !legacy_tf_line) {
-    print_side("reference", opt.ref_decode, ref_meta);
+    if (!opt.ref_path.empty()) print_side("reference", opt.ref_decode, ref_meta);
     print_side("test", opt.decode, dist_meta);
     if (!opt.color_space_set && !opt.ref_color_set && !opt.dist_color_set && !opt.transfer_set &&
         !opt.ref_transfer_set && !opt.dist_transfer_set) {
@@ -237,7 +246,8 @@ void print_input_summary(const Options& opt, const HdrSide& ref_meta, const HdrS
           opt.color_space.c_str(), transfer_display(opt.transfer));
     }
   }
-  std::printf("  %s\n  %s\n\n", opt.ref_path.c_str(), opt.test_path.c_str());
+  if (!opt.ref_path.empty()) std::printf("  %s\n", opt.ref_path.c_str());
+  std::printf("  %s\n\n", opt.test_path.c_str());
 }
 
 bool known_cs(const std::string& v) {
@@ -290,18 +300,21 @@ void usage(const char* argv0) {
       "  --input auto|raw|compressed  Input detection (default auto).\n"
       "  --fps N|N/D          Frame rate; required by XPSNR if not reliably detected.\n"
       "  -n, --frames N       Process at most N frames.\n"
+      "  --window-frames N    Report consecutive N-frame windows (1-3000; default off).\n"
       "  -v 0|1              Summary only (0) or per-frame output (1, default).\n"
       "\n"
       "Metrics\n"
       "  --metrics LIST       Required: sdr, pq, hlg, all, or comma-separated metrics.\n"
       "                       psnr, xpsnr, ssim, msssim, vmaf, pu21-psnr,\n"
-      "                       pu21-ssim, pu21-msssim, cvvdp, cvqa-hdr-nr, simplevqa,\n"
+      "                       pu21-ssim, pu21-msssim, cambi, cvvdp, cvqa-hdr-nr, simplevqa,\n"
       "                       hdr-chipqa (SDR BT.709 + PQ HDR; experimental HLG).\n"
+      "                       cambi: opt-in, no-reference SDR/HDR-PQ banding (no QCS).\n"
+      "  --cambi-eotf auto|sdr|pq  CAMBI transfer (auto: metadata, otherwise SDR).\n"
       "  --model PATH|auto    VMAF model JSON; auto is the default (SDR/PQ 1080p/2160p).\n"
       "  --qcs                Report temporal quality consistency (docs/QCS.md).\n"
       "\n"
       "Execution and display\n"
-      "  --device auto|cpu|gpu  Per-metric GPU preference with auto; VMAF uses CPU.\n"
+      "  --device auto|cpu|gpu  Per-metric GPU preference; VMAF uses CPU; CAMBI CUDA is opt-in with gpu.\n"
       "  --decode auto|cpu|gpu  Independent decode selection; gpu requires NVDEC.\n"
       "  --reference-rgb-gamut-clamp  Clamp reference R'G'B' to [0,1] before FR metrics.\n"
       "  --reference-matrix M       Matrix for clamp (required for raw); see --help-advanced.\n"
@@ -329,6 +342,9 @@ void print_help_advanced() {
       "Advanced options (all remain accepted; see --help for basic usage)\n"
       "\n"
       "Execution and QCS\n"
+      "  --cambi-eotf auto|sdr|pq   CAMBI transfer; bt1886 is an alias for sdr.\n"
+      "  --cambi-window-frames N  Legacy CAMBI-only alias for --window-frames.\n"
+      "                         Requires --metrics cambi; flushes per-frame scores.\n"
       "  --threads auto|N       Native metric worker count (default auto).\n"
       "  --qcs-range LIST      Repeatable metric=lower:upper; requires --qcs.\n"
       "                        Default PSNR/XPSNR/PU21-PSNR [30,50]; SSIM family\n"
@@ -620,6 +636,10 @@ bool assign_qcs_range(Options& opt, const std::string& spec) {
                  "pixvqa: --qcs-range %s is unsupported (%s reports one pooled score per clip)\n",
                  metric.c_str(), metric.c_str());
     return false;
+  } else if (metric == "cambi") {
+    std::fprintf(stderr,
+                 "pixvqa: --qcs-range cambi is unsupported (CAMBI is not integrated into QCS)\n");
+    return false;
   } else {
     std::fprintf(stderr, "pixvqa: unknown --qcs-range metric %s\n", metric.c_str());
     return false;
@@ -736,6 +756,114 @@ void print_vmaf_meta(const VmafMeta& m) {
                "hfr_temporal=%s\n",
                m.backend.c_str(), m.conversion.c_str(), m.display_short_side, temporal);
 }
+
+void print_cambi_meta(const CambiMeta& m) {
+  std::printf(
+      "CAMBI: feature=%s eotf=%s libvmaf=%s backend=%s commit=%s zimg=%s "
+      "(no-reference; limited-range %s)\n",
+      m.feature.c_str(), m.eotf.c_str(), m.libvmaf_version.c_str(), m.backend.c_str(),
+      m.libvmaf_commit.c_str(), m.zimg_version.c_str(),
+      m.eotf == "pq" ? "HDR-PQ" : "SDR");
+}
+
+bool cambi_live_metric_conflict(const Options& opt) {
+  return opt.enable_psnr || opt.enable_ssim || opt.enable_msssim || opt.enable_xpsnr ||
+         opt.enable_vmaf || pu21_selected(opt);
+}
+
+int run_cambi_window_stream(const Options& opt, YuvReader& test_rd
+#ifdef PIXVQA_HAS_FFMPEG
+                            ,
+                            CompressedTestReader& test_dec
+#endif
+) {
+  CambiMeter cambi;
+  CambiProfileTimings profile{};
+  const bool prof = cambi_profile_enabled();
+  cambi.set_profile(prof ? &profile : nullptr);
+  constexpr int kCambiStreamThreads = 0;
+  cambi.start(opt.format, kCambiStreamThreads, CambiMode::Streaming, opt.cambi_gpu, opt.cambi_eotf);
+  print_cambi_meta(cambi.meta());
+  std::printf("CAMBI-STREAM: window-frames=%d mode=live libvmaf-threads=%d\n",
+              opt.cambi_window_frames, kCambiStreamThreads);
+  print_execution_summary(opt);
+  std::fflush(stdout);
+
+  CambiWindowCollector window;
+  window.window_frames = opt.cambi_window_frames;
+  window.begin_window(0);
+
+  Frame test_fr;
+  int nframes = 0;
+  const auto t0 = std::chrono::steady_clock::now();
+  while (opt.max_frames < 0 || nframes < opt.max_frames) {
+    const auto t_read = std::chrono::steady_clock::now();
+    bool ok_t = false;
+    if (opt.decode == DecodeMode::Raw) {
+      ok_t = test_rd.read_frame(test_fr);
+    }
+#ifdef PIXVQA_HAS_FFMPEG
+    else {
+      std::string dec_err;
+      ok_t = test_dec.read_frame(test_fr, dec_err, !(opt.cambi_gpu && opt.decode == DecodeMode::Nvdec && opt.format.bit_depth == 10));
+      if (!dec_err.empty()) {
+        std::fprintf(stderr, "pixvqa: %s\n", dec_err.c_str());
+        return test_dec.status() == 0 ? 1 : test_dec.status();
+      }
+    }
+#endif
+    if (!ok_t) break;
+#ifdef PIXVQA_HAS_FFMPEG
+    if (opt.decode != DecodeMode::Raw && validate_cambi_metadata(test_dec.stream_hdr(), opt) != 0) return 2;
+#endif
+    if (prof) {
+      profile.decode_sec +=
+          std::chrono::duration<double>(std::chrono::steady_clock::now() - t_read).count();
+    }
+
+    double score = 0.0;
+    try {
+#ifdef PIXVQA_HAS_CUDA
+      if (opt.cambi_gpu && opt.decode == DecodeMode::Nvdec && opt.format.bit_depth == 10)
+        score = cambi.push_device(cuda_metric_test_frame(opt.format).y);
+      else
+#endif
+        score = cambi.push_score(test_fr);
+    } catch (const std::exception& ex) {
+      std::fprintf(stderr, "pixvqa: cambi: %s\n", ex.what());
+      return 1;
+    }
+
+    if (opt.verbosity >= 1) {
+      const auto t_report = std::chrono::steady_clock::now();
+      print_cambi_frame_line(nframes, score, opt.cambi_eotf == CambiEotf::Bt1886);
+      std::fflush(stdout);
+      if (prof) profile.report_sec += std::chrono::duration<double>(std::chrono::steady_clock::now() - t_report).count();
+    }
+    window.add_score(score);
+    if (window.full()) {
+      cambi_emit_window(cambi, window, nframes, false, prof ? &profile : nullptr);
+      window.begin_window(nframes + 1);
+    }
+    ++nframes;
+  }
+
+  if (nframes <= 0) {
+    std::fprintf(stderr,
+                 "pixvqa: no frames read (empty input or FIFO closed before the first frame)\n");
+    return 1;
+  }
+
+  if (window.window_count > 0) {
+    cambi_emit_window(cambi, window, nframes - 1, true, prof ? &profile : nullptr);
+  }
+
+  const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+  std::printf("\nTotal frames:%d  evaluation fps:%.2f\n\n", nframes,
+              nframes / std::max(wall, 1e-9));
+  if (prof) print_cambi_profile(profile, wall);
+  return 0;
+}
 #endif
 
 // The whole token must be a base-10 integer. A partial parse is not a value.
@@ -836,6 +964,7 @@ constexpr MetricCaps kMetricCaps[] = {
     {"cvqa-hdr-nr", false, MetricExec::PythonBackend, false, false, MetricQcs::SampledFrames},
     {"simplevqa", false, MetricExec::PythonBackend, false, false, MetricQcs::Unsupported},
     {"hdr-chipqa", false, MetricExec::PythonBackend, false, false, MetricQcs::Unsupported},
+    {"cambi", false, MetricExec::Native, true, true, MetricQcs::Unsupported},
 };
 
 const MetricCaps& metric_caps(const char* name) {
@@ -901,10 +1030,11 @@ bool add_metric_name(Options& opt, CvvdpOptions& cvvdp, CvqaHdrNrOptions& cvqahd
   else if (name == "cvqa-hdr-nr") cvqahdr.selected = true;
   else if (name == "simplevqa") simplevqa.selected = true;
   else if (name == "hdr-chipqa") hdr_chipqa.selected = true;
+  else if (name == "cambi") opt.enable_cambi = true;
   else {
     std::fprintf(stderr,
                  "pixvqa: unsupported metric %s (supported: psnr, xpsnr, ssim, msssim, vmaf, "
-                 "pu21-psnr, pu21-ssim, pu21-msssim, cvvdp, cvqa-hdr-nr, simplevqa, "
+                 "pu21-psnr, pu21-ssim, pu21-msssim, cambi, cvvdp, cvqa-hdr-nr, simplevqa, "
                  "hdr-chipqa; groups: all, pq, hlg, sdr)\n",
                  name.c_str());
     return false;
@@ -930,15 +1060,19 @@ bool parse_metrics_list(Options& opt, CvvdpOptions& cvvdp, CvqaHdrNrOptions& cvq
   return flush(cur);
 }
 
-bool native_selected(const Options& opt) {
+bool native_fr_selected(const Options& opt) {
   return opt.enable_psnr || opt.enable_ssim || opt.enable_msssim || opt.enable_xpsnr ||
          opt.enable_vmaf || pu21_selected(opt);
+}
+
+bool native_selected(const Options& opt) {
+  return native_fr_selected(opt) || opt.enable_cambi;
 }
 
 bool qcs_eligible_selected(const Options& opt, const CvvdpOptions& cvvdp,
                            const CvqaHdrNrOptions& cvqahdr,
                            const SimplevqaOptions& simplevqa) {
-  if (native_selected(opt)) return true;
+  if (native_fr_selected(opt)) return true;
   if (cvvdp.selected || cvqahdr.selected || simplevqa.selected) return true;
   return false;
 }
@@ -956,6 +1090,7 @@ std::vector<const MetricCaps*> selected_metric_caps(const Options& opt, const Cv
       {cvvdp.selected, "cvvdp"},           {cvqahdr.selected, "cvqa-hdr-nr"},
       {simplevqa.selected, "simplevqa"},
       {hdr_chipqa.selected, "hdr-chipqa"},
+      {opt.enable_cambi, "cambi"},
   };
   for (const auto& pick : picks) {
     if (pick.first) out.push_back(&metric_caps(pick.second));
@@ -1302,6 +1437,89 @@ int validate_simplevqa_transfer(const Options& opt, SideSpec& test) {
     simplevqa_no_probe_notice = true;
   }
 #endif
+  return 0;
+}
+
+// Standalone CAMBI consumes native Y samples, not the HDR-VMAF preprocessing.
+bool cambi_supported_metadata(const HdrSide& hdr) {
+  return !hdr.transfer_conflict && !hdr.range_conflict &&
+         hdr.transfer != HdrTransfer::Hlg && hdr.transfer != HdrTransfer::Linear &&
+         hdr.transfer != HdrTransfer::Other && hdr.range != HdrRange::Full;
+}
+
+int validate_cambi_metadata(const HdrSide& hdr, const Options& opt) {
+  if (!cambi_supported_metadata(hdr)) {
+    std::fprintf(stderr, "pixvqa: cambi supports limited-range BT.1886 (SDR) or PQ only; "
+                         "HLG, linear, other transfers, full range or conflicting metadata are unsupported\n");
+    return 2;
+  }
+  if (!opt.cambi_eotf_set && hdr.transfer != HdrTransfer::Unspecified &&
+      (hdr.transfer == HdrTransfer::Pq) != (opt.cambi_eotf == CambiEotf::Pq)) {
+    std::fprintf(stderr, "pixvqa: cambi transfer metadata appeared or changed after mode selection; "
+                         "declare --cambi-eotf explicitly for untagged input\n");
+    return 2;
+  }
+  return 0;
+}
+
+int validate_cambi_transfer(Options& opt, const SideSpec& test) {
+  const auto full_cs = [](const std::string& cs) {
+    return !cs.empty() && cs.back() == 'f';
+  };
+  if ((opt.hdr.range_set && opt.hdr.range == "full") ||
+      (opt.dist_hdr.range_set && opt.dist_hdr.range == "full") ||
+      (opt.color_space_set && full_cs(opt.color_space)) ||
+      (opt.dist_color_set && full_cs(opt.dist_color_space))) {
+    std::fprintf(stderr, "pixvqa: cambi supports limited-range BT.1886 or PQ; full range is unsupported\n");
+    return 2;
+  }
+  // Existing test-side and shared transfer declarations also select the CAMBI
+  // EOTF. Ref-only declarations never control this no-reference feature.
+  for (const auto& item : {std::make_pair(opt.transfer_set, opt.transfer),
+                           std::make_pair(opt.dist_transfer_set, opt.dist_transfer),
+                           std::make_pair(opt.hdr.transfer_set, opt.hdr.transfer),
+                           std::make_pair(opt.dist_hdr.transfer_set, opt.dist_hdr.transfer)}) {
+    if (!item.first) continue;
+    HdrTransfer t;
+    if (!hdr_parse_transfer(item.second, t) || (t != HdrTransfer::Pq && t != HdrTransfer::Sdr)) {
+      std::fprintf(stderr, "pixvqa: cambi supports limited-range BT.1886 or PQ; unsupported transfer override\n");
+      return 2;
+    }
+    const auto eotf = t == HdrTransfer::Pq ? CambiEotf::Pq : CambiEotf::Bt1886;
+    if (opt.cambi_eotf_set && opt.cambi_eotf != eotf) {
+      std::fprintf(stderr, "pixvqa: conflicting CAMBI transfer overrides\n");
+      return 2;
+    }
+    opt.cambi_eotf = eotf;
+    opt.cambi_eotf_set = true;
+  }
+  HdrSide hdr;
+#ifdef PIXVQA_HAS_FFMPEG
+  if (test.compressed && !opt.test_path.empty()) {
+    std::string err;
+    if (!probe_stream_hdr(opt.test_path, hdr, err) &&
+        err != "compressed stream has no transfer characteristic tag") {
+      std::fprintf(stderr, "pixvqa: cambi could not read test metadata: %s\n", err.c_str());
+      return 2;
+    }
+  }
+#else
+  (void)test;
+#endif
+  if (!cambi_supported_metadata(hdr)) return validate_cambi_metadata(hdr, opt);
+  if (!opt.cambi_eotf_set) {
+    opt.cambi_eotf = hdr.transfer == HdrTransfer::Pq ? CambiEotf::Pq : CambiEotf::Bt1886;
+    if (hdr.transfer == HdrTransfer::Unspecified)
+      std::fprintf(stderr, "pixvqa: warning: CAMBI missing transfer metadata; assuming BT.1886 (SDR); "
+                           "use --cambi-eotf pq for untagged PQ\n");
+  } else if (hdr.transfer != HdrTransfer::Unspecified &&
+             (hdr.transfer == HdrTransfer::Pq) != (opt.cambi_eotf == CambiEotf::Pq)) {
+    std::fprintf(stderr, "pixvqa: warning: explicit CAMBI EOTF overrides test transfer metadata\n");
+  }
+  if (opt.cambi_eotf == CambiEotf::Pq && opt.format.bit_depth != 10) {
+    std::fprintf(stderr, "pixvqa: CAMBI PQ requires 10-bit native luma\n");
+    return 2;
+  }
   return 0;
 }
 
@@ -2034,7 +2252,7 @@ bool cvvdp_command(LearnedPlan& plan, std::vector<std::string>& args) {
           "--display", cvvdp.display, "--nframes", std::to_string(plan.opt.max_frames), "--device",
           device_token(plan.opt), "--output-json", output_json};
   if (!cvvdp.output_json_set) args.emplace_back("--transient-output");
-  if (plan.opt.enable_qcs) args.emplace_back("--temporal");
+  if (plan.opt.enable_qcs || plan.opt.window_frames) args.emplace_back("--temporal");
   if (!cvvdp.cvvdp_bin.empty()) {
     args.emplace_back("--cvvdp-bin");
     args.push_back(cvvdp.cvvdp_bin);
@@ -2233,7 +2451,8 @@ void execute_one(LearnedPlan& plan, LearnedBackendKind which) {
   if (!learned_build_command(plan, which, args)) return;
   args.emplace_back("--protocol");
   args.emplace_back("lines");
-  if (which == LearnedBackendKind::CvqaHdr && plan.opt.enable_qcs) args.emplace_back("--verify-decoded-frames");
+  if (which == LearnedBackendKind::CvqaHdr && (plan.opt.enable_qcs || plan.opt.window_frames))
+    args.emplace_back("--verify-decoded-frames");
   const BackendProcess proc = run_backend_process(label, args);
   if (backend_status(label, proc) != 0) {
     if (!proc.out.empty()) std::fwrite(proc.out.data(), 1, proc.out.size(), stderr);
@@ -2456,6 +2675,56 @@ void print_learned_qcs(const LearnedPlan& plan) {
                r.report.samples.size());
 }
 
+
+// Use scores from the adapters' full-video pass, not predictions of subclips.
+void print_learned_windows(const LearnedPlan& plan) {
+  if (!plan.opt.window_frames) return;
+  const auto report = [&](const char* metric, const BackendOutcome& result,
+                          bool sparse, double lo, double hi) {
+    const auto& r = result.report;
+    long frames = 0;
+    const char* reason = nullptr;
+    if (result.state != BackendState::Completed) reason = "backend-failed";
+    else if (report_value(r, "pooled_parity") != "1") reason = "pooled-parity-mismatch";
+    else if (sparse && report_value(r, "padded_samples") != "0")
+      reason = "padded-or-unverified-samples";
+    else if (!parse_cli_int(report_value(r, sparse ? "decoded_frame_count" : "temporal_frames"), frames)
+             || frames <= 0) reason = "unknown-frame-count";
+    else if (r.samples.empty() ||
+             report_value(r, sparse ? "sampled_frames" : "temporal_frames") !=
+                 std::to_string(r.samples.size())) reason = "sample-count-mismatch";
+    else if (!sparse && report_value(r, "frames_evaluated") != std::to_string(frames))
+      reason = "frame-count-mismatch";
+    if (!reason) {
+      for (const auto& sample : r.samples) {
+        if (sample.frame_index < 0 || sample.frame_index >= frames ||
+            (!sparse && sample.frame_index != sample.index) || !std::isfinite(sample.calibrated)) {
+          reason = "invalid-sample-provenance";
+          break;
+        }
+      }
+    }
+    if (reason) {
+      std::printf("[ WINDOW metric:%s status:unavailable reason:%s ]\n", metric, reason);
+      return;
+    }
+    WindowReporter w(plan.opt.window_frames, metric,
+                     sparse ? "sampled-frame-quality" : "per-frame-jod-equivalent",
+                     plan.opt.enable_qcs, lo, hi);
+    for (const auto& sample : r.samples) w.add(sample.frame_index, sample.calibrated);
+    w.finish(frames);
+  };
+  if (plan.cvvdp.selected)
+    report("CVVDP", plan.cvvdp_result, false, plan.opt.qcs_cvvdp_lo, plan.opt.qcs_cvvdp_hi);
+  if (plan.cvqahdr.selected)
+    report("CVQA-HDR-NR", plan.cvqahdr_result, true,
+           plan.opt.qcs_cvqahdr_nr_lo, plan.opt.qcs_cvqahdr_nr_hi);
+  if (plan.simplevqa.selected)
+    std::printf("[ WINDOW metric:SimpleVQA status:unavailable reason:pooled-only ]\n");
+  if (plan.hdr_chipqa.selected)
+    std::printf("[ WINDOW metric:HDR-ChipQA status:unavailable reason:pooled-only ]\n");
+}
+
 int learned_exit_status(const LearnedPlan& plan) {
   if (plan.cvvdp.selected && plan.cvvdp_result.state != BackendState::Completed) return 1;
   if (plan.cvqahdr.selected && plan.cvqahdr_result.state != BackendState::Completed) return 1;
@@ -2474,6 +2743,7 @@ int run_learned_report(LearnedPlan& plan) {
   execute_learned(plan);
   std::printf("\n\nSummary:\n\n");
   print_learned_summary(plan);
+  print_learned_windows(plan);
   if (plan.opt.enable_qcs) print_learned_qcs(plan);
   std::printf("\n");
   return learned_exit_status(plan);
@@ -2618,7 +2888,8 @@ int resolve_execution(Options& opt) {
   };
   bool ref_compressed = false;
   bool test_compressed = false;
-  if (classify(opt.ref_path, opt.ref_input, "reference", ref_compressed, ref_codec) != 0) return 2;
+  if (!opt.ref_path.empty() &&
+      classify(opt.ref_path, opt.ref_input, "reference", ref_compressed, ref_codec) != 0) return 2;
   if (classify(opt.test_path, opt.test_input, "test", test_compressed, test_codec) != 0) return 2;
   opt.ref_decode = DecodeMode::Raw;
   opt.decode = DecodeMode::Raw;
@@ -2719,8 +2990,8 @@ int resolve_execution(Options& opt) {
     const bool pu21 = pu21_selected(opt);
     // VMAF has no CUDA path. A GPU request still runs libvmaf on the CPU.
     // That does not require a CUDA build and does not substitute for another metric.
-    const bool vmaf_only = opt.enable_vmaf && !other && !pu21;
-    if (!cuda && !vmaf_only) {
+    const bool libvmaf_only = (opt.enable_vmaf || opt.enable_cambi) && !other && !pu21;
+    if (!cuda && !libvmaf_only) {
       std::fprintf(stderr, "pixvqa: this build has no GPU metrics; refusing --device gpu\n");
       return 2;
     }
@@ -2799,7 +3070,16 @@ int resolve_execution(Options& opt) {
            opt.pu21_cpu_reason);
   }
 
-  opt.use_cuda = opt.psnr_gpu || opt.ssim_gpu || opt.msssim_gpu || opt.pu21_gpu ||
+#ifdef PIXVQA_HAS_CUDA
+  if (opt.enable_cambi && opt.metric_device == DeviceChoice::Gpu &&
+      opt.format.chroma == ChromaFormat::YUV420 &&
+      opt.format.width >= 216 && opt.format.height >= 216 &&
+      cuda_cambi_device_ready()) {
+    try { (void)build_cambi_native_params(opt.format, opt.cambi_eotf); opt.cambi_gpu = true; }
+    catch (const std::exception&) { opt.cambi_gpu = false; }
+  }
+#endif
+  opt.use_cuda = opt.cambi_gpu || opt.psnr_gpu || opt.ssim_gpu || opt.msssim_gpu || opt.pu21_gpu ||
                  opt.xpsnr_backend == XpsnrBackend::Cuda;
   // Public GPU PSNR, SSIM, and MS-SSIM use FP64. PIXVQA_CUDA_PREC is not a control.
   opt.cuda_prec = CudaPrecision::Fp64;
@@ -2845,7 +3125,7 @@ const char* device_choice_name(DeviceChoice choice) {
 void print_execution_summary(const Options& opt) {
   std::printf("Execution:\n");
   std::printf("  requested device: %s\n", device_choice_name(opt.metric_device));
-  std::printf("  reference: %s\n", input_label(opt.ref_decode));
+  if (!opt.ref_path.empty()) std::printf("  reference: %s\n", input_label(opt.ref_decode));
   std::printf("  distorted: %s\n", input_label(opt.decode));
   if (opt.threads_auto) {
     std::printf(
@@ -2881,6 +3161,7 @@ void print_execution_summary(const Options& opt) {
          opt.msssim_cpu_reason);
   }
   if (opt.enable_vmaf) line("VMAF", false, "libvmaf", std::string());
+  if (opt.enable_cambi) line("CAMBI", opt.cambi_gpu, opt.cambi_gpu ? "cuda-native" : "libvmaf-feature", std::string());
   if (opt.enable_pu21_psnr) line("PU21-PSNR", opt.pu21_gpu, nullptr, opt.pu21_cpu_reason);
   if (opt.enable_pu21_ssim) line("PU21-SSIM", opt.pu21_gpu, nullptr, opt.pu21_cpu_reason);
   if (opt.enable_pu21_msssim) line("PU21-MS-SSIM", opt.pu21_gpu, nullptr, opt.pu21_cpu_reason);
@@ -3568,11 +3849,11 @@ int adopt_detected_layout(SideSpec& side, const char* role) {
 }
 
 int prepare_formats(Options& opt, SideSpec& ref, SideSpec& test) {
-  if (classify_side(opt, ref, "reference") != 0) return 2;
+  if (!ref.path.empty() && classify_side(opt, ref, "reference") != 0) return 2;
   if (classify_side(opt, test, "test") != 0) return 2;
   // -s/-f bind to the most recent -r/-t; inherit so a raw side still sees geometry.
   inherit_side_geometry(ref, test);
-  if (adopt_detected_layout(ref, "reference") != 0) return 2;
+  if (!ref.path.empty() && adopt_detected_layout(ref, "reference") != 0) return 2;
   if (adopt_detected_layout(test, "test") != 0) return 2;
   return 0;
 }
@@ -3997,6 +4278,28 @@ int run_cli(int argc, char** argv) {
         return 2;
       }
       opt.max_frames = static_cast<int>(frames);
+    } else if (a == "--cambi-eotf") {
+      const auto value = need("--cambi-eotf");
+      if (value != "auto" && value != "sdr" && value != "bt1886" && value != "pq") {
+        std::fprintf(stderr, "pixvqa: --cambi-eotf expects auto, sdr or pq (bt1886 aliases sdr)\n");
+        return 2;
+      }
+      opt.cambi_eotf_set = value != "auto";
+      opt.cambi_eotf = value == "pq" ? CambiEotf::Pq : CambiEotf::Bt1886;
+    } else if (a == "--window-frames") {
+      long frames = 0;
+      if (!parse_cli_int(need("--window-frames"), frames) || frames < 1 || frames > 3000) {
+        std::fprintf(stderr, "pixvqa: --window-frames expects an integer in [1, 3000]\n");
+        return 2;
+      }
+      opt.window_frames = static_cast<int>(frames);
+    } else if (a == "--cambi-window-frames") {
+      long frames = 0;
+      if (!parse_cli_int(need("--cambi-window-frames"), frames) || frames < 1 || frames > 3000) {
+        std::fprintf(stderr, "pixvqa: --cambi-window-frames expects an integer in [1, 3000]\n");
+        return 2;
+      }
+      opt.cambi_window_frames = static_cast<int>(frames);
     } else if (a == "-v") {
       long level = 0;
       if (!parse_cli_int(need("-v"), level) || level < 0 || level > 9) {
@@ -4187,6 +4490,10 @@ int run_cli(int argc, char** argv) {
                  "pixvqa: --learned-config requires a learned metric in --metrics\n");
     return 2;
   }
+  if (opt.window_frames && opt.cambi_window_frames) {
+    std::fprintf(stderr, "pixvqa: use only one of --window-frames and --cambi-window-frames\n");
+    return 2;
+  }
   if (learned) {
     const std::vector<const MetricCaps*> caps =
         selected_metric_caps(opt, cvvdp, cvqahdr, simplevqa, hdr_chipqa);
@@ -4278,7 +4585,7 @@ int run_cli(int argc, char** argv) {
         if (!validate_hdr_chipqa_geometry(opt, test_side)) return 2;
         if (test_side.has_fmt) plan->opt.format = test_side.format;
       }
-      if (learned_count == 1 && !opt.enable_qcs) {
+      if (learned_count == 1 && !opt.enable_qcs && !opt.window_frames) {
         return run_learned_standalone(*plan);
       }
       return run_learned_report(*plan);
@@ -4318,47 +4625,119 @@ int run_cli(int argc, char** argv) {
   }
 
   inherit_side_geometry(ref_side, test_side);
+  if (opt.enable_cambi && !native_fr_selected(opt) && !cvvdp.selected && !opt.ref_path.empty()) {
+    std::fprintf(stderr,
+                 "pixvqa: info: no-reference metric(s) selected; ignoring -r %s\n",
+                 opt.ref_path.c_str());
+    opt.ref_path.clear();
+    opt.ref_input = InputKind::Auto;
+    ref_side = SideSpec();
+  }
 
   print_banner();
   if (!opt.ref_path.empty()) std::printf("%s\n", opt.ref_path.c_str());
   if (!opt.test_path.empty()) std::printf("%s\n", opt.test_path.c_str());
   std::printf("\n");
 
-  if (opt.ref_path.empty() || opt.test_path.empty()) {
+  if (opt.test_path.empty()) {
     usage(argv[0]);
+    return 2;
+  }
+  if ((!opt.enable_cambi || native_fr_selected(opt)) && opt.ref_path.empty()) {
+    std::fprintf(stderr, "pixvqa: -r <reference> is required by full-reference metrics\n");
     return 2;
   }
   if (prepare_formats(opt, ref_side, test_side) != 0) return 2;
-  if (!ref_side.has_size || !test_side.has_size || !ref_side.has_fmt || !test_side.has_fmt) {
+  if (!test_side.has_size || !test_side.has_fmt) {
     usage(argv[0]);
     return 2;
   }
-  if (!formats_equal(ref_side.format, test_side.format)) {
-    std::fprintf(stderr,
-                 "pixvqa: reference and test -s/-f disagree "
-                 "(%dx%d %s:%d vs %dx%d %s:%d)\n",
-                 ref_side.format.width, ref_side.format.height, chroma_token(ref_side.format.chroma),
-                 ref_side.format.bit_depth, test_side.format.width, test_side.format.height,
-                 chroma_token(test_side.format.chroma), test_side.format.bit_depth);
-    return 2;
+  if (native_fr_selected(opt)) {
+    if (!ref_side.has_size || !ref_side.has_fmt) {
+      usage(argv[0]);
+      return 2;
+    }
+    if (!formats_equal(ref_side.format, test_side.format)) {
+      std::fprintf(stderr,
+                   "pixvqa: reference and test -s/-f disagree "
+                   "(%dx%d %s:%d vs %dx%d %s:%d)\n",
+                   ref_side.format.width, ref_side.format.height,
+                   chroma_token(ref_side.format.chroma), ref_side.format.bit_depth,
+                   test_side.format.width, test_side.format.height,
+                   chroma_token(test_side.format.chroma), test_side.format.bit_depth);
+      return 2;
+    }
+    opt.format = ref_side.format;
+  } else {
+    opt.format = test_side.format;
   }
-  opt.format = ref_side.format;
 
   if (opt.qcs_range_set && !opt.enable_qcs) {
     std::fprintf(stderr, "pixvqa: --qcs-range requires --qcs\n");
     return 2;
   }
   if (!opt.enable_psnr && !opt.enable_ssim && !opt.enable_msssim && !opt.enable_xpsnr &&
-      !opt.enable_vmaf && !pu21_selected(opt) &&
+      !opt.enable_vmaf && !opt.enable_cambi && !pu21_selected(opt) &&
       !(g_learned && (g_learned->cvvdp.selected || g_learned->cvqahdr.selected ||
                       g_learned->simplevqa.selected ||
                       g_learned->hdr_chipqa.selected))) {
     std::fprintf(stderr,
-                 "pixvqa: --metrics is required (psnr, xpsnr, ssim, msssim, vmaf, "
+                 "pixvqa: --metrics is required (psnr, xpsnr, ssim, msssim, vmaf, cambi, "
                  "pu21-psnr, pu21-ssim, pu21-msssim, learned metrics)\n");
     return 2;
   }
+  if (opt.enable_qcs && !qcs_eligible_selected(opt, cvvdp, cvqahdr, simplevqa)) {
+    std::fprintf(stderr,
+                 "pixvqa: --qcs has no QCS-eligible metrics selected "
+                 "(cambi and pooled-only learned metrics do not contribute; see docs/QCS.md)\n");
+    return 2;
+  }
+  if (opt.enable_cambi) {
+#ifndef PIXVQA_HAS_VMAF
+    std::fprintf(stderr,
+                 "pixvqa: this build has no libvmaf; refusing cambi "
+                 "(build deps with scripts/build_libvmaf.sh)\n");
+    return 2;
+#else
+    if (opt.format.bit_depth != 8 && opt.format.bit_depth != 10) {
+      std::fprintf(stderr, "pixvqa: cambi supports 8-bit and 10-bit planar YUV only\n");
+      return 2;
+    }
+    if (validate_cambi_transfer(opt, test_side) != 0) return 2;
+    if (opt.cambi_window_frames != 0) {
+      if (opt.cambi_window_frames < kCambiWindowFramesMin ||
+          opt.cambi_window_frames > kCambiWindowFramesMax) {
+        std::fprintf(stderr,
+                     "pixvqa: --cambi-window-frames expects an integer in [%d, %d]\n",
+                     kCambiWindowFramesMin, kCambiWindowFramesMax);
+        return 2;
+      }
+      if (cambi_live_metric_conflict(opt)) {
+        std::fprintf(stderr,
+                     "pixvqa: --cambi-window-frames requires --metrics cambi only "
+                     "(mixed native or VMAF metrics keep the deferred batch path)\n");
+        return 2;
+      }
+      if (g_learned &&
+          (g_learned->cvvdp.selected || g_learned->cvqahdr.selected ||
+           g_learned->simplevqa.selected || g_learned->hdr_chipqa.selected)) {
+        std::fprintf(stderr,
+                     "pixvqa: --cambi-window-frames is incompatible with learned metrics\n");
+        return 2;
+      }
+    }
+#endif
+  } else if (opt.cambi_eotf_set) {
+    std::fprintf(stderr, "pixvqa: --cambi-eotf requires --metrics cambi\n");
+    return 2;
+  } else if (opt.cambi_window_frames != 0) {
+    std::fprintf(stderr, "pixvqa: --cambi-window-frames requires --metrics cambi\n");
+    return 2;
+  }
   if (resolve_execution(opt) != 0) return 2;
+  if (opt.enable_cambi && opt.metric_device == DeviceChoice::Gpu && !opt.cambi_gpu) {
+    std::fprintf(stderr, "pixvqa: warning: CAMBI runs on CPU libvmaf even with --device gpu\n");
+  }
   if (opt.vmaf_cpu_notice) {
     std::fprintf(stderr,
                  "pixvqa-vmaf: warning: VMAF CUDA computation is unavailable; using CPU libvmaf.\n");
@@ -4452,19 +4831,22 @@ int run_cli(int argc, char** argv) {
 #ifdef PIXVQA_HAS_FFMPEG
     CompressedTestReader ref_dec, test_dec;
 #endif
+    const bool need_ref = native_fr_selected(opt);
     try {
-      if (opt.ref_decode == DecodeMode::Raw) {
-        ref_rd.open(opt.ref_path, opt.format);
-      }
-#ifdef PIXVQA_HAS_FFMPEG
-      else {
-        std::string dec_err;
-        if (!ref_dec.open(opt.ref_path, opt.format, opt.ref_decode, dec_err, "reference")) {
-          std::fprintf(stderr, "pixvqa: %s\n", dec_err.c_str());
-          return ref_dec.status() == 0 ? 2 : ref_dec.status();
+      if (need_ref) {
+        if (opt.ref_decode == DecodeMode::Raw) {
+          ref_rd.open(opt.ref_path, opt.format);
         }
-      }
+#ifdef PIXVQA_HAS_FFMPEG
+        else {
+          std::string dec_err;
+          if (!ref_dec.open(opt.ref_path, opt.format, opt.ref_decode, dec_err, "reference")) {
+            std::fprintf(stderr, "pixvqa: %s\n", dec_err.c_str());
+            return ref_dec.status() == 0 ? 2 : ref_dec.status();
+          }
+        }
 #endif
+      }
       if (opt.decode == DecodeMode::Raw) {
         test_rd.open(opt.test_path, opt.format);
       }
@@ -4486,7 +4868,7 @@ int run_cli(int argc, char** argv) {
       throw;
     }
 
-    if (ref_side.compressed && test_side.compressed &&
+    if (need_ref && ref_side.compressed && test_side.compressed &&
         ref_side.rate == FrameRateKind::Constant && test_side.rate == FrameRateKind::Constant &&
         !same_rate(ref_side, test_side)) {
       std::fprintf(stderr,
@@ -4496,13 +4878,15 @@ int run_cli(int argc, char** argv) {
                    rate_phrase(ref_side).c_str(), rate_phrase(test_side).c_str());
     }
 
-    std::printf("%s image/video comparison - v%s\n\n", PIXVQA_PRODUCT_NAME, PIXVQA_VERSION);
+    std::printf("%s image/video %s - v%s\n\n", PIXVQA_PRODUCT_NAME,
+                need_ref ? "comparison" : "evaluation", PIXVQA_VERSION);
     HdrSide ref_meta;
     HdrSide dist_meta;
 #ifdef PIXVQA_HAS_FFMPEG
-    if (opt.ref_decode != DecodeMode::Raw) ref_meta = ref_dec.stream_hdr();
+    if (need_ref && opt.ref_decode != DecodeMode::Raw) ref_meta = ref_dec.stream_hdr();
     if (opt.decode != DecodeMode::Raw) dist_meta = test_dec.stream_hdr();
 #endif
+    if (opt.enable_cambi && validate_cambi_metadata(dist_meta, opt) != 0) return 2;
     print_input_summary(opt, ref_meta, dist_meta);
     std::fflush(stdout);
 
@@ -4517,6 +4901,20 @@ int run_cli(int argc, char** argv) {
       }
       std::printf("%s\n\n", ref_gamut_clamp_summary(ref_gamut_cfg).c_str());
     }
+
+#ifdef PIXVQA_HAS_VMAF
+    // Standalone CAMBI already has a bounded pre-EOF reporter.
+    if (opt.enable_cambi && opt.window_frames && !g_learned && !cambi_live_metric_conflict(opt))
+      opt.cambi_window_frames = opt.window_frames;
+    if (opt.enable_cambi && opt.cambi_window_frames > 0) {
+      return run_cambi_window_stream(opt, test_rd
+#ifdef PIXVQA_HAS_FFMPEG
+                                     ,
+                                     test_dec
+#endif
+      );
+    }
+#endif
 
     Frame ref_fr, test_fr;
     double sum_mse_y = 0, sum_mse_u = 0, sum_mse_v = 0;
@@ -4534,12 +4932,23 @@ int run_cli(int argc, char** argv) {
     std::string vmaf_color_ref;
     std::string vmaf_color_dist;
     {
-      if (report_hdr(ref_meta, dist_meta, opt, false, nullptr, nullptr, &vmaf_color_ref,
+      if (need_ref && report_hdr(ref_meta, dist_meta, opt, false, nullptr, nullptr, &vmaf_color_ref,
                      &vmaf_color_dist) != 0)
         return 2;
     }
 #ifdef PIXVQA_HAS_VMAF
     VmafMeter vmaf;
+    CambiMeter cambi;
+    CambiProfileTimings cambi_prof{};
+#ifdef PIXVQA_HAS_CUDA
+    // Single video, pure CAMBI, fixed-geometry 10-bit NVDEC: the conversion
+    // stream may reuse its plane once the previous CAMBI preprocessing
+    // event is satisfied. Never enable this for mixed metrics or live windows.
+    const bool cambi_nvdec_pipeline = opt.enable_cambi && opt.cambi_gpu &&
+        opt.decode == DecodeMode::Nvdec && opt.format.bit_depth == 10 &&
+        !need_ref && !g_learned && !cambi_live_metric_conflict(opt) &&
+        cuda_cambi_pipeline_enabled();
+#endif
     // When VMAF is enabled, defer per-frame printing until after flush so
     // motion3-backed scores can appear on the same ordered frame lines.
     struct DeferredFrame {
@@ -4551,11 +4960,33 @@ int run_cli(int argc, char** argv) {
       Pu21FrameScore pu21{};
     };
     std::vector<DeferredFrame> deferred;
+    const bool defer_native_print = opt.enable_vmaf || opt.enable_cambi;
+    // Pure deferred CPU CAMBI needs only native-depth luma. The legacy
+    // reader remains available for developer A/B and all other metrics.
+    const char* direct_raw_env = pix_getenv("CAMBI_DIRECT_RAW");
+    const bool cambi_direct_raw = (!direct_raw_env || std::strcmp(direct_raw_env, "1") == 0) &&
+        opt.enable_cambi && !opt.cambi_gpu && opt.decode == DecodeMode::Raw &&
+        !need_ref && !g_learned && !cambi_live_metric_conflict(opt);
+    if (cambi_direct_raw && (direct_raw_env || cambi_profile_enabled()))
+      std::fprintf(stderr, "pixvqa-cambi: direct raw luma\n");
     if (opt.enable_vmaf) {
       vmaf.start(opt.format, opt.vmaf_model_path, opt.threads, vmaf_color_ref, vmaf_color_dist);
       print_vmaf_meta(vmaf.meta());
-      if (opt.verbosity >= 1) deferred.reserve(64);
     }
+    if (opt.enable_cambi) {
+      cambi.start(opt.format, opt.threads, CambiMode::Deferred, opt.cambi_gpu, opt.cambi_eotf);
+      if (cambi_profile_enabled()) { cambi.set_profile(&cambi_prof); cambi_prof.synchronous = opt.cambi_gpu; }
+      print_cambi_meta(cambi.meta());
+#ifdef PIXVQA_HAS_CUDA
+      if (cambi_nvdec_pipeline) {
+        cambi_prof.device_overlap = true;
+        std::printf("CAMBI-PIPELINE: nvdec-resident one-frame-overlap\n");
+      }
+      if (opt.cambi_gpu && cambi_profile_enabled())
+        std::fprintf(stderr,"pixvqa-cambi-cuda: initial_scratch_bytes=%zu\n",cuda_cambi_tracked_bytes());
+#endif
+    }
+    if (opt.verbosity >= 1 && defer_native_print) deferred.reserve(64);
 #endif
 
     const char* prof_env = pix_getenv("PROFILE");
@@ -4570,6 +5001,22 @@ int run_cli(int argc, char** argv) {
     QcsAccum qcs_pu21_psnr{opt.qcs_pu21_psnr_lo, opt.qcs_pu21_psnr_hi, 0, 0};
     QcsAccum qcs_pu21_ssim{opt.qcs_pu21_ssim_lo, opt.qcs_pu21_ssim_hi, 0, 0};
     QcsAccum qcs_pu21_msssim{opt.qcs_pu21_msssim_lo, opt.qcs_pu21_msssim_hi, 0, 0};
+    WindowReporter w_psnr(opt.enable_psnr ? opt.window_frames : 0, "PSNR", "frame-score",
+                       opt.enable_qcs, opt.qcs_psnr_lo, opt.qcs_psnr_hi);
+    WindowReporter w_ssim(opt.enable_ssim ? opt.window_frames : 0, "SSIM", "frame-score",
+                       opt.enable_qcs, opt.qcs_ssim_lo, opt.qcs_ssim_hi);
+    WindowReporter w_msssim(opt.enable_msssim ? opt.window_frames : 0, "MS-SSIM", "frame-score",
+                       opt.enable_qcs, opt.qcs_msssim_lo, opt.qcs_msssim_hi);
+    WindowReporter w_xpsnr(opt.enable_xpsnr ? opt.window_frames : 0, "XPSNR", "frame-score",
+                       opt.enable_qcs, opt.qcs_xpsnr_lo, opt.qcs_xpsnr_hi);
+    WindowReporter w_pu21_psnr(opt.enable_pu21_psnr ? opt.window_frames : 0, "PU21-PSNR", "frame-score",
+                       opt.enable_qcs, opt.qcs_pu21_psnr_lo, opt.qcs_pu21_psnr_hi);
+    WindowReporter w_pu21_ssim(opt.enable_pu21_ssim ? opt.window_frames : 0, "PU21-SSIM", "frame-score",
+                       opt.enable_qcs, opt.qcs_pu21_ssim_lo, opt.qcs_pu21_ssim_hi);
+    WindowReporter w_pu21_msssim(opt.enable_pu21_msssim ? opt.window_frames : 0, "PU21-MS-SSIM", "frame-score",
+                       opt.enable_qcs, opt.qcs_pu21_msssim_lo, opt.qcs_pu21_msssim_hi);
+    WindowReporter w_vmaf(opt.enable_vmaf ? opt.window_frames : 0, "VMAF", "frame-score",
+                       opt.enable_qcs, opt.qcs_vmaf_lo, opt.qcs_vmaf_hi);
     const char* qcs_trace = pix_getenv("QCS_TRACE");
     const bool trace_qcs = qcs_trace && qcs_trace[0] == '1';
     print_execution_summary(opt);
@@ -4587,24 +5034,30 @@ int run_cli(int argc, char** argv) {
     while (opt.max_frames < 0 || nframes < opt.max_frames) {
       const auto t_read = std::chrono::steady_clock::now();
       std::string dec_err;
-      bool ok_r = false;
-      if (opt.ref_decode == DecodeMode::Raw) {
-        ok_r = ref_rd.read_frame(ref_fr);
-      }
-#ifdef PIXVQA_HAS_FFMPEG
-      else {
-        // The reference is always copied to the host. CUDA scoring has no
-        // device-reference path, and the conversion buffer is shared.
-        ok_r = ref_dec.read_frame(ref_fr, dec_err, true);
-        if (!dec_err.empty()) {
-          std::fprintf(stderr, "pixvqa: %s\n", dec_err.c_str());
-          return ref_dec.status() == 0 ? 1 : ref_dec.status();
+      bool ok_r = !need_ref;
+      if (need_ref) {
+        if (opt.ref_decode == DecodeMode::Raw) {
+          ok_r = ref_rd.read_frame(ref_fr);
         }
-      }
+#ifdef PIXVQA_HAS_FFMPEG
+        else {
+          // The reference is always copied to the host. CUDA scoring has no
+          // device-reference path, and the conversion buffer is shared.
+          ok_r = ref_dec.read_frame(ref_fr, dec_err, true);
+          if (!dec_err.empty()) {
+            std::fprintf(stderr, "pixvqa: %s\n", dec_err.c_str());
+            return ref_dec.status() == 0 ? 1 : ref_dec.status();
+          }
+        }
 #endif
+      }
       bool ok_t = false;
       if (opt.decode == DecodeMode::Raw) {
-        ok_t = test_rd.read_frame(test_fr);
+#ifdef PIXVQA_HAS_VMAF
+        if (cambi_direct_raw) ok_t = cambi.push_raw(test_rd);
+        else
+#endif
+          ok_t = test_rd.read_frame(test_fr);
       }
 #ifdef PIXVQA_HAS_FFMPEG
       else {
@@ -4614,7 +5067,7 @@ int run_cli(int argc, char** argv) {
                                  (opt.enable_ssim && !opt.ssim_gpu) ||
                                  (opt.enable_msssim && !opt.msssim_gpu) ||
                                  (opt.enable_xpsnr && !xpsnr_cuda) || opt.enable_vmaf ||
-                                 pu21_selected(opt);
+                                 (opt.enable_cambi && !opt.cambi_gpu) || pu21_selected(opt);
         // 10-bit NVDEC stays on the P010 device path. 8-bit NVDEC is NV12 and
         // is deinterleaved on the host, then uploaded like any other host frame.
         const bool resident = opt.decode == DecodeMode::Nvdec && opt.use_cuda && !host_metric &&
@@ -4627,12 +5080,16 @@ int run_cli(int argc, char** argv) {
       }
 #endif
       if (!ok_r || !ok_t) {
-        if (ok_r != ok_t)
+        if (need_ref && ok_r != ok_t)
           std::fprintf(stderr,
                        "pixvqa: warning: reference/test lengths differ; "
                        "evaluating %d common frames\n", nframes);
         break;
       }
+#ifdef PIXVQA_HAS_VMAF
+      if (opt.enable_cambi && !cambi_direct_raw && cambi_profile_enabled()) cambi_prof.decode_sec +=
+          std::chrono::duration<double>(std::chrono::steady_clock::now() - t_read).count();
+#endif
       if (opt.reference_rgb_gamut_clamp) {
         const std::string clamp_err = ref_gamut_clamp_frame(ref_fr, opt.format, ref_gamut_cfg);
         if (!clamp_err.empty()) {
@@ -4640,11 +5097,16 @@ int run_cli(int argc, char** argv) {
           return 2;
         }
       }
-      if (!hdr_reported) {
+      if (opt.enable_cambi && opt.decode != DecodeMode::Raw) {
+#ifdef PIXVQA_HAS_FFMPEG
+        if (validate_cambi_metadata(test_dec.stream_hdr(), opt) != 0) return 2;
+#endif
+      }
+      if (need_ref && !hdr_reported) {
         HdrSide ref_meta;
         HdrSide dist_meta;
 #ifdef PIXVQA_HAS_FFMPEG
-        if (opt.ref_decode != DecodeMode::Raw) ref_meta = ref_dec.stream_hdr();
+        if (need_ref && opt.ref_decode != DecodeMode::Raw) ref_meta = ref_dec.stream_hdr();
         if (opt.decode != DecodeMode::Raw) dist_meta = test_dec.stream_hdr();
 #endif
         if (report_hdr(ref_meta, dist_meta, opt, true, &ref_hdr_eff, &dist_hdr_eff, nullptr,
@@ -4763,6 +5225,16 @@ int run_cli(int argc, char** argv) {
       if (opt.enable_vmaf) {
         vmaf.push(ref_fr, test_fr);
       }
+      if (opt.enable_cambi && !cambi_direct_raw) {
+#ifdef PIXVQA_HAS_CUDA
+        if (cambi_nvdec_pipeline)
+          cambi.push_device_async(cuda_metric_test_frame(opt.format).y, cuda_metric_stream_handle());
+        else if (opt.cambi_gpu && opt.decode == DecodeMode::Nvdec && opt.format.bit_depth == 10)
+          cambi.push_device(cuda_metric_test_frame(opt.format).y);
+        else
+#endif
+          cambi.push(test_fr);
+      }
 #endif
 
       if (prof) {
@@ -4802,7 +5274,7 @@ int run_cli(int argc, char** argv) {
       }
       if (opt.verbosity >= 1) {
 #ifdef PIXVQA_HAS_VMAF
-        if (opt.enable_vmaf) {
+        if (defer_native_print) {
           DeferredFrame d;
           d.psnr = psnr;
           d.ssim = ssim;
@@ -4824,6 +5296,14 @@ int run_cli(int argc, char** argv) {
           if (g_learned) std::fflush(stdout);
         }
       }
+      if (opt.enable_psnr) w_psnr.add(nframes, psnr.psnr.avg);
+      if (opt.enable_ssim) w_ssim.add(nframes, ssim.avg);
+      if (opt.enable_msssim) w_msssim.add(nframes, msssim.avg);
+      if (opt.enable_xpsnr) w_xpsnr.add(nframes, xframe.avg);
+      if (opt.enable_pu21_psnr) w_pu21_psnr.add(nframes, pu21.psnr);
+      if (opt.enable_pu21_ssim) w_pu21_ssim.add(nframes, pu21.ssim);
+      if (opt.enable_pu21_msssim) w_pu21_msssim.add(nframes, pu21.msssim);
+      if (opt.window_frames && opt.verbosity >= 1) std::fflush(stdout);
       ++nframes;
     }
 
@@ -4833,9 +5313,21 @@ int run_cli(int argc, char** argv) {
       return 1;
     }
 
+    w_psnr.finish(nframes);
+    w_ssim.finish(nframes);
+    w_msssim.finish(nframes);
+    w_xpsnr.finish(nframes);
+    w_pu21_psnr.finish(nframes);
+    w_pu21_ssim.finish(nframes);
+    w_pu21_msssim.finish(nframes);
 #ifdef PIXVQA_HAS_VMAF
     if (opt.enable_vmaf) {
       vmaf.finish();
+      if (opt.window_frames) {
+        const auto& vframes = vmaf.frames();
+        for (int i = 0; i < nframes; ++i) w_vmaf.add(i, vframes[static_cast<size_t>(i)].score);
+        w_vmaf.finish(nframes);
+      }
       if (opt.enable_qcs) {
         const auto& vframes = vmaf.frames();
         for (int i = 0; i < nframes; ++i) {
@@ -4844,21 +5336,50 @@ int run_cli(int argc, char** argv) {
           if (trace_qcs) std::fprintf(stderr, "qcs_sample vmaf %.17g\n", score);
         }
       }
-      if (opt.verbosity >= 1) {
-        const auto& vframes = vmaf.frames();
-        for (int i = 0; i < nframes; ++i) {
-          const DeferredFrame& d = deferred[static_cast<size_t>(i)];
-          std::printf("%-3d:", i);
-          if (opt.enable_psnr) print_psnr(d.psnr.psnr, d.psnr.mse);
-          if (opt.enable_ssim) print_metric("SSIM", d.ssim);
-          if (opt.enable_msssim) print_msssim(d.msssim);
-          if (d.has_xpsnr) print_xpsnr(d.xframe);
-          print_pu21_scores(opt, d.pu21);
-          print_vmaf(vframes[static_cast<size_t>(i)]);
-          std::printf("\n");
+    }
+    if (opt.enable_cambi) {
+      cambi.finish();
+
+      if (opt.window_frames) {
+        const auto& cframes = cambi.frames();
+        for (int lo = 0; lo < nframes; lo += opt.window_frames) {
+          const int hi = std::min(nframes, lo + opt.window_frames);
+          CambiAggregate agg;
+          double sum = 0, reciprocal = 0, mn = std::numeric_limits<double>::infinity(), mx = 0;
+          for (int i = lo; i < hi; ++i) {
+            const double score = cframes[static_cast<size_t>(i)].score;
+            agg.add_frame(score);
+            sum += score;
+            reciprocal += 1.0 / (score + 1.0);
+            mn = std::min(mn, score);
+            mx = std::max(mx, score);
+          }
+          // Same shifted harmonic pool as libvmaf and CUDA CAMBI pooling.
+          agg.set_upstream_pooled(sum / (hi - lo), (hi - lo) / reciprocal - 1.0, mn, mx);
+          print_cambi_window_summaries(lo, hi - 1, hi - lo < opt.window_frames, agg,
+                                       opt.cambi_eotf == CambiEotf::Bt1886);
         }
-        if (g_learned) std::fflush(stdout);
+        std::fflush(stdout);
       }
+    }
+    if (defer_native_print && opt.verbosity >= 1) {
+      const auto& vframes = vmaf.frames();
+      const auto& cframes = cambi.frames();
+      for (int i = 0; i < nframes; ++i) {
+        const DeferredFrame& d = deferred[static_cast<size_t>(i)];
+        std::printf("%-3d:", i);
+        if (opt.enable_psnr) print_psnr(d.psnr.psnr, d.psnr.mse);
+        if (opt.enable_ssim) print_metric("SSIM", d.ssim);
+        if (opt.enable_msssim) print_msssim(d.msssim);
+        if (d.has_xpsnr) print_xpsnr(d.xframe);
+        print_pu21_scores(opt, d.pu21);
+        if (opt.enable_vmaf) print_vmaf(vframes[static_cast<size_t>(i)]);
+        if (opt.enable_cambi) print_cambi_frame(cframes[static_cast<size_t>(i)].score, opt.cambi_eotf == CambiEotf::Bt1886);
+        std::printf("\n");
+      }
+      if (g_learned) std::fflush(stdout);
+    }
+    if (opt.enable_vmaf) {
       const char* feat_env = pix_getenv("VMAF_FEATURES");
       if (feat_env && feat_env[0] == '1') {
         const auto& vframes = vmaf.frames();
@@ -4933,8 +5454,26 @@ int run_cli(int argc, char** argv) {
           "[ VMAF mean:%.6f harmonic:%.6f min:%.6f max:%.6f frames:%d ]\n", vs.mean,
           vs.harmonic_mean, vs.min, vs.max, vs.frames);
     }
+    if (opt.enable_cambi) {
+      const auto t_cambi_report = std::chrono::steady_clock::now();
+      CambiAggregate cambi_agg;
+      const auto& cframes = cambi.frames();
+      for (const CambiFrame& fr : cframes) cambi_agg.add_frame(fr.score);
+      const CambiSummary cs = cambi.summary();
+      cambi_agg.set_upstream_pooled(cs.mean, cs.harmonic_mean, cs.min, cs.max);
+      print_cambi_summaries(cambi_agg, opt.cambi_eotf == CambiEotf::Bt1886);
+      if (cambi_profile_enabled()) {
+        cambi_prof.report_sec += std::chrono::duration<double>(std::chrono::steady_clock::now() - t_cambi_report).count();
+        const double cambi_wall = std::chrono::duration<double>(
+            std::chrono::steady_clock::now() - t0).count();
+        print_cambi_profile(cambi_prof, cambi_wall);
+      }
+    }
 #endif
-    if (g_learned) print_learned_summary(*g_learned);
+    if (g_learned) {
+      print_learned_summary(*g_learned);
+      print_learned_windows(*g_learned);
+    }
     if (opt.enable_qcs) {
       if (opt.enable_psnr) print_qcs("PSNR-QCS", qcs_psnr);
       if (opt.enable_ssim) print_qcs("SSIM-QCS", qcs_ssim);
@@ -4981,6 +5520,7 @@ int main(int argc, char** argv) {
     execute_learned(*g_learned);
     std::printf("\n\nSummary:\n\n[ NATIVE status:failed ]\n");
     print_learned_summary(*g_learned);
+    print_learned_windows(*g_learned);
     if (g_learned->opt.enable_qcs) print_learned_qcs(*g_learned);
     std::printf("\n");
   }

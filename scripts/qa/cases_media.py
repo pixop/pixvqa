@@ -666,6 +666,12 @@ def _regression_cases() -> list:
          {"PIXVQA_CAPTURE_TEST_HOST": "1"}, 120, ["codec:regression", "learned:edit-list"]),
         ("regression-dual-hevc", "test_dual_hevc.py", "swdec", {}, 180, ["codec:hevc"]),
         ("regression-vmaf", "test_vmaf_smoke.py", "swdec", {}, 240, ["metric:vmaf"]),
+        ("regression-cambi", "test_cambi_numeric.py", "swdec", {}, 240, ["metric:cambi"]),
+        ("regression-cambi-live", "test_cambi_live.py", "swdec", {}, 300, ["metric:cambi"]),
+        ("regression-window-reporting", "test_window_reporting.py", "swdec", {}, 300,
+         ["reporting:windows", "metric:cambi", "metric:vmaf", "learned:temporal"]),
+        ("regression-cambi-direct-raw", "test_cambi_direct_raw.py", "cpu", {}, 240, ["metric:cambi"]),
+        ("regression-cambi-perf-host", "test_cambi_perf_host.py", "cpu", {}, 100, ["metric:cambi"]),
         ("regression-vmaf-hdr-auto", "test_vmaf_hdr_auto_params.py", "swdec", {}, 240,
          ["metric:vmaf", "hdr:auto-params"]),
         ("regression-av1-vvc", "test_av1_vvc.py", "swdec", {}, 240, ["codec:av1", "codec:vvc"]),
@@ -675,7 +681,7 @@ def _regression_cases() -> list:
 
     def make(script, binary, env, timeout):
         def run(world: World) -> Result:
-            if script == "test_vmaf_smoke.py" and world.vmaf_cli is None:
+            if script in ("test_vmaf_smoke.py", "test_cambi_numeric.py", "test_cambi_live.py", "test_cambi_direct_raw.py") and world.vmaf_cli is None:
                 return Result("FAIL", "VMAF CLI is absent", script)
             if not world.ffmpeg and binary == "swdec":
                 return Result("FAIL", "ffmpeg is absent", script)

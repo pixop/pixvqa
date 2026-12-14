@@ -159,6 +159,7 @@ if value("--protocol") == "lines":
                   "pixvqa-value opencv_frame_count 120", "pixvqa-value opencv_fps 59.94005994005994",
                   "pixvqa-value rounded_fps 60",
                   "pixvqa-value sampling_density_hz 0.999000999000999",
+                  "pixvqa-value decoded_frame_count " + os.environ.get("MOCK_NR_DECODED", "120" if "--verify-decoded-frames" in args else "unknown"),
                   "pixvqa-value padded_samples " + padded,
                   "pixvqa-value pooled_parity " + os.environ.get("MOCK_NR_PARITY", "1")]
         for i, (frame, t, raw, cal) in enumerate(samples):

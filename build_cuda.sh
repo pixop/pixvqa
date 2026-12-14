@@ -30,12 +30,13 @@ NVCC="${NVCC:-$CUDA_HOME/bin/nvcc}"
 CXXFLAGS="-O3 -Wall -Wextra -std=c++17 -Iinclude -pthread -march=native -DPIXVQA_HAS_CUDA=1"
 LINK_LIBS=""
 srcs=(src/yuv_io.cpp src/psnr.cpp src/ssim_ref.cpp src/msssim.cpp
-      src/thread_pool.cpp src/xpsnr.cpp src/hdr.cpp src/ref_rgb_gamut_clamp.cpp src/pu21.cpp src/metric_resolve.cpp)
+      src/thread_pool.cpp src/xpsnr.cpp src/hdr.cpp src/ref_rgb_gamut_clamp.cpp src/pu21.cpp src/metric_resolve.cpp
+      src/cambi_report.cpp src/cambi_live.cpp src/cambi_cuda_params.cpp)
 if [[ "$PIXVQA_HAS_VMAF" == "1" ]]; then
   echo "libvmaf: enabled (CPU VMAF; no CUDA VMAF)"
   CXXFLAGS+=" -DPIXVQA_HAS_VMAF=1 $PIXVQA_VMAF_CFLAGS"
   LINK_LIBS="$PIXVQA_VMAF_LIBS"
-  srcs+=(src/vmaf.cpp)
+  srcs+=(src/vmaf.cpp src/cambi.cpp)
 else
   echo "libvmaf: disabled (optional). Run: bash scripts/build_libvmaf.sh"
 fi
@@ -73,6 +74,13 @@ $NVCC -O3 -std=c++17 -Iinclude --fmad=false --compiler-bindir "$GCC13/bin" \
   -gencode arch=compute_120,code=compute_120 \
   -c src/cuda_pu21.cu -o "$OUT/cuda_pu21.o"
 
+echo "NVCC src/cuda_cambi.cu (sm_89 + sm_120, no fast-math)"
+$NVCC -O3 -std=c++17 -Iinclude --fmad=false --compiler-bindir "$GCC13/bin" \
+  -gencode arch=compute_89,code=sm_89 \
+  -gencode arch=compute_120,code=sm_120 \
+  -gencode arch=compute_120,code=compute_120 \
+  -c src/cuda_cambi.cu -o "$OUT/cuda_cambi.o"
+
 if [[ -z "${PIXVQA_LIBCUDA_DIR:-}" ]]; then
   if [[ -d /usr/lib/wsl/lib ]]; then
     PIXVQA_LIBCUDA_DIR=/usr/lib/wsl/lib
@@ -101,10 +109,11 @@ if [[ ! -f "${CUDART_LIBDIR:-}/libcudart.so" ]]; then
   echo "CUDA runtime library libcudart.so was not found under $CUDA_HOME." >&2
   exit 1
 fi
-$CXX $CXXFLAGS -DPIXVQA_BUILD_KIND=\"cuda\" -DPIXVQA_VERSION=\"${PIXVQA_BUILD_VERSION}\" src/main.cpp "${objs[@]}" "$OUT/cuda_metrics.o" "$OUT/cuda_pu21.o" \
+$CXX $CXXFLAGS -DPIXVQA_BUILD_KIND=\"cuda\" -DPIXVQA_VERSION=\"${PIXVQA_BUILD_VERSION}\" src/main.cpp "${objs[@]}" "$OUT/cuda_metrics.o" "$OUT/cuda_pu21.o" "$OUT/cuda_cambi.o" \
   -o "$OUT/pixvqa" \
   -L"$CUDART_LIBDIR" -lcudart -L"$PIXVQA_LIBCUDA_DIR" -lcuda \
   -Wl,--disable-new-dtags,-rpath,"$CUDART_LIBDIR:$GCC13/lib:$PIXVQA_LIBCUDA_DIR" \
   $LINK_LIBS -L"$GCC13/lib" -lstdc++
+
 echo "CUDA build OK: $OUT/pixvqa"
 echo "CPU-only binary: build/cpu/pixvqa (bash build.sh)."

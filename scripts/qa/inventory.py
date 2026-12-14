@@ -40,7 +40,7 @@ CONSTRAINTS = [
         "id": "metric-names",
         "file": "src/main.cpp",
         "needle": "pu21-psnr, pu21-ssim, pu21-msssim",
-        "rule": "Public metrics are psnr, xpsnr, ssim, msssim, vmaf, pu21-psnr, pu21-ssim, pu21-msssim.",
+        "rule": "Native metrics are psnr, xpsnr, ssim, msssim, vmaf, cambi, pu21-psnr, pu21-ssim, pu21-msssim. CAMBI is opt-in and no-reference.",
     },
     {
         "id": "duplicate-metric-is-additive",
@@ -70,7 +70,7 @@ CONSTRAINTS = [
         "id": "qcs",
         "file": "src/main.cpp",
         "needle": "--qcs-range requires --qcs",
-        "rule": "--qcs applies to every selected metric. A range requires A < B. vmaf defaults to [70, 100] for every model.",
+        "rule": "--qcs applies to eligible selected metrics; CAMBI is excluded. A range requires A < B. vmaf defaults to [70, 100] for every model.",
     },
     {
         "id": "threads",
@@ -213,7 +213,7 @@ def build_inventory(root: Path) -> dict:
         "source": "src/main.cpp, src/decode.cpp, src/yuv_io.cpp, include/pixvqa/types.hpp",
         "source_sha256_16": {rel: _sha(root / rel) for rel in files},
         "options": _flags(main),
-        "metrics": ["psnr", "xpsnr", "ssim", "msssim", "vmaf", "pu21-psnr", "pu21-ssim", "pu21-msssim"],
+        "metrics": ["psnr", "xpsnr", "ssim", "msssim", "vmaf", "cambi", "pu21-psnr", "pu21-ssim", "pu21-msssim"],
         "defaults": {
             "--decode": "auto",
             "--input": "auto",

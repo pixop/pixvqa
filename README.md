@@ -6,7 +6,7 @@
 
 [![CPU CI](https://github.com/pixop/pixvqa/actions/workflows/qa.yml/badge.svg?branch=main)](https://github.com/pixop/pixvqa/actions/workflows/qa.yml) [![FFmpeg](https://img.shields.io/badge/FFmpeg-n8.1.3-blue)](https://ffmpeg.org/) [![libvmaf](https://img.shields.io/badge/libvmaf-74f930d-blue)](https://github.com/Netflix/vmaf/commit/74f930d17de8c58e7c2ce55e2b897b0030ebd8ef) [![zimg](https://img.shields.io/badge/zimg-3.0.6-blue)](https://github.com/sekrit-twc/zimg) [![CUDA optional](https://img.shields.io/badge/CUDA-12.8%20optional-blue)](https://developer.nvidia.com/cuda-toolkit) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-PixVQA is a **performance-oriented video quality assessment toolkit** for evaluating compression and processing quality across SDR and HDR workflows. It combines established full-reference metrics—**PSNR, XPSNR, SSIM, MS-SSIM and VMAF**—with **PU21-based HDR metrics** and optional learned models, including **ColorVideoVDP, CompressedVQA-HDR NR, SimpleVQA and HDR-ChipQA**. Optimized native CPU processing, optional CUDA acceleration and NVIDIA hardware decoding support efficient evaluation of high-resolution video, with support for both raw YUV and compressed video.
+PixVQA is a **performance-oriented video quality assessment toolkit** for evaluating compression and processing quality across SDR and HDR workflows. It combines established full-reference metrics—**PSNR, XPSNR, SSIM, MS-SSIM and VMAF**—with **PU21-based HDR metrics**, **CAMBI** for no-reference banding detection, and optional learned models, including **ColorVideoVDP, CompressedVQA-HDR NR, SimpleVQA and HDR-ChipQA**. Optimized native CPU processing, optional CUDA acceleration and NVIDIA hardware decoding support efficient evaluation of high-resolution video, with support for both raw YUV and compressed video.
 
 Beyond average quality scores, PixVQA integrates [**Quality Consistency Score (QCS)**](docs/QCS.md), a temporal reliability descriptor that uses frame-level or sampled quality scores to quantify how consistently video quality meets defined thresholds. QCS complements conventional metrics by exposing quality drops that an average score can obscure; it is available for metrics that provide suitable per-frame or sampled scores.
 
@@ -30,6 +30,7 @@ Beyond average quality scores, PixVQA integrates [**Quality Consistency Score (Q
 | ColorVideoVDP | Full-reference | ✅ | ✅ | ✅ |
 | CompressedVQA-HDR | No-reference | ✅ | ✅ | ❌ |
 | SimpleVQA | No-reference | ✅ | ❌ | ❌ |
+| CAMBI (banding detector) | No-reference | ✅ | ✅ | ❌ |
 | HDR-ChipQA | No-reference | ✅ | ✅ | 🔬 |
 
 **Legend:** ✅ Supported · 🔬 Experimental support (validation incomplete) · ❌ Unsupported.
@@ -52,6 +53,7 @@ Beyond average quality scores, PixVQA integrates [**Quality Consistency Score (Q
 | CompressedVQA-HDR | — | — | — | ✅ | ✅ |
 | SimpleVQA | — | — | — | ✅ | ✅ |
 | HDR-ChipQA | — | — | ✅ | — | — |
+| CAMBI | ✅ | ✅ | — | — | — |
 
 ✅ Available primary computation backend · — Not implemented for that backend. Python-based metrics may use other libraries for decoding or preprocessing; CUDA C++ refers to native CUDA metric kernels. QCS is a temporal descriptor derived from eligible frame scores, not a separate execution backend.
 

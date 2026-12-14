@@ -1,3 +1,5 @@
+#include "pixvqa/cambi.hpp"
+#include "pixvqa/cambi_report.hpp"
 #include "pixvqa/cpu_dispatch.hpp"
 #include "pixvqa/qcs.hpp"
 #include "pixvqa/hdr.hpp"
@@ -14,7 +16,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstdlib>
 #include <cstring>
+#include <string>
 #include <initializer_list>
 #include <limits>
 #include <stdexcept>
@@ -1096,6 +1100,74 @@ int main() {
       fail("pu21_does_not_change_psnr");
     } else {
       std::printf("OK   pu21_does_not_change_psnr\n");
+    }
+  }
+
+  {
+    const char* old = std::getenv("PIXVQA_CAMBI_PROFILE");
+    if (setenv("PIXVQA_CAMBI_PROFILE", "1", 1) == 0) {
+      if (!cambi_profile_enabled()) {
+        std::fprintf(stderr, "FAIL cambi_profile_enabled with PIXVQA_CAMBI_PROFILE=1\n");
+        ++g_fail;
+      } else {
+        std::printf("OK   cambi_profile_enabled\n");
+      }
+      if (old) setenv("PIXVQA_CAMBI_PROFILE", old, 1);
+      else unsetenv("PIXVQA_CAMBI_PROFILE");
+    }
+  }
+
+  // CAMBI reporting: thresholds, type-7 quantiles, severity pooling, CAMBI-Q sign.
+  {
+    auto check_ord = [&](const char* name, double score, int exp) {
+      const int got = cambi_severity_ordinal(score);
+      if (got != exp) {
+        std::fprintf(stderr, "FAIL %s: got=%d exp=%d\n", name, got, exp);
+        ++g_fail;
+      } else {
+        std::printf("OK   %s: %d\n", name, got);
+      }
+    };
+    check_ord("cambi_sev_boundary_0", 0.0, 0);
+    check_ord("cambi_sev_below_1", 0.999999, 0);
+    check_ord("cambi_sev_at_1", 1.0, 1);
+    check_ord("cambi_sev_at_5", 5.0, 2);
+    check_ord("cambi_sev_at_10", 10.0, 3);
+    check_ord("cambi_sev_at_20", 20.0, 4);
+    expect_near("cambi_q_zero", cambi_q_from_score(0.0), 0.0, 0.0);
+    expect_near("cambi_neg_zero_norm", cambi_normalize_score(-0.0), 0.0, 0.0);
+
+    std::vector<double> sorted = {1.0, 2.0, 3.0, 4.0};
+    expect_near("cambi_q50_type7", cambi_quantile_type7(sorted, 0.5), 2.5, 1e-12);
+    expect_near("cambi_q95_type7", cambi_quantile_type7(sorted, 0.95), 3.85, 1e-12);
+
+    CambiAggregate agg;
+    agg.add_frame(0.0);
+    agg.add_frame(1.0);
+    agg.add_frame(9.0);
+    agg.add_frame(20.0);
+    agg.set_upstream_pooled(7.5, 4.2, 0.0, 20.0);
+    const CambiSeveritySummary sev = agg.severity_summary();
+    expect_near("cambi_sev_mean_ord", sev.mean_ordinal, 1.75, 1e-12);
+    if (sev.rounded_ordinal != 2 || std::strcmp(sev.rounded_label, "Moderate") != 0 ||
+        sev.min_ordinal != 0 || sev.max_ordinal != 4 || std::strcmp(sev.min_label, "Negligible") != 0 ||
+        std::strcmp(sev.max_label, "Very-high") != 0) {
+      std::fprintf(stderr, "FAIL cambi_sev_rounded: ord=%d label=%s min=%d max=%d\n",
+                   sev.rounded_ordinal, sev.rounded_label ? sev.rounded_label : "null",
+                   sev.min_ordinal, sev.max_ordinal);
+      ++g_fail;
+    } else {
+      std::printf("OK   cambi_sev_rounded: %d %s min=%d max=%d\n", sev.rounded_ordinal,
+                  sev.rounded_label, sev.min_ordinal, sev.max_ordinal);
+    }
+    const CambiScoreStats qstats = agg.cambi_q_stats();
+    expect_near("cambi_q_max_is_neg_min", qstats.max, 0.0, 1e-12);
+    expect_near("cambi_q_min_is_neg_max", qstats.min, -20.0, 1e-12);
+    if (qstats.harmonic_available) {
+      std::fprintf(stderr, "FAIL cambi_q_harmonic_disabled\n");
+      ++g_fail;
+    } else {
+      std::printf("OK   cambi_q_harmonic_disabled\n");
     }
   }
 

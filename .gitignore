@@ -77,6 +77,9 @@ reports/*.txt
 /tests/fixtures/vvc/local/
 
 /reports/release/
+/reports/cambi_hd_uhd/
+/reports/cambi_cuda/
+/reports/cambi_perf/
 
 # Numerical conformance fixture cache (auto-generated UHD media)
 .cache/pixvqa-numerical-fixtures/

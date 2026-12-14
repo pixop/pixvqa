@@ -50,12 +50,12 @@ if [[ -n "${DAV1D_LIB:-}" ]]; then
   LDFLAGS+=" -L$DAV1D_LIB -Wl,--disable-new-dtags,-rpath,$DAV1D_LIB -Wl,-rpath-link,$DAV1D_LIB"
 fi
 srcs=(src/yuv_io.cpp src/psnr.cpp src/ssim_ref.cpp src/msssim.cpp
-      src/thread_pool.cpp src/xpsnr.cpp src/hdr.cpp src/ref_rgb_gamut_clamp.cpp src/pu21.cpp src/decode.cpp src/metric_resolve.cpp)
+      src/thread_pool.cpp src/xpsnr.cpp src/hdr.cpp src/ref_rgb_gamut_clamp.cpp src/pu21.cpp src/decode.cpp src/metric_resolve.cpp src/cambi_report.cpp src/cambi_live.cpp)
 if [[ "$PIXVQA_HAS_VMAF" == "1" ]]; then
   echo "libvmaf: enabled (CPU VMAF)"
   CXXFLAGS+=" -DPIXVQA_HAS_VMAF=1 $PIXVQA_VMAF_CFLAGS"
   LDFLAGS+=" $PIXVQA_VMAF_LIBS"
-  srcs+=(src/vmaf.cpp)
+  srcs+=(src/vmaf.cpp src/cambi.cpp)
 else
   echo "libvmaf: disabled (optional). Run: bash scripts/build_libvmaf.sh"
 fi
@@ -105,8 +105,8 @@ if [[ "$ASAN_REQ" == "1" ]]; then
 fi
 
 if [[ -n "${GCC13:-}" && -n "${CUDA_HOME:-}" && -x "$CUDA_HOME/bin/nvcc" ]]; then
-  if [[ ! -f build/cuda/cuda_metrics.o || ! -f build/cuda/cuda_pu21.o ]]; then
-    echo "build/cuda/cuda_metrics.o or cuda_pu21.o is missing. Run bash build_cuda.sh before the full build." >&2
+  if [[ ! -f build/cuda/cuda_metrics.o || ! -f build/cuda/cuda_pu21.o || ! -f build/cuda/cuda_cambi.o ]]; then
+    echo "Required CUDA metric objects are missing. Run bash build_cuda.sh before the full build." >&2
     exit 1
   fi
   if [[ ! -x "$GCC13/bin/g++" ]]; then
@@ -135,7 +135,8 @@ if [[ -n "${GCC13:-}" && -n "${CUDA_HOME:-}" && -x "$CUDA_HOME/bin/nvcc" ]]; the
              build/cuda/msssim.o build/cuda/thread_pool.o build/cuda/xpsnr.o build/cuda/hdr.o
              build/cuda/ref_rgb_gamut_clamp.o build/cuda/pu21.o "$FULL/metric_resolve.o"
              build/cuda/ssim_simd.o build/cuda/msssim_avx2.o
-             build/cuda/cuda_metrics.o build/cuda/cuda_pu21.o "$FULL/decode.o")
+             build/cuda/cuda_metrics.o build/cuda/cuda_pu21.o build/cuda/cuda_cambi.o
+             build/cuda/cambi_cuda_params.o build/cuda/cambi_report.o build/cuda/cambi_live.o "$FULL/decode.o")
   if [[ -z "${PIXVQA_LIBCUDA_DIR:-}" ]]; then
     if [[ -d /usr/lib/wsl/lib ]]; then
       PIXVQA_LIBCUDA_DIR=/usr/lib/wsl/lib
@@ -165,7 +166,7 @@ if [[ -n "${GCC13:-}" && -n "${CUDA_HOME:-}" && -x "$CUDA_HOME/bin/nvcc" ]]; the
   fi
   if [[ "$PIXVQA_HAS_VMAF" == "1" ]]; then
     FULL_CXXFLAGS+=" -DPIXVQA_HAS_VMAF=1 $PIXVQA_VMAF_CFLAGS"
-    FULL_OBJS+=(build/cuda/vmaf.o)
+    FULL_OBJS+=(build/cuda/vmaf.o build/cuda/cambi.o)
     FULL_LIBS+=($PIXVQA_VMAF_LIBS)
   fi
   # After libvmaf's -lstdc++, so the GCC 13 host runtime resolves __cxa_call_terminate.
