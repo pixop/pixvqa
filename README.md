@@ -30,6 +30,7 @@ Beyond average quality scores, PixVQA integrates [**Quality Consistency Score (Q
 | ColorVideoVDP | Full-reference | ✅ | ✅ | ✅ |
 | CompressedVQA-HDR | No-reference | ✅ | ✅ | ❌ |
 | SimpleVQA | No-reference | ✅ | ❌ | ❌ |
+| CAMBI (banding detector) | No-reference | ✅ | ✅ | ❌ |
 | HDR-ChipQA | No-reference | ✅ | ✅ | 🔬 |
 
 **Legend:** ✅ Supported · 🔬 Experimental support (validation incomplete) · ❌ Unsupported.
@@ -52,6 +53,7 @@ Beyond average quality scores, PixVQA integrates [**Quality Consistency Score (Q
 | CompressedVQA-HDR | — | — | — | ✅ | ✅ |
 | SimpleVQA | — | — | — | ✅ | ✅ |
 | HDR-ChipQA | — | — | ✅ | — | — |
+| CAMBI | ✅ | ✅ | — | — | — |
 
 ✅ Available primary computation backend · — Not implemented for that backend. Python-based metrics may use other libraries for decoding or preprocessing; CUDA C++ refers to native CUDA metric kernels. QCS is a temporal descriptor derived from eligible frame scores, not a separate execution backend.
 

@@ -14,6 +14,7 @@
 | [`cvqa-hdr-nr`](LEARNED_METRICS.md) | CompressedVQA-HDR NR, optional external Python backend. No-reference |
 | [`simplevqa`](LEARNED_METRICS.md) | SimpleVQA NR UGC score; compressed SDR only. Pooled-video scalar |
 | [`hdr-chipqa`](LEARNED_METRICS.md) | HDR-ChipQA NR dark-scene MOS-like score; SDR and PQ validated, HLG experimental. Pooled-video scalar |
+| `cambi` | Performance optimized banding artifact detector based on [Neflix's CAMBI implementation](https://netflixtechblog.com/cambi-a-banding-artifact-detector-96777ae12fe2), with support for SDR and PQ. No-reference
 | [`--qcs`](QCS.md) | Quality Consistency Score (QCS): temporal quality reliability descriptor derived from per-frame VQA scores |
 
 PU21 is a perceptually uniform encoding of display light for HDR quality assessment. `pu21-xpsnr` and `pu21-vmaf` are not implemented.
@@ -39,6 +40,7 @@ Select VQA metrics using `--metrics`; enable the QCS descriptor separately using
 | CompressedVQA-HDR | No-reference | ✅ | ✅ | ❌ |
 | SimpleVQA | No-reference | ✅ | ❌ | ❌ |
 | HDR-ChipQA | No-reference | ✅ | ✅ | 🔬 |
+| CAMBI (banding detector) | No-reference | ✅ | ✅ | ❌ |
 
 **Legend:** ✅ Supported · 🔬 Experimental support (validation incomplete) · ❌ Unsupported.
 
@@ -98,6 +100,7 @@ Inputs are paired in presentation order. If lengths differ, full-reference metri
 | CompressedVQA-HDR | — | — | — | ✅ | ✅ |
 | SimpleVQA | — | — | — | ✅ | ✅ |
 | HDR-ChipQA | — | — | ✅ | — | — |
+| CAMBI | ✅ | ✅ | — | — | — |
 
 A ✅ shows where each metric runs. The table refers to **metric computation**, not video decoding. VMAF runs on CPU through `libvmaf`, while HDR-ChipQA uses Python with NumPy and SciPy. ColorVideoVDP uses PyTorch but is not a neural-network model. For SimpleVQA, the persistent CUDA worker is available through its standalone Python module, not yet through the PixVQA CLI.
 
