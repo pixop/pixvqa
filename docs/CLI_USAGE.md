@@ -48,24 +48,17 @@ Auto-selection does not support HLG, other resolutions, ambiguous transfer, or u
 
 ### No-reference CAMBI
 
-CAMBI is a performance-optimized implementation of Netflix's banding detector for SDR and HDR-PQ. No reference video or frame-rate argument is required.
+CAMBI is a performance-optimized implementation of Netflix's banding detector for SDR and HDR-PQ. Evaluate a single video using `-t`; no reference (`-r`) or frame-rate argument is required. By default, PixVQA automatically selects the transfer function from available video metadata.
 
 ```bash
-# Automatically detect SDR/PQ from compressed-video metadata.
-./bin/pixvqa --metrics cambi -t distorted.mp4
-
-# Raw HDR-PQ: declare the transfer function explicitly.
-./bin/pixvqa --metrics cambi --cambi-eotf pq -t distorted.yuv -s 3840x2160 -f 420p:10
-
-# Select CUDA scoring and NVDEC for supported compressed formats.
-./bin/pixvqa --metrics cambi --device gpu --decode gpu -t distorted.mp4
+./bin/pixvqa --metrics cambi -t samples/dist_hevc.mp4
 ```
 
 Select `--cambi-eotf auto|sdr|pq` (default `auto`). SDR uses BT.1886; untagged/raw video defaults to SDR unless PQ is declared explicitly. Explicit SDR/PQ overrides of known tags produce a warning. Conflicting or unsupported transfer/range metadata, HLG, full-range input and 8-bit PQ are rejected; missing range metadata is assumed limited. CAMBI operates on native luma without tone mapping or range conversion. The minimum frame size is 216×216.
 
 CAMBI is higher-is-worse; CAMBI-Q is its negative (higher-is-better). Frame scores and pooled mean, min/max and percentiles are reported separately from VMAF. CAMBI also reports harmonic mean; CAMBI-Q does not. SDR includes provisional severity labels (0–4); PQ severity is N/A. CAMBI does not contribute to QCS.
 
-CPU is the default; CUDA is available for supported YUV420 inputs with `--device gpu`. Use `--cambi-window-frames N` for CAMBI-only live reporting (1–3000 frames per window); without it the frame and clip summaries are reported after processing.
+CPU is the default; CUDA is available for supported YUV420 inputs with `--device gpu`. Select `--decode gpu` to use NVDEC with supported compressed formats. Use `--cambi-window-frames N` for CAMBI-only live reporting (1–3000 frames per window); without it the frame and clip summaries are reported after processing.
 
 ### Optional Learned Metrics
 
