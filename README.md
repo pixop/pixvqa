@@ -30,8 +30,8 @@ Beyond average quality scores, PixVQA integrates [**Quality Consistency Score (Q
 | ColorVideoVDP | Full-reference | ✅ | ✅ | ✅ |
 | CompressedVQA-HDR | No-reference | ✅ | ✅ | ❌ |
 | SimpleVQA | No-reference | ✅ | ❌ | ❌ |
-| CAMBI (banding detector) | No-reference | ✅ | ✅ | ❌ |
 | HDR-ChipQA | No-reference | ✅ | ✅ | 🔬 |
+| CAMBI (banding detector) | No-reference | ✅ | ✅ | ❌ |
 
 **Legend:** ✅ Supported · 🔬 Experimental support (validation incomplete) · ❌ Unsupported.
 

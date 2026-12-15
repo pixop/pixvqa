@@ -27,6 +27,20 @@ Use `./bin/pixvqa` from the repository (or `pixvqa` if it is on your `PATH`). Ch
 
 For raw XPSNR and automatic VMAF selection, specify `--fps` when rate is not available from compressed metadata. Raw YUV has no embedded color metadata: supply `--hdr-transfer` for HDR and for VMAF auto-selection.
 
+### No-reference CAMBI
+
+CAMBI is a performance-optimized implementation of Netflix's banding detector for SDR and HDR-PQ. Evaluate a single video using `-t`; no reference (`-r`) or frame-rate argument is required. By default, PixVQA automatically selects the transfer function from available video metadata.
+
+```bash
+./bin/pixvqa --metrics cambi -t samples/dist_hevc.mp4
+```
+
+Select `--cambi-eotf auto|sdr|pq` (default `auto`). SDR uses BT.1886; untagged/raw video defaults to SDR unless PQ is declared explicitly. Explicit SDR/PQ overrides of known tags produce a warning. Conflicting or unsupported transfer/range metadata, HLG, full-range input and 8-bit PQ are rejected; missing range metadata is assumed limited. CAMBI operates on native luma without tone mapping or range conversion. The minimum frame size is 216×216.
+
+CAMBI is higher-is-worse; CAMBI-Q is its negative (higher-is-better). Frame scores and pooled mean, min/max and percentiles are reported separately from VMAF. CAMBI also reports harmonic mean; CAMBI-Q does not. SDR includes provisional severity labels (0–4); PQ severity is N/A. CAMBI does not contribute to QCS.
+
+CPU is the default; CUDA is available for supported YUV420 inputs with `--device gpu`. Select `--decode gpu` for NVDEC on supported compressed formats. Use `--window-frames N` for windows plus the normal clip summary on finite files, or bounded live reporting on a standalone raw FIFO.
+
 ### VMAF Models
 
 **PixVQA automatically selects the bundled VMAF JSON model** (default `--model auto`); you do not normally need `--model`. This is PixVQA's model-resolution layer; libvmaf itself still loads a specific model file. The choice uses:
@@ -45,20 +59,6 @@ Auto-selection does not support HLG, other resolutions, ambiguous transfer, or u
 ./bin/pixvqa --metrics vmaf --model model/vmaf_v1.0.16_3d0h.json \
   -r reference.yuv -t distorted.yuv -s 1920x1080 -f 420p:8
 ```
-
-### No-reference CAMBI
-
-CAMBI is a performance-optimized implementation of Netflix's banding detector for SDR and HDR-PQ. Evaluate a single video using `-t`; no reference (`-r`) or frame-rate argument is required. By default, PixVQA automatically selects the transfer function from available video metadata.
-
-```bash
-./bin/pixvqa --metrics cambi -t samples/dist_hevc.mp4
-```
-
-Select `--cambi-eotf auto|sdr|pq` (default `auto`). SDR uses BT.1886; untagged/raw video defaults to SDR unless PQ is declared explicitly. Explicit SDR/PQ overrides of known tags produce a warning. Conflicting or unsupported transfer/range metadata, HLG, full-range input and 8-bit PQ are rejected; missing range metadata is assumed limited. CAMBI operates on native luma without tone mapping or range conversion. The minimum frame size is 216×216.
-
-CAMBI is higher-is-worse; CAMBI-Q is its negative (higher-is-better). Frame scores and pooled mean, min/max and percentiles are reported separately from VMAF. CAMBI also reports harmonic mean; CAMBI-Q does not. SDR includes provisional severity labels (0–4); PQ severity is N/A. CAMBI does not contribute to QCS.
-
-CPU is the default; CUDA is available for supported YUV420 inputs with `--device gpu`. Select `--decode gpu` for NVDEC on supported compressed formats. Use `--window-frames N` for windows plus the normal clip summary on finite files, or bounded live reporting on a standalone raw FIFO.
 
 ### Window reporting
 
