@@ -51,8 +51,9 @@ Select VQA metrics using `--metrics`; enable the QCS descriptor separately using
 - **HDR interpretation:** PSNR, XPSNR, SSIM, and MS-SSIM use encoded sample values without perceptual HDR adaptation. SDR VMAF is SDR-only; HDR VMAF supports PQ/BT.2020, not HLG. PU21 metrics support PQ and HLG, not SDR.
 - **SimpleVQA:** Compressed SDR video only (no raw YUV or PQ/HLG). Produces one score per video; no QCS.
 - **HDR-ChipQA:** Raw or compressed 8-/10-bit YUV 4:2:0, supporting SDR and PQ. HLG is experimental. Raw HDR needs 10-bit 4:2:0 input and `--fps`. Produces one score per video; no QCS. See [HDR-ChipQA details](dev/CHIPQA_REFERENCE.md).
-- **CAMBI:** Limited-range SDR (8/10-bit) or HDR-PQ (10-bit); higher scores indicate more banding. Select explicitly with `--metrics cambi`. See [CLI usage](CLI_USAGE.md#no-reference-cambi).
-- **Metric groups:** `sdr`, `pq`, and `hlg` select the standard metrics. Add resource-intensive `cvvdp` or `hdr-chipqa` explicitly (e.g., `--metrics pq,cvvdp`); `all` includes CVVDP. SimpleVQA is SDR-only. CAMBI is opt-in and excluded from all metric groups. See [CLI usage](CLI_USAGE.md#metric-groups).
+- **CAMBI:** Limited-range SDR (8/10-bit) or HDR-PQ (10-bit); higher scores indicate more banding. Use `--metrics cambi` for standalone evaluation; included in the `sdr` and `pq` groups. See [CLI usage](CLI_USAGE.md#no-reference-cambi).
+- **Window reporting:** `--window-frames N` groups temporal scores in consecutive source-frame windows without changing scoring or CompressedVQA sampling. Pooled-only metrics explicitly report that temporal windows are unavailable. See [window reporting](CLI_USAGE.md#window-reporting).
+- **Metric groups:** `sdr`, `pq`, and `hlg` select the standard metrics. Add resource-intensive `cvvdp` or `hdr-chipqa` explicitly (e.g., `--metrics pq,cvvdp`); `all` includes CVVDP. SimpleVQA is SDR-only. CAMBI is included in `sdr` and `pq`, but excluded from `hlg` and the legacy `all` group. See [CLI usage](CLI_USAGE.md#metric-groups).
 - **QCS:** Available only for per-frame or sampled scores, not pooled-only SimpleVQA or HDR-ChipQA, nor CAMBI. See [QCS](QCS.md).
 
 ## Metric Capabilities
