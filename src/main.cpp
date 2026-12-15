@@ -308,7 +308,7 @@ void usage(const char* argv0) {
       "                       psnr, xpsnr, ssim, msssim, vmaf, pu21-psnr,\n"
       "                       pu21-ssim, pu21-msssim, cambi, cvvdp, cvqa-hdr-nr, simplevqa,\n"
       "                       hdr-chipqa (SDR BT.709 + PQ HDR; experimental HLG).\n"
-      "                       cambi: opt-in, no-reference SDR/HDR-PQ banding (no QCS).\n"
+      "                       cambi: no-reference banding; included in sdr/pq (not HLG or QCS).\n"
       "  --cambi-eotf auto|sdr|pq  CAMBI transfer (auto: metadata, otherwise SDR).\n"
       "  --model PATH|auto    VMAF model JSON; auto is the default (SDR/PQ 1080p/2160p).\n"
       "  --qcs                Report temporal quality consistency (docs/QCS.md).\n"
@@ -333,6 +333,7 @@ void usage(const char* argv0) {
       "  pixvqa --metrics sdr -r ref.mp4 -t test.mp4\n"
       "  pixvqa --metrics pq -r ref.mp4 -t test.mp4 --qcs\n"
       "  pixvqa --metrics hlg -r ref.mp4 -t test.mp4 --qcs\n"
+      "  pixvqa --metrics cambi -t test.mp4\n"
       "See docs/CLI_USAGE.md and docs/PU21.md for detailed usage.\n",
       stdout);
 }
@@ -343,8 +344,6 @@ void print_help_advanced() {
       "\n"
       "Execution and QCS\n"
       "  --cambi-eotf auto|sdr|pq   CAMBI transfer; bt1886 is an alias for sdr.\n"
-      "  --cambi-window-frames N  Legacy CAMBI-only bounded live reporting.\n"
-      "                         Requires --metrics cambi; flushes per-frame scores.\n"
       "  --threads auto|N       Native metric worker count (default auto).\n"
       "  --qcs-range LIST      Repeatable metric=lower:upper; requires --qcs.\n"
       "                        Default PSNR/XPSNR/PU21-PSNR [30,50]; SSIM family\n"
@@ -1007,10 +1006,10 @@ bool add_metric_name(Options& opt, CvvdpOptions& cvvdp, CvqaHdrNrOptions& cvqahd
     opt.metric_group = name;
     opt.enable_psnr = opt.enable_xpsnr = opt.enable_ssim = opt.enable_msssim = true;
     if (name == "sdr") {
-      opt.enable_vmaf = true;
+      opt.enable_vmaf = opt.enable_cambi = true;
       cvqahdr.selected = true;
     } else if (name == "pq") {
-      opt.enable_vmaf = true;
+      opt.enable_vmaf = opt.enable_cambi = true;
       opt.enable_pu21_psnr = opt.enable_pu21_ssim = opt.enable_pu21_msssim = true;
       cvqahdr.selected = true;
     } else {
@@ -1453,6 +1452,13 @@ int validate_cambi_metadata(const HdrSide& hdr, const Options& opt) {
                          "HLG, linear, other transfers, full range or conflicting metadata are unsupported\n");
     return 2;
   }
+  if ((opt.metric_group == "sdr" || opt.metric_group == "pq") &&
+      hdr.transfer != HdrTransfer::Unspecified &&
+      (hdr.transfer == HdrTransfer::Pq) != (opt.cambi_eotf == CambiEotf::Pq)) {
+    std::fprintf(stderr, "pixvqa: CAMBI test transfer conflicts with --metrics %s group\n",
+                 opt.metric_group.c_str());
+    return 2;
+  }
   if (!opt.cambi_eotf_set && hdr.transfer != HdrTransfer::Unspecified &&
       (hdr.transfer == HdrTransfer::Pq) != (opt.cambi_eotf == CambiEotf::Pq)) {
     std::fprintf(stderr, "pixvqa: cambi transfer metadata appeared or changed after mode selection; "
@@ -1506,7 +1512,9 @@ int validate_cambi_transfer(Options& opt, const SideSpec& test) {
 #else
   (void)test;
 #endif
-  if (!cambi_supported_metadata(hdr)) return validate_cambi_metadata(hdr, opt);
+  if (!cambi_supported_metadata(hdr) || opt.metric_group == "sdr" || opt.metric_group == "pq") {
+    if (validate_cambi_metadata(hdr, opt) != 0) return 2;
+  }
   if (!opt.cambi_eotf_set) {
     opt.cambi_eotf = hdr.transfer == HdrTransfer::Pq ? CambiEotf::Pq : CambiEotf::Bt1886;
     if (hdr.transfer == HdrTransfer::Unspecified)
@@ -1639,6 +1647,20 @@ bool apply_processing_defaults(Options& opt, CvvdpOptions& cvvdp, CvqaHdrNrOptio
                  "(PU21 is for PQ and HLG)\n",
                  who.c_str());
     return false;
+  }
+  if (opt.enable_cambi) {
+    if (kind == "hlg") {
+      std::fprintf(stderr, "pixvqa: %s excludes cambi (CAMBI supports SDR and PQ only)\n", who.c_str());
+      return false;
+    }
+    const auto eotf = kind == "pq" ? CambiEotf::Pq : CambiEotf::Bt1886;
+    if (opt.cambi_eotf_set && opt.cambi_eotf != eotf) {
+      std::fprintf(stderr, "pixvqa: %s uses --cambi-eotf %s; explicit CAMBI transfer conflicts\n",
+                   who.c_str(), kind.c_str());
+      return false;
+    }
+    opt.cambi_eotf = eotf;
+    opt.cambi_eotf_set = true;
   }
   if (kind == "hlg" && opt.enable_vmaf) {
     std::fprintf(stderr,
@@ -4305,6 +4327,8 @@ int run_cli(int argc, char** argv) {
       }
       opt.window_frames = static_cast<int>(frames);
     } else if (a == "--cambi-window-frames") {
+      // Compatibility with pre-release standalone bounded live reporting.
+      // Public reporting now uses --window-frames.
       long frames = 0;
       if (!parse_cli_int(need("--cambi-window-frames"), frames) || frames < 1 || frames > 3000) {
         std::fprintf(stderr, "pixvqa: --cambi-window-frames expects an integer in [1, 3000]\n");

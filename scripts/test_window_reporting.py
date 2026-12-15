@@ -216,9 +216,54 @@ def native_fifo(tmp):
     print("PASS native FIFO before EOF and perfect-score infinity")
 
 
+def cambi_group_cases(tmp):
+    """The SDR/PQ groups use standalone CAMBI on the same target frames."""
+    s = learned.Suite(tmp)
+    assert learned.FFMPEG, "CAMBI group regression requires the fixture encoder"
+    binary = ref.PIX
+    for group, eotf, trc, prim, matrix in (
+            ("sdr", "bt1886", "bt709", "bt709", "bt709"),
+            ("pq", "pq", "smpte2084", "bt2020", "bt2020nc")):
+        video = tmp / f"group-{group}.mp4"
+        subprocess.run([learned.FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i",
+                        "testsrc2=size=1920x1080:rate=25", "-frames:v", "1",
+                        "-c:v", "libx264", "-threads", "1", "-qp", "28",
+                        "-pix_fmt", "yuv420p10le", "-color_range", "tv",
+                        "-color_trc", trc, "-color_primaries", prim, "-colorspace", matrix,
+                        str(video)], check=True, capture_output=True)
+        args = ["-t", str(video), "--device", "cpu", "--decode", "cpu", "--threads", "1"]
+        # Standalone oracle uses the declared EOTF even if an encoder omits
+        # transfer tags. PQ group itself must select PQ without this override.
+        pure = s.run(["--metrics", "cambi", "--cambi-eotf", group, *args], binary=binary)
+        group_flags = ["--hdr-transfer", "sdr"] if group == "sdr" else []
+        grouped = s.run(["--metrics", group, "-r", str(video), *args, *group_flags], binary=binary)
+        assert pure.returncode == grouped.returncode == 0, (pure.stderr, grouped.stderr)
+        assert f"eotf={eotf}" in pure.stdout and f"eotf={eotf}" in grouped.stdout, (pure.stdout, grouped.stdout)
+        ref.parse(pure, n=1, eotf=eotf)
+        ref.parse(grouped, n=1, eotf=eotf)
+        cambi = lambda text: re.findall(r"\[ CAMBI(?:[-:]| )[^\]\n]*\]", text)
+        assert cambi(pure.stdout) == cambi(grouped.stdout)
+        other = "pq" if group == "sdr" else "sdr"
+        bad = s.run(["--metrics", group, "--cambi-eotf", other, "-r", str(video), *args],
+                    binary=binary)
+        assert bad.returncode == 2 and "explicit CAMBI transfer conflicts" in bad.stderr
+        bad = s.run(["--metrics", other, "-r", str(video), *args, *group_flags], binary=binary)
+        assert bad.returncode == 2, bad.stdout
+        print(f"PASS group {group}: CAMBI frame and pooled scores match standalone {eotf}")
+    bad = s.run(["--metrics", "hlg,cambi", "-r", str(video), *args], binary=binary)
+    assert bad.returncode == 2 and "excludes cambi" in bad.stderr
+    help_text = s.run(["--help"], binary=binary).stdout
+    advanced = s.run(["--help-advanced"], binary=binary).stdout
+    assert "--window-frames" in help_text and "--metrics cambi -t" in help_text
+    assert "--cambi-window-frames" not in help_text + advanced
+    print("PASS HLG exclusion and public common-window option")
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         native_cases(Path(tmp))
+    with tempfile.TemporaryDirectory() as tmp:
+        cambi_group_cases(Path(tmp))
     with tempfile.TemporaryDirectory() as tmp:
         learned_cases(Path(tmp))
     with tempfile.TemporaryDirectory() as tmp:
