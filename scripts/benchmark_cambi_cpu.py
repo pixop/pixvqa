@@ -2,7 +2,7 @@
 """CPU-only HD/UHD CAMBI oracle + performance fixture generator; optional GPU result verifier.
 
 No CUDA or NVDEC is invoked. The future runner must decode/score these same assets,
-produce the JSON contract in CAMBI_GPU_ROADMAP.md, and pass --gpu-results.
+produce the JSON contract checked by verify() below, and pass --gpu-results.
 """
 from __future__ import annotations
 import argparse

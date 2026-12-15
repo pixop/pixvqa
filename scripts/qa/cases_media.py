@@ -672,6 +672,8 @@ def _regression_cases() -> list:
          ["reporting:windows", "metric:cambi", "metric:vmaf", "learned:temporal"]),
         ("regression-cambi-direct-raw", "test_cambi_direct_raw.py", "cpu", {}, 240, ["metric:cambi"]),
         ("regression-cambi-perf-host", "test_cambi_perf_host.py", "cpu", {}, 100, ["metric:cambi"]),
+        ("regression-cambi-registration", "test_cambi_registration.py", "cpu", {}, 150, ["metric:cambi", "stability"]),
+        ("regression-cvvdp-temporal-reporting", "test_cvvdp_temporal_reporting.py", "cpu", {}, 90, ["learned:temporal"]),
         ("regression-vmaf-hdr-auto", "test_vmaf_hdr_auto_params.py", "swdec", {}, 240,
          ["metric:vmaf", "hdr:auto-params"]),
         ("regression-av1-vvc", "test_av1_vvc.py", "swdec", {}, 240, ["codec:av1", "codec:vvc"]),

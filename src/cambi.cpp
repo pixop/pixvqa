@@ -112,8 +112,11 @@ void CambiMeter::init_context() {
     const int err = vmaf_feature_dictionary_set(&opts, "cambi_eotf", "pq");
     if (err) { vmaf_feature_dictionary_free(&opts); check_err(err, "CAMBI PQ options"); }
   }
-  const int err = vmaf_use_feature(vmaf, "cambi", opts);
-  if (err) { vmaf_feature_dictionary_free(&opts); check_err(err, "vmaf_use_feature cambi"); }
+  // The pinned implementation copies and consumes opts before registering
+  // the extractor. A later registration failure still consumes it; freeing
+  // it here would double-free. The upstream API cannot distinguish an early
+  // dictionary-copy allocation failure from later errors.
+  check_err(vmaf_use_feature(vmaf, "cambi", opts), "vmaf_use_feature cambi");
   // CAMBI is the only registered feature in this context and full_ref is off.
   // libvmaf nevertheless requires a same-format reference picture. Reuse
   // one valid monochrome allocation for these never-read placeholder pixels.

@@ -343,7 +343,7 @@ void print_help_advanced() {
       "\n"
       "Execution and QCS\n"
       "  --cambi-eotf auto|sdr|pq   CAMBI transfer; bt1886 is an alias for sdr.\n"
-      "  --cambi-window-frames N  Legacy CAMBI-only alias for --window-frames.\n"
+      "  --cambi-window-frames N  Legacy CAMBI-only bounded live reporting.\n"
       "                         Requires --metrics cambi; flushes per-frame scores.\n"
       "  --threads auto|N       Native metric worker count (default auto).\n"
       "  --qcs-range LIST      Repeatable metric=lower:upper; requires --qcs.\n"
@@ -2572,6 +2572,15 @@ void print_learned_summary(const LearnedPlan& plan) {
   }
 }
 
+// Only recognized, single-token reasons from the adapter may enter text logs.
+const char* cvvdp_temporal_failure(const BackendReport& report) {
+  const std::string status = report_value(report, "temporal_status");
+  if (status == "missing-features") return "missing-features";
+  if (status == "temporal-export-failed") return "temporal-export-failed";
+  if (status == "temporal-derivation-failed") return "temporal-derivation-failed";
+  return nullptr;
+}
+
 void print_cvvdp_qcs(const LearnedPlan& plan) {
   QcsAccum acc{plan.opt.qcs_cvvdp_lo, plan.opt.qcs_cvvdp_hi, 0, 0};
   char lo[64], hi[64];
@@ -2582,6 +2591,7 @@ void print_cvvdp_qcs(const LearnedPlan& plan) {
   const std::string evaluated = report_value(r.report, "frames_evaluated");
   const char* reason = nullptr;
   if (r.state != BackendState::Completed) reason = "backend-failed";
+  else if (const char* failure = cvvdp_temporal_failure(r.report)) reason = failure;
   else if (frames == "unknown") reason = "no-frame-sequence";
   else if (report_value(r.report, "pooled_parity") != "1") reason = "pooled-parity-mismatch";
   else if (frames == "1") reason = "single-frame";
@@ -2685,6 +2695,7 @@ void print_learned_windows(const LearnedPlan& plan) {
     long frames = 0;
     const char* reason = nullptr;
     if (result.state != BackendState::Completed) reason = "backend-failed";
+    else if (!sparse && cvvdp_temporal_failure(r)) reason = cvvdp_temporal_failure(r);
     else if (report_value(r, "pooled_parity") != "1") reason = "pooled-parity-mismatch";
     else if (sparse && report_value(r, "padded_samples") != "0")
       reason = "padded-or-unverified-samples";
@@ -4903,8 +4914,11 @@ int run_cli(int argc, char** argv) {
     }
 
 #ifdef PIXVQA_HAS_VMAF
-    // Standalone CAMBI already has a bounded pre-EOF reporter.
-    if (opt.enable_cambi && opt.window_frames && !g_learned && !cambi_live_metric_conflict(opt))
+    // Preserve the canonical batch pools for finite regular files. Only a
+    // raw FIFO (or the explicit legacy live flag below) selects the bounded
+    // pre-EOF reporter. Check the opened reader, not the path a second time.
+    if (opt.enable_cambi && opt.window_frames && !g_learned && !cambi_live_metric_conflict(opt) &&
+        opt.decode == DecodeMode::Raw && test_rd.is_fifo())
       opt.cambi_window_frames = opt.window_frames;
     if (opt.enable_cambi && opt.cambi_window_frames > 0) {
       return run_cambi_window_stream(opt, test_rd

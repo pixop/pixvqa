@@ -65,7 +65,7 @@ Select `--cambi-eotf auto|sdr|pq` (default `auto`). SDR uses BT.1886; untagged/r
 
 CAMBI is higher-is-worse; CAMBI-Q is its negative (higher-is-better). Frame scores and pooled mean, min/max and percentiles are reported separately from VMAF. CAMBI also reports harmonic mean; CAMBI-Q does not. SDR includes provisional severity labels (0–4); PQ severity is N/A. CAMBI does not contribute to QCS.
 
-CPU is the default; CUDA is available for supported YUV420 inputs with `--device gpu`. Use `--window-frames N` for CAMBI-only live reporting; without it the frame and clip summaries are reported after processing.
+CPU is the default; CUDA is available for supported YUV420 inputs with `--device gpu`. Use `--window-frames N` for windows plus the normal clip summary on finite files, or bounded live reporting on a standalone raw FIFO.
 
 ### Window reporting
 
@@ -77,8 +77,8 @@ Use `--window-frames N` (1–3000) to report non-overlapping windows of N evalua
 ```
 
 - Native metrics report the arithmetic mean, min/max and p50/p95/p99 of the primary frame scores; QCS is included for eligible metrics when requested. These means do not replace the canonical clip pools (e.g. pooled-MSE PSNR). Perfect infinite scores are reported as `inf` in windows.
-- PSNR, XPSNR, SSIM, MS-SSIM and PU21 windows are emitted as frames are scored. VMAF and mixed CAMBI windows are emitted after scoring, without resetting the metric context. Standalone CAMBI emits frame/window scores before EOF with bounded memory, its usual CAMBI/CAMBI-Q statistics and SDR severity; this live mode does not retain a whole-stream percentile summary.
-- CVVDP windows pool its per-frame JOD-equivalent values. CompressedVQA-HDR windows group the existing samples by their source-frame indices, independently of the model's sampling interval and inference chunks. Empty windows report `samples:0 mean:N/A`; no scores are interpolated. These learned windows are reported after the full evaluation, not new clip predictions or MOS estimates. The original clip score remains unchanged. A single learned metric with the window option uses the text report rather than its usual standalone JSON line.
+- PSNR, XPSNR, SSIM, MS-SSIM and PU21 windows are emitted as frames are scored. VMAF and mixed CAMBI windows are emitted after scoring, without resetting the metric context. Standalone CAMBI on regular files preserves the exact clip-wide summary and adds windows after scoring. On a raw FIFO it emits frame/window scores before EOF with bounded memory; at EOF it emits any partial window and a total frame count, not clip-wide statistics. The legacy `--cambi-window-frames N` explicitly selects the same live mode even for a regular file.
+- CVVDP windows pool its per-frame JOD-equivalent values. CompressedVQA-HDR windows group the existing samples by their source-frame indices, independently of the model's sampling interval and inference chunks. Empty windows report `samples:0 mean:N/A`; no scores are interpolated. These learned windows are reported after the full evaluation, not new clip predictions or MOS estimates. The original clip score remains unchanged. If CVVDP temporal features cannot be exported or derived after scoring, the valid clip score is retained and window/QCS reporting is marked unavailable with a reason. A single learned metric with the window option uses the text report rather than its usual standalone JSON line.
 - SimpleVQA and HDR-ChipQA report one pooled clip score only; window reporting explicitly indicates `status:unavailable reason:pooled-only` rather than inventing temporal scores.
 
 ### Optional Learned Metrics
@@ -169,7 +169,7 @@ Common options are listed below. For less frequently used backend, HDR, and comp
 | `--device auto\|cpu\|gpu` | Metric device preference; default `auto`; VMAF uses CPU libvmaf; CAMBI defaults to CPU and supports explicit CUDA. |
 | `--cambi-eotf auto\|sdr\|pq` | CAMBI transfer; default `auto` (metadata, otherwise SDR). |
 | `--window-frames N` | Non-overlapping reporting windows of 1–3000 frames. Omitted: each metric’s usual output. |
-| `--cambi-window-frames N` | Legacy CAMBI-only alias. Cannot be combined with `--window-frames`. |
+| `--cambi-window-frames N` | Legacy CAMBI-only bounded live reporting (no clip-wide summary). Cannot be combined with `--window-frames`. |
 | `--model PATH\|auto` | VMAF model; default `auto`. Explicit model overrides selection. |
 | `--hdr-transfer auto\|pq\|hlg\|sdr\|linear` | Transfer interpretation; default `auto`. |
 | `--hdr-primaries`, `--hdr-matrix`, `--hdr-range` | Color interpretation overrides; values in `--help-hdr`. |

@@ -134,9 +134,21 @@ def test_live(tmp, eotf="bt1886", window_flag="--cambi-window-frames"):
             if fd is not None: os.close(fd)
             if proc.poll() is None: proc.kill(); proc.wait()
     # Ordinary files retain the batch workflow, and also accept window mode.
-    result=ref.pix(ref.args(raw),extra=("--cambi-eotf",eotf,window_flag,"2"))
+    file_cmd = [ref.PIX, "--metrics", "cambi", "--device", device, "--threads", 1,
+                "--cambi-eotf", eotf, "-v", 1, *ref.args(raw)]
+    result=ref.run([*file_cmd,window_flag,2])
+    if device == "gpu":
+        ref.check("backend=cuda-native" in result.stdout, "CUDA backend not used")
     ref.check([int(v[0]) for v in frame_re.findall(result.stdout)]==[0,1,2],"file frame indices")
     ref.check(WINDOW_RE.findall(result.stdout)==[("0","1","0"),("2","2","1")],"file windows")
+    if window_flag == "--window-frames":
+        baseline=ref.run(file_cmd)
+        ref.check("Summary:" in result.stdout and "CAMBI-STREAM:" not in result.stdout,"finite batch mode")
+        ref.check(frame_re.findall(result.stdout)==frame_re.findall(baseline.stdout),"finite frame parity")
+        summary=lambda p: p.stdout.split("Summary:")[1].split("Total frames:")[0]
+        ref.check(summary(result)==summary(baseline),"finite file canonical clip parity")
+    else:
+        ref.check("CAMBI-STREAM:" in result.stdout and "Summary:" not in result.stdout,"explicit live mode")
     print("PASS regular-file window mode")
     for bad in ("0","-1","3001","4294967297"):
         ref.reject(ref.args(raw), ("--cambi-window-frames",bad), "window-frames")

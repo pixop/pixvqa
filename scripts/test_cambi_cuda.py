@@ -154,6 +154,18 @@ def main():
         ref.check("CAMBI-PIPELINE: nvdec-resident" not in p.stdout,
                   "mixed metrics/live must not defer score completion")
         count+=1
+    # Common reporting for a finite NVDEC file must retain canonical pools
+    # and frame scores with the selected CUDA backend.
+    baseline=ref.run([*cmd,"--metrics","cambi"])
+    windowed=ref.run([*cmd,"--metrics","cambi","--window-frames",2])
+    (out/"hd.batch-window.log").write_text(windowed.stdout+windowed.stderr)
+    ref.check("backend=cuda-native" in windowed.stdout and "Summary:" in windowed.stdout and
+              "CAMBI-STREAM:" not in windowed.stdout, "finite NVDEC reporting path")
+    frame_re=ref.PQ_FRAME_RE if pq else ref.FRAME_RE
+    ref.check(frame_re.findall(baseline.stdout)==frame_re.findall(windowed.stdout),"finite NVDEC frame parity")
+    summary=lambda p: p.stdout.split("Summary:")[1].split("Total frames:")[0]
+    ref.check(summary(baseline)==summary(windowed),"finite NVDEC canonical clip parity")
+    count+=1
     if pipeline:
         # Check last pending score drains at a frame limit and at natural EOF.
         # Obtain exact subset pools directly from the pinned upstream CLI.

@@ -76,7 +76,20 @@ def native_cases(tmp):
         bins = re.findall(r"\[ CAMBI-Window frames:(\d+)-(\d+) partial:(\d+) \]", run.stdout)
         assert bins == [(str(i), str(min(3, i+width)-1), str(int(3-i<width)))
                         for i in range(0, 3, width)]
-    # Check mixed CAMBI windows against the already-qualified standalone path.
+    # Finite standalone must retain exactly the same per-frame and clip
+    # summaries, for both EOTFs, at both verbosity levels and a partial tail.
+    for eotf in ("bt1886", "pq"):
+        for verbosity in (0, 1):
+            pure_args = ref.args(banded)
+            base_c = ref.pix(pure_args, threads=2, verbosity=verbosity, extra=("--cambi-eotf", eotf))
+            for width in (1, 2, 4):
+                run_c = ref.pix(pure_args, threads=2, verbosity=verbosity,
+                                extra=("--cambi-eotf", eotf, "--window-frames", width))
+                assert "Summary:" in run_c.stdout and "CAMBI-STREAM:" not in run_c.stdout
+                assert len(without_windows(base_c.stdout)[1]) == 3
+                assert without_windows(base_c.stdout) == without_windows(run_c.stdout), (eotf, verbosity, width)
+                assert len(re.findall(r"^\[ CAMBI-Window ", run_c.stdout, re.M)) == (3 + width - 1) // width
+    # Check mixed CAMBI windows against the standalone finite-file path.
     mix = ref.pix(args, metrics=metrics, extra=("--window-frames", 2, "-v", 0))
     pure = ref.pix(ref.args(banded), extra=("--window-frames", 2, "-v", 0))
     blocks = lambda text: re.findall(r"\[ CAMBI-Window[^\n]*\n(?:\[ CAMBI[^\n]*\n){3}", text)
@@ -127,6 +140,18 @@ def learned_cases(tmp):
     r = rows(run.stdout,"CVVDP")
     assert len(r)==1 and r[0][3] == "per-frame-jod-equivalent"
     close(r[0][-1]["mean"], (9.6+8.25)/2)
+    # A successful clip evaluation is still successful if temporal export or
+    # derivation fails. No invented windows or QCS; keep the exact JOD.
+    for reason in ("missing-features", "temporal-export-failed", "temporal-derivation-failed"):
+        for metrics, pair in (("cvvdp", ["-r", str(s.ref_mkv), "-t", str(s.dist_mkv)]),
+                              ("psnr,cvvdp", s.raw_pair())):
+            run = s.run(["--metrics", metrics, *pair, *s.cvvdp(), "--window-frames", "2", "--qcs"],
+                        MOCK_CVVDP_TEMPORAL_STATUS=reason)
+            assert run.returncode == 0, (run.stdout, run.stderr)
+            assert "[ CVVDP jod:" + learned.CVVDP_JOD in run.stdout
+            assert "[ WINDOW metric:CVVDP status:unavailable reason:" + reason + " ]" in run.stdout
+            assert "[ CVVDP-QCS value:unavailable range:[0,10] reason:" + reason + " ]" in run.stdout
+            assert not rows(run.stdout, "CVVDP")
     for metric, label, flags in (("simplevqa","SimpleVQA",s.sv()), ("hdr-chipqa","HDR-ChipQA",s.hc())):
         target = s.dist_mp4 if metric == "simplevqa" else s.test
         raw = [] if metric == "simplevqa" else ["-s","16x16","-f","420p:10","--fps","60","--hdr-transfer","pq"]
@@ -198,8 +223,9 @@ def main():
         learned_cases(Path(tmp))
     with tempfile.TemporaryDirectory() as tmp:
         native_fifo(Path(tmp))
-    with tempfile.TemporaryDirectory() as tmp:
-        live.test_live(Path(tmp), "bt1886", "--window-frames")
+    for eotf in ("bt1886", "pq"):
+        with tempfile.TemporaryDirectory() as tmp:
+            live.test_live(Path(tmp), eotf, "--window-frames")
     print("WINDOW REPORTING PASS")
 
 

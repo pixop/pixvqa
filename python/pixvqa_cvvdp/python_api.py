@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 from pixvqa_cvvdp import PINNED_COMMIT, PINNED_UPSTREAM, PINNED_VERSION
-from pixvqa_cvvdp.adapter import AdapterError, runtime_metadata
+from pixvqa_cvvdp.adapter import AdapterError, mark_temporal_unavailable, runtime_metadata
 from pixvqa_cvvdp.temporal import features_path
 from pixvqa_device import device_record, peak_rss_bytes
 
@@ -73,12 +73,6 @@ def run_mixed_predict(
     elapsed = time.perf_counter() - t0
     jod = float(q_pred.item())
     write_official_csv(csv_path, prepared["test_path"], prepared["ref_path"], jod)
-    if features_dir is not None:
-        if stats is None:
-            raise AdapterError("CVVDP returned no stats for --temporal / QCS features")
-        dest = features_path(features_dir, prepared["test_path"])
-        metric.write_features_to_json(stats, str(dest))
-
     record = {
         "adapter": "pixvqa_cvvdp",
         "backend": "pycvvdp.predict_video_source",
@@ -114,7 +108,19 @@ def run_mixed_predict(
         "jod": jod,
         "result_csv": str(csv_path),
     }
+    if features_dir is not None:
+        _export_temporal_features(record, metric, stats, features_dir, prepared["test_path"])
     return record
+
+
+def _export_temporal_features(record, metric, stats, features_dir, test_path):
+    try:
+        if stats is None:
+            raise AdapterError("CVVDP returned no stats for temporal features")
+        dest = features_path(features_dir, test_path)
+        metric.write_features_to_json(stats, str(dest))
+    except Exception as exc:
+        mark_temporal_unavailable(record, "temporal-export-failed", str(exc))
 
 
 def write_official_csv(csv_path: Path, test_path: str, ref_path: str, jod: float) -> None:

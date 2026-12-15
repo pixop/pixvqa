@@ -300,7 +300,17 @@ def main():
         run([FFMPEG, "-hide_banner", "-loglevel", "error", "-y", "-i", encoded,
              "-map", "0:v:0", "-pix_fmt", "yuv420p10le", "-f", "rawvideo", decoded])
         check(decoded.read_bytes() == banded.read_bytes(), "lossless fixture changed")
-        parity("compressed FFV1 without raw geometry", pix(["-t", encoded, "--decode", "cpu"]), oracle(decoded))
+        compressed = ["-t", encoded, "--decode", "cpu"]
+        baseline = pix(compressed)
+        parity("compressed FFV1 without raw geometry", baseline, oracle(decoded))
+        finite_window = pix(compressed, extra=["--window-frames", "2"])
+        check("Summary:" in finite_window.stdout and "CAMBI-STREAM:" not in finite_window.stdout,
+              "regular compressed CAMBI should keep batch summary")
+        check(baseline.stdout.split("Summary:")[1].split("Total frames:")[0] ==
+              finite_window.stdout.split("Summary:")[1].split("Total frames:")[0],
+              "regular compressed clip summary changed")
+        check(FRAME_RE.findall(baseline.stdout) == FRAME_RE.findall(finite_window.stdout),
+              "regular compressed frame scores changed")
         parity("compressed FFV1 live", pix(["-t", encoded, "--decode", "cpu"],
                extra=["--cambi-window-frames", "3"]), oracle(decoded))
         for value in ("auto", "sdr", "bt1886"):
@@ -323,8 +333,17 @@ def main():
                  "-color_primaries", "bt2020", "-color_trc", trc, "-colorspace", "bt2020nc",
                  "-color_range", "pc" if rng == "full" else "tv", unsupported])
             if trc == "smpte2084":
-                parity("tagged PQ auto", pix(["-t", unsupported, "--decode", "cpu"]),
-                       oracle(banded, eotf="pq"), eotf="pq")
+                compressed_pq = ["-t", unsupported, "--decode", "cpu"]
+                baseline_pq = pix(compressed_pq)
+                parity("tagged PQ auto", baseline_pq, oracle(banded, eotf="pq"), eotf="pq")
+                finite_pq = pix(compressed_pq, extra=["--window-frames", "2"])
+                check("Summary:" in finite_pq.stdout and "CAMBI-STREAM:" not in finite_pq.stdout,
+                      "regular compressed PQ should keep batch summary")
+                check(baseline_pq.stdout.split("Summary:")[1].split("Total frames:")[0] ==
+                      finite_pq.stdout.split("Summary:")[1].split("Total frames:")[0],
+                      "regular compressed PQ clip summary changed")
+                check(PQ_FRAME_RE.findall(baseline_pq.stdout) == PQ_FRAME_RE.findall(finite_pq.stdout),
+                      "regular compressed PQ frame scores changed")
                 parity("tagged PQ explicit BT.1886 override",
                        pix(["-t", unsupported, "--decode", "cpu"], extra=["--cambi-eotf","bt1886"]),
                        oracle(banded))

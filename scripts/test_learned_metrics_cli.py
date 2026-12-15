@@ -136,7 +136,9 @@ if value("--protocol") == "lines":
                   "pixvqa-value display " + value("--display"),
                   "pixvqa-value interpretation " + value("--interpretation"),
                   "pixvqa-value device " + value("--device")]
-        if "--temporal" in args:
+        if "--temporal" in args and os.environ.get("MOCK_CVVDP_TEMPORAL_STATUS"):
+            lines += ["pixvqa-value temporal_status " + os.environ["MOCK_CVVDP_TEMPORAL_STATUS"]]
+        elif "--temporal" in args:
             lines += ["pixvqa-value temporal_frames %d" % len(frames),
                       "pixvqa-value pooled_parity " + os.environ.get("MOCK_CVVDP_PARITY", "1"),
                       "pixvqa-value temporal_basis per-frame-jod-equivalent"]

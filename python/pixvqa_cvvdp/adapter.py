@@ -736,21 +736,28 @@ def execute(prepared: dict, interpretation: str, display: str, nframes: int, dev
             shutil.rmtree(features_dir, ignore_errors=True)
 
 
-def _finalize_record(record, prepared, display, device, nframes, out, features_dir):
-    if features_dir is not None:
-        from pixvqa_cvvdp.temporal import features_path, frame_sequence
+def mark_temporal_unavailable(record: dict, reason: str, detail: str) -> None:
+    """Temporal reporting is optional after successful clip scoring."""
+    record.pop("temporal", None)
+    record["temporal_status"] = reason
+    record["temporal_error"] = detail
+    print(f"pixvqa-cvvdp: warning: {reason}: {detail}", file=sys.stderr)
 
-        features = features_path(features_dir, prepared["test_path"])
-        if not features.is_file():
-            out.write_text(json.dumps(record, indent=2), encoding="utf-8")
-            raise AdapterError(f"CVVDP wrote no features file {features}; see {out}")
+
+def _finalize_record(record, prepared, display, device, nframes, out, features_dir):
+    if features_dir is not None and "temporal_status" not in record:
         try:
-            t_temporal = time.perf_counter()
-            record["temporal"] = frame_sequence(features, display, device, record["jod"])
-            record["performance"]["temporal_pooling_seconds"] = time.perf_counter() - t_temporal
+            from pixvqa_cvvdp.temporal import features_path, frame_sequence
+
+            features = features_path(features_dir, prepared["test_path"])
+            if not features.is_file():
+                mark_temporal_unavailable(record, "missing-features", f"no features file {features}")
+            else:
+                t_temporal = time.perf_counter()
+                record["temporal"] = frame_sequence(features, display, device, record["jod"])
+                record["performance"]["temporal_pooling_seconds"] = time.perf_counter() - t_temporal
         except Exception as exc:
-            out.write_text(json.dumps(record, indent=2), encoding="utf-8")
-            raise AdapterError(f"could not derive the CVVDP frame sequence: {exc}") from exc
+            mark_temporal_unavailable(record, "temporal-derivation-failed", str(exc))
     out.write_text(json.dumps(record, indent=2), encoding="utf-8")
     return record
 
@@ -814,19 +821,4 @@ def execute_command(prepared: dict, cmd: list, csv_path: Path, out: Path, interp
             record["result_csv_text"] = None
         out.write_text(json.dumps(record, indent=2), encoding="utf-8")
         raise
-    if features_dir is not None:
-        from pixvqa_cvvdp.temporal import features_path, frame_sequence
-
-        features = features_path(features_dir, prepared["test_path"])
-        if not features.is_file():
-            out.write_text(json.dumps(record, indent=2), encoding="utf-8")
-            raise AdapterError(f"cvvdp wrote no --features file {features}; see {out}")
-        try:
-            t_temporal = time.perf_counter()
-            record["temporal"] = frame_sequence(features, display, device, record["jod"])
-            record["performance"]["temporal_pooling_seconds"] = time.perf_counter() - t_temporal
-        except Exception as exc:
-            out.write_text(json.dumps(record, indent=2), encoding="utf-8")
-            raise AdapterError(f"could not derive the CVVDP frame sequence: {exc}") from exc
-    out.write_text(json.dumps(record, indent=2), encoding="utf-8")
-    return record
+    return _finalize_record(record, prepared, display, device, nframes, out, features_dir)

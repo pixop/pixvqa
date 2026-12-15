@@ -1,7 +1,7 @@
 // Copyright 2016-2020 Netflix, Inc. (upstream CAMBI).
 // Derived from libvmaf commit 74f930d17de8c58e7c2ce55e2b897b0030ebd8ef.
 // Licensed under the BSD+Patent License: https://opensource.org/licenses/BSDplusPatent
-// See docs/dev/CAMBI_GPU_ROADMAP.md for provenance and scope.
+// See THIRD_PARTY_NOTICES.md for upstream provenance and license.
 // SPDX provenance: reciprocal_lut[] copied verbatim from Netflix libvmaf cambi.h at
 // commit 74f930d17de8c58e7c2ce55e2b897b0030ebd8ef (BSD+Patent License).
 #pragma once
