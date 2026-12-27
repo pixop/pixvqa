@@ -34,9 +34,11 @@ VMAF uses one interval for every SDR and HDR model. PU21-PSNR uses the PSNR inte
 
 ## Interactive sequences
 
-The [FIPC/3.3 worker](FRAME_IPC.md#fipc33-sequences) reports QCS for
+The [FIPC/3.4 worker](FRAME_IPC.md#fipc33-sequences) reports QCS for
 regular sequences with at least two valid observations. Native scores use
-comparison pairs. CVQA-HDR-NR uses complete-interval midpoint scores,
+comparison pairs. VMAF and XPSNR use their delayed per-pair traces after
+the entire clock has been checked. SimpleVQA returns only a pooled value
+and never emits QCS, including in mixed jobs. CVQA-HDR-NR uses complete-interval midpoint scores,
 calibrated separately for each side. The pooled CVQA result applies
 calibration after averaging raw model outputs, so it cannot substitute for
 the sampled scores in QCS. A single-frame request never produces QCS.

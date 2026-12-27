@@ -42,7 +42,7 @@ def yuv420(rgb, w):
 
     result = bytearray(16 + nearest(219 * y / 255) for y in luma)
     for channel, scale in [(2, 0.9278), (0, 0.7874)]:
-        for row in range(0, w, 2):
+        for row in range(0, len(luma)//w, 2):
             for col in range(0, w, 2):
                 start = row * w + col
                 delta = sum(rgb[3 * i + channel] - luma[i] for i in (start, start+1, start+w, start+w+1))
@@ -85,7 +85,8 @@ class WorkerTests(unittest.TestCase):
         return reply.stdout.decode("ascii").splitlines()
 
     def test_wire_fixture(self):
-        self.check_fixture(FIXTURE.with_name("fipc33.golden"))
+        self.check_fixture(FIXTURE.with_name("fipc34.golden"))
+        self.check_fixture(FIXTURE.with_name("fipc33.golden"), legacy=True)
         self.check_fixture(FIXTURE.with_name("fipc32.golden"), legacy=True)
         self.check_fixture(FIXTURE.with_name("fipc31.golden"), legacy=True)
         self.check_fixture(FIXTURE, legacy=True)
@@ -103,6 +104,8 @@ class WorkerTests(unittest.TestCase):
                 expected.append(entry[2:])
         actual = self.exchange(requests)
         actual[0] = re.sub(r"version=\S+ build=\S+", "version=fixture build=cpu", actual[0])
+        if ",vmaf" not in actual[0]:
+            expected[0] = expected[0].replace(",vmaf", "")
         if legacy:
             self.assertEqual(actual[1:], expected[1:])
         else:

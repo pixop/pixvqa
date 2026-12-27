@@ -1,4 +1,4 @@
-"""Small independent FIPC/3.2 driver for mock tests and real-model qualification."""
+"""Small independent FIPC/3 driver for mock tests and real-model qualification."""
 import os
 from pathlib import Path
 import subprocess
@@ -40,12 +40,12 @@ class Worker:
     def __init__(self, config, **options):
         self.p = subprocess.Popen([BIN, "--frame-ipc-worker"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   env={**os.environ, "PIXVQA_LEARNED_CONFIG": str(config),
-                                       "PIXVQA_CVQAHDR_PYTHON": "", **options})
+                                       "PIXVQA_CVQAHDR_PYTHON": "", "PIXVQA_SIMPLEVQA_PYTHON": "", **options})
         self.job = 0
 
     def __enter__(self):
         self.ready = self.read("READY")
-        assert self.ready["minor"] == "3"
+        assert self.ready["minor"] == "4"
         return self
 
     def __exit__(self, typ, *_):
@@ -58,6 +58,9 @@ class Worker:
             if not typ:
                 assert code == 0, code
         finally:
+            if self.p.poll() is None:
+                self.p.kill()
+                self.p.wait()
             self.p.stdin.close()
             self.p.stdout.close()
 

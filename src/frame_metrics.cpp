@@ -1,6 +1,7 @@
 #include "frame_metrics.hpp"
 
 #include "pixvqa/cpu_dispatch.hpp"
+#include "pixvqa/fipc_sequence.hpp"
 #include "pixvqa/msssim.hpp"
 #include "pixvqa/psnr.hpp"
 #include "pixvqa/ssim.hpp"
@@ -23,27 +24,32 @@ int round_ratio(int64_t n, int64_t d) {
 FrameMetrics::FrameMetrics(int width, int height, int requested_threads, const fipc::Picture& left,
                            const fipc::Picture& right, const std::vector<std::string>& accepted)
     : threads_(requested_threads ? requested_threads : std::min(logical_processors(), left.rgb_depth == 16 ? 8 : 4)),
-      sample_(std::any_of(accepted.begin(), accepted.end(), [](const auto& m) { return !fipc::pu21(m); })),
+      sample_(left.rgb_depth == 8 || std::any_of(accepted.begin(), accepted.end(), [](const auto& m) {
+        return !fipc::pu21(m) && !fipc::deferred(m);
+      })),
       hdr_(left.hdr()) {
   if (width <= 0 || height <= 0 || accepted.empty() || left.rgb_depth != right.rgb_depth ||
       (left.rgb_depth != 8 && left.rgb_depth != 16) ||
       (left.rgb_depth == 8 && (!sample_ || (width % 2) || (height % 2)))) {
     throw std::invalid_argument("invalid comparison pixel layout");
   }
-  format_.width = width;
-  format_.height = height;
-  format_.bit_depth = left.rgb_depth;
-  format_.chroma = left.rgb_depth == 16 ? ChromaFormat::YUV444 : ChromaFormat::YUV420;
+  format_ = {width, height, left.rgb_depth, left.rgb_depth == 16 ? ChromaFormat::YUV444 : ChromaFormat::YUV420};
   const auto wants = [&](const char* m) { return std::find(accepted.begin(), accepted.end(), m) != accepted.end(); };
   ssim_ = wants("pu21-ssim");
   msssim_ = wants("pu21-msssim");
   const bool rgb = wants("pu21-psnr"), luminance = ssim_ || msssim_;
+  pu_ = rgb || luminance;
+  xpsnr10_ = wants("xpsnr") && left.rgb_depth == 16;
+  vmaf10_ = wants("vmaf") && left.rgb_depth == 16;
+  if (vmaf10_ && ((width % 2) || (height % 2))) throw std::invalid_argument("invalid VMAF geometry");
   auto setup = [&](Side& side, const fipc::Picture& p) {
     if (sample_) side.yuv.allocate(format_);
-    if (rgb || luminance) {
-      side.display.emplace(p.transfer == "hlg" ? HdrTransfer::Hlg : HdrTransfer::Pq, p.peak, p.gamma);
-      side.pu.prepare(width, height, rgb, luminance);
-    }
+    if (xpsnr10_) side.xpsnr.allocate(temporal_format(width, height, p.rgb_depth, false));
+    if (vmaf10_) side.vmaf.allocate(temporal_format(width, height, p.rgb_depth, true));
+    side.hlg = p.transfer == "hlg";
+    if (pu_ || (vmaf10_ && side.hlg))
+      side.display.emplace(side.hlg ? HdrTransfer::Hlg : HdrTransfer::Pq, p.peak, p.gamma);
+    if (pu_) side.pu.prepare(width, height, rgb, luminance);
   };
   setup(ref_, left);
   setup(test_, right);
@@ -65,30 +71,68 @@ void FrameMetrics::convert(const uint8_t* rgb, size_t stride, Side& output, std:
     }
   }
   std::atomic<bool> clipped{false};
-  PersistentFor::instance().run(threads_, 0, format_.height, [&](int first, int end) {
+  const auto pixel = [&](const uint8_t* p, size_t i, bool& outside) {
+    const auto r = read16(p), g = read16(p + 2), b = read16(p + 4);
+    if (sample_ || xpsnr10_) {
+      // Preserve source-domain nonlinear samples and co-sited 4:4:4 chroma.
+      // XPSNR's signed history needs the file backend's validated 10-bit range.
+      const int64_t y = kr * r + kg * g + kb * b;
+      const auto store = [&](Frame& out, int scale) {
+        out.y.storage[i] = 16 * scale + round_ratio(219 * scale * y, 65535LL * 10000);
+        out.u.storage[i] = 128 * scale + round_ratio(112 * scale * (10000 * b - y), 65535LL * (10000 - kb));
+        out.v.storage[i] = 128 * scale + round_ratio(112 * scale * (10000 * r - y), 65535LL * (10000 - kr));
+      };
+      if (sample_) store(output.yuv, 256);
+      if (xpsnr10_) store(output.xpsnr, 4);
+    }
+
+    HdrRgb48::Codes codes{r, g, b};
+    if (output.display) {
+      // Gain is already applied. PU21 consumes the original display light.
+      // Only HLG needs encoding for VMAF. Native PQ passes through unchanged.
+      const auto light = output.display->display(codes);
+      if (pu_) outside |= output.pu.encode(i, light);
+      if (vmaf10_ && output.hlg) codes = HdrRgb48::encode_pq(light);
+      if (packed) {
+        if (vmaf10_) {
+          for (int c = 0; c < 3; ++c) packed[i * 3 + c] = static_cast<uint8_t>((codes[c] + 128) / 257);
+        } else {
+          const auto code = HdrRgb48::encode_pq8(light);
+          std::copy(code.begin(), code.end(), packed + i * 3);
+        }
+      }
+    }
+    return codes;
+  };
+
+  const int w = format_.width;
+  PersistentFor::instance().run(threads_, 0, vmaf10_ ? format_.height / 2 : format_.height, [&](int first, int end) {
     bool outside = false;
     for (int row = first; row < end; ++row) {
-      const auto* p = rgb + row * stride;
-      size_t i = static_cast<size_t>(row) * format_.width;
-      for (int x = 0; x < format_.width; ++x, ++i, p += 6) {
-        const auto r = read16(p), g = read16(p + 2), b = read16(p + 4);
-        if (sample_) {
-          // Nonlinear BT.2020 NCL (HDR) or BT.709 (SDR), limited 16-bit 4:4:4.
-          // Chroma is co-sited. Round each excursion only once, ties away from zero.
-          const int64_t y = kr * r + kg * g + kb * b;
-          output.yuv.y.storage[i] = 4096 + round_ratio(56064 * y, 65535LL * 10000);
-          output.yuv.u.storage[i] = 32768 + round_ratio(28672 * (10000 * b - y), 65535LL * (10000 - kb));
-          output.yuv.v.storage[i] = 32768 + round_ratio(28672 * (10000 * r - y), 65535LL * (10000 - kr));
-        }
-        // Input gain is part of the submitted pixels. Never apply it here.
-        if (output.display) {
-          const auto light = output.display->display({r, g, b});
-          outside |= output.pu.encode(i, light);
-          if (packed) {
-            const auto code = HdrRgb48::encode_pq8(light);
-            std::copy(code.begin(), code.end(), packed + i * 3);
+      if (!vmaf10_) {
+        const auto* p = rgb + row * stride;
+        size_t i = static_cast<size_t>(row) * w;
+        for (int x = 0; x < w; ++x, ++i, p += 6) pixel(p, i, outside);
+        continue;
+      }
+      // A whole 2x2 cell belongs to one thread. Average unrounded chroma,
+      // then quantize once to limited-range 10-bit 4:2:0 (ties away).
+      for (int x = 0; x < w; x += 2) {
+        int64_t cb = 0, cr = 0;
+        for (int dy = 0; dy < 2; ++dy) {
+          const auto* p = rgb + (2 * row + dy) * stride + 6 * x;
+          size_t i = static_cast<size_t>(2 * row + dy) * w + x;
+          for (int dx = 0; dx < 2; ++dx, ++i, p += 6) {
+            const auto code = pixel(p, i, outside);
+            const int64_t y = kr * code[0] + kg * code[1] + kb * code[2];
+            output.vmaf.y.storage[i] = 64 + round_ratio(876 * y, 65535LL * 10000);
+            cb += 10000 * code[2] - y;
+            cr += 10000 * code[0] - y;
           }
         }
+        const size_t j = static_cast<size_t>(row) * (w / 2) + x / 2;
+        output.vmaf.u.storage[j] = 512 + round_ratio(448 * cb, 4LL * 65535 * (10000 - kb));
+        output.vmaf.v.storage[j] = 512 + round_ratio(448 * cr, 4LL * 65535 * (10000 - kr));
       }
     }
     if (outside) clipped.store(true, std::memory_order_relaxed);

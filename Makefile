@@ -111,6 +111,8 @@ test-cpu: build/cpu/pixvqa build/cpu/selftest build/cpu/test_rgb48
 	PIXVQA_BIN=build/cpu/pixvqa python3 tests/test_frame_ipc.py
 	PIXVQA_BIN=build/cpu/pixvqa python3 tests/test_frame_ipc_cvqa.py
 	PIXVQA_BIN=build/cpu/pixvqa python3 tests/test_frame_sequence.py
+	PIXVQA_BIN=build/cpu/pixvqa python3 tests/test_frame_temporal.py
+	PIXVQA_BIN=build/cpu/pixvqa python3 tests/test_frame_simplevqa.py
 	python3 tests/test_frame_devices.py
 	PIXVQA_BIN=build/cpu/pixvqa python3 scripts/test_reference_rgb_gamut_clamp.py
 
@@ -233,7 +235,7 @@ build/full/metric_resolve.o: $(ROOT)/src/metric_resolve.cpp build/full/config.mk
 
 -include build/full/main.d build/full/decode.d build/full/metric_resolve.d
 
-FULL_LINK_OBJS = build/full/main.o build/full/decode.o build/full/metric_resolve.o build/cuda/frame_ipc.o build/cuda/frame_metrics.o build/cuda/frame_cvqa.o build/cuda/model_pipe.o \
+FULL_LINK_OBJS = build/full/main.o build/full/decode.o build/full/metric_resolve.o build/cuda/frame_ipc.o build/cuda/frame_metrics.o build/cuda/frame_model.o build/cuda/model_pipe.o \
 	build/cuda/yuv_io.o build/cuda/psnr.o build/cuda/thread_pool.o build/cuda/xpsnr.o \
 	$(FULL_CUDA_EXTRA_OBJS) $(CUDA_SIMD_OBJ) $(CUDA_NV_OBJ) \
 	$(filter build/cuda/vmaf.o,$(CUDA_LIB_OBJS))

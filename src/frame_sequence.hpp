@@ -1,6 +1,6 @@
 #pragma once
 
-#include "frame_cvqa.hpp"
+#include "frame_model.hpp"
 #include "pixvqa/fipc_sequence.hpp"
 #include "pixvqa/qcs.hpp"
 
@@ -16,6 +16,8 @@ class FrameSequence {
  public:
   struct Metric {
     std::string name, side;
+    // The temporal meters pool in their own distortion or model domain.
+    std::string pool, failure;
     QcsAccum qcs;
     bool psnr = false;
     double sum = 0, minimum = 0;
@@ -85,6 +87,18 @@ class FrameSequence {
     }
   }
 
+  const std::string& cadence() const { return cadence_; }
+
+  uint64_t simple_step() const { return rate_.interval(1); }
+
+  std::string simple_error(uint64_t count) const {
+    if (!cadence_.empty()) return cadence_;
+    const auto step = simple_step();
+    if (!step || step > fipc::max_frames / 8) return "invalid-sampling-period";
+    if (count && count / step < 8) return "need-eight-spatial-samples";
+    return {};
+  }
+
   std::string nr_error(uint64_t count) const {
     if (!cadence_.empty()) return cadence_;
     if (!schedule.step || schedule.step > fipc::max_frames / 2) return "invalid-sampling-period";
@@ -124,6 +138,12 @@ class FrameSequence {
           value = pooled.get("value");
           raw = pooled.get("raw");
         }
+      }
+    } else if (fipc::deferred(m.name)) {
+      if (!m.failure.empty()) reason = m.failure;
+      else {
+        fipc::require(n == frames && !m.pool.empty(), "incomplete deferred scores");
+        value = m.pool;
       }
     } else if (n) {
       const double mean = m.sum / n;

@@ -49,7 +49,7 @@ LDFLAGS="$FFMPEG_PREFIX/lib/libavformat.so $FFMPEG_PREFIX/lib/libavcodec.so $FFM
 if [[ -n "${DAV1D_LIB:-}" ]]; then
   LDFLAGS+=" -L$DAV1D_LIB -Wl,--disable-new-dtags,-rpath,$DAV1D_LIB -Wl,-rpath-link,$DAV1D_LIB"
 fi
-srcs=(src/frame_ipc.cpp src/frame_metrics.cpp src/frame_cvqa.cpp src/model_pipe.cpp src/yuv_io.cpp src/psnr.cpp src/ssim_ref.cpp src/msssim.cpp
+srcs=(src/frame_ipc.cpp src/frame_metrics.cpp src/frame_model.cpp src/model_pipe.cpp src/yuv_io.cpp src/psnr.cpp src/ssim_ref.cpp src/msssim.cpp
       src/thread_pool.cpp src/xpsnr.cpp src/hdr.cpp src/ref_rgb_gamut_clamp.cpp src/pu21.cpp src/decode.cpp src/metric_resolve.cpp)
 if [[ "$PIXVQA_HAS_VMAF" == "1" ]]; then
   echo "libvmaf: enabled (CPU VMAF)"
@@ -131,7 +131,7 @@ if [[ -n "${GCC13:-}" && -n "${CUDA_HOME:-}" && -x "$CUDA_HOME/bin/nvcc" ]]; the
     -c src/metric_resolve.cpp -o "$FULL/metric_resolve.o"
   echo "LINK $FULL/pixvqa"
   FULL_CXXFLAGS="-O3 -Wall -Wextra -std=c++17 -Iinclude -I$FFMPEG_PREFIX/include -I$CUDA_HOME/include -I$CUDA_HOME/targets/x86_64-linux/include -pthread -march=native -DPIXVQA_HAS_CUDA=1 -DPIXVQA_HAS_FFMPEG=1 -DPIXVQA_HAS_NVDEC=1"
-  FULL_OBJS=(build/cuda/frame_ipc.o build/cuda/frame_metrics.o build/cuda/frame_cvqa.o build/cuda/model_pipe.o build/cuda/yuv_io.o build/cuda/psnr.o build/cuda/ssim_ref.o
+  FULL_OBJS=(build/cuda/frame_ipc.o build/cuda/frame_metrics.o build/cuda/frame_model.o build/cuda/model_pipe.o build/cuda/yuv_io.o build/cuda/psnr.o build/cuda/ssim_ref.o
              build/cuda/msssim.o build/cuda/thread_pool.o build/cuda/xpsnr.o build/cuda/hdr.o
              build/cuda/ref_rgb_gamut_clamp.o build/cuda/pu21.o "$FULL/metric_resolve.o"
              build/cuda/ssim_simd.o build/cuda/msssim_avx2.o

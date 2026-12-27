@@ -533,6 +533,19 @@ def cli_cases(s: Suite) -> None:
         else:
             ok("simplevqa-unnecessary-reference-ignored")
 
+    proc = s.run(["--metrics", "simplevqa", "--qcs", "-t", str(s.dist_mp4), *s.sv()])
+    if expect("svqa-qcs", proc, 2, needles=["--qcs has no QCS-eligible metrics"]):
+        ok("simplevqa-alone-qcs-rejected")
+
+    proc = s.run(["--metrics", "simplevqa,cvvdp", "--qcs", "-r", str(s.a_mp4),
+                  "-t", str(s.b_mp4), *s.sv(), *s.cvvdp()], PIXVQA_QCS_TRACE="1")
+    if expect("svqa-mixed-qcs", proc, 0, stdout_needles=["SimpleVQA quality_score", "[ CVVDP-QCS"],
+              absent_stdout=["SimpleVQA-QCS"]):
+        if "qcs_sample simplevqa" in proc.stderr:
+            fail("svqa-mixed-qcs", proc.stderr)
+        else:
+            ok("simplevqa-mixed-qcs-only-for-eligible-metrics")
+
     proc = s.run(["--metrics", "simplevqa", "--qcs", "--qcs-range", "simplevqa=0:10", "-t", str(s.dist_mp4), *s.sv()])
     if expect("svqa-qcs-range", proc, 2, needles=["--qcs-range simplevqa is unsupported"]):
         ok("simplevqa-qcs-range-rejected")

@@ -10,13 +10,16 @@ from test_frame_ipc import end
 def begin_sequence(job, width, height, count, *, mode="buffer", fps=(30, 1),
                    tick=1, interval=1, qcs="on", ranges="none", transfers=("hlg", "pq"),
                    metrics=METRIC, **options):
-    if METRIC not in metrics.split(","):
+    selected = set(metrics.split(","))
+    if not selected.intersection({METRIC, "simplevqa"}):
         options["sides"] = "none"
     data = request(job, width, height, transfers, metrics=metrics, **options).decode().strip()
     data = data.replace("mode=frame count=1", f"mode={mode} count={count}")
     confidence = "estimated" if fps[0] else "unknown"
     data = data.replace("fps-num=0 fps-den=1 fps-confidence=unknown",
                         f"fps-num={fps[0]} fps-den={fps[1]} fps-confidence={confidence}")
+    if selected.intersection({"vmaf", "xpsnr", "simplevqa"}):
+        data += " deferred=on"
     return f"{data} qcs={qcs} ranges={ranges} tick-us={tick} cvqa-interval={interval}\n".encode()
 
 
@@ -35,7 +38,8 @@ def sequence(worker, width, height, frames, source, *, mode="buffer", fps=(30, 1
         if reply["op"] == "ACCEPT":
             break
     accepted = reply["metrics"].split(",")
-    native = any(m != METRIC for m in accepted)
+    native = any(m not in (METRIC, "simplevqa") for m in accepted)
+    simple = reply.get("simple-sides", "none")
     step = int(reply["cvqa-step"])
     if METRIC in accepted:
         assert step == max(1, math.floor(round(fps[0] / fps[1]) * interval + .5)), reply
@@ -52,7 +56,7 @@ def sequence(worker, width, height, frames, source, *, mode="buffer", fps=(30, 1
         take = step and i % step == step // 2 and (not count or i // step < count // step)
         payload = []
         for side in ("left", "right"):
-            rect = reply[side + "-region"] if take else roi
+            rect = reply[side + "-region"] if take or simple in ("both", side) else roi
             image = source(i, side) if rect != "0:0:0:0" else b""
             payload.append(crop(image, width, size, rect))
         pts = timestamps[i] if timestamps else origin + round(i * 1000000 * fps[1] / (fps[0] or 25))
@@ -74,12 +78,18 @@ def sequence(worker, width, height, frames, source, *, mode="buffer", fps=(30, 1
             if item["metric"] == METRIC:
                 assert (i+1) % step == 0 and item.get("kind", "sample") == "sample"
     worker.write(end(worker.job, frames))
+    for metric in accepted:
+        if metric in ("vmaf", "xpsnr"):
+            for i in range(frames):
+                item = worker.read()
+                assert item["op"] in ("SCORE", "ERROR") and item["metric"] == metric and int(item["index"]) == i, item
+                records.append(item)
     while True:
         item = worker.read()
         records.append(item)
         if item["op"] == "DONE":
             return records
-        assert item["op"] == "SUMMARY", item
+        assert item["op"] in ("SUMMARY", "POOLED"), item
 
 
 def qcs(scores, lower, upper):

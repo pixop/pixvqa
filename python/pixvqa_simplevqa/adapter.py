@@ -700,6 +700,69 @@ def cuda_shared_gpu_overlay_test_demo(src: Path) -> str:
     return text
 
 
+class FrameAssetError(SetupError):
+    def __init__(self, reason, message):
+        super().__init__(message)
+        self.reason = reason
+
+
+def frame_demo(repo: Path):
+    """Stage only the two verified source files. No user checkout on sys.path."""
+    from .worker_process import load_staged
+
+    hashes = {
+        "test_demo.py": "ed09d19ba224094900cad9a09dedba27c0a7c847c01f4f9d4271465a91b4ff4b",
+        "model/UGC_BVQA_model.py": "dc13a07c3c55a5e57cc0b524fda9b548f2b24ca8462ee1a7dce94d405ae5b486",
+    }
+    with tempfile.TemporaryDirectory(prefix="pixvqa_simplevqa_frame_") as tmp:
+        root = Path(tmp)
+        (root / "model").mkdir()
+        (root / "model/__init__.py").touch()
+        for name, expected in hashes.items():
+            source = (repo / name).read_bytes().replace(b"\r\n", b"\n")
+            if hashlib.sha256(source).hexdigest() != expected:
+                raise FrameAssetError("invalid-simplevqa-source", f"unverified SimpleVQA source {name}")
+            (root / name).write_bytes(source)
+        staged = root / "test_demo.py"
+        staged.write_text(cuda_single_decode_overlay_test_demo(staged), encoding="utf-8")
+        return load_staged(root)
+
+
+def frame_models(repo: Path, checkpoint: Path):
+    """Load verified weights locally, with no hub download during playback."""
+    from . import PINNED_CHECKPOINT_SHA256, SLOWFAST_NAME, SLOWFAST_SHA256
+
+    if digest(checkpoint) != PINNED_CHECKPOINT_SHA256:
+        raise FrameAssetError("invalid-checkpoint", "SimpleVQA checkpoint hash mismatch")
+    os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
+    import torch
+
+    backbone = Path(torch.hub.get_dir()) / "checkpoints" / SLOWFAST_NAME
+    if not backbone.is_file():
+        raise FrameAssetError("missing-backbone", f"SlowFast cache missing at {backbone}")
+    if digest(backbone) != SLOWFAST_SHA256:
+        raise FrameAssetError("invalid-backbone", "SlowFast hash mismatch")
+
+    demo = frame_demo(repo)
+    demo._pixvqa_deterministic_inference()
+    builder = demo.slowfast_r50
+
+    def local_slowfast(*, pretrained):
+        if not pretrained:
+            raise SetupError("SimpleVQA requires a pretrained SlowFast backbone")
+        net = builder(pretrained=False)
+        weights = torch.load(backbone, map_location="cpu", weights_only=True)
+        net.load_state_dict(weights["model_state"], strict=True)
+        return net
+
+    demo.slowfast_r50 = local_slowfast
+    motion = demo.slowfast().eval()
+    regressor = demo.UGC_BVQA_model.resnet50(pretrained=False)
+    state = torch.load(checkpoint, map_location="cpu", weights_only=True)
+    regressor.load_state_dict({k.removeprefix("module."): v for k, v in state.items()}, strict=True)
+    return demo, motion, regressor.eval()
+
+
 def parse_score(text: str, expected_video: Path) -> float:
     lines = [line for line in text.splitlines() if line.strip()]
     if len(lines) != 1:

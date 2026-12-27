@@ -2,6 +2,7 @@
 #include "frame_ipc.hpp"
 #include "learned_config.hpp"
 #include "resources.hpp"
+#include "vmaf_auto.hpp"
 #include "pixvqa/cpu_dispatch.hpp"
 #include "pixvqa/hdr.hpp"
 #include "pixvqa/metric_resolve.hpp"
@@ -939,11 +940,8 @@ bool native_selected(const Options& opt) {
 }
 
 bool qcs_eligible_selected(const Options& opt, const CvvdpOptions& cvvdp,
-                           const CvqaHdrNrOptions& cvqahdr,
-                           const SimplevqaOptions& simplevqa) {
-  if (native_selected(opt)) return true;
-  if (cvvdp.selected || cvqahdr.selected || simplevqa.selected) return true;
-  return false;
+                           const CvqaHdrNrOptions& cvqahdr) {
+  return native_selected(opt) || cvvdp.selected || cvqahdr.selected;
 }
 
 std::vector<const MetricCaps*> selected_metric_caps(const Options& opt, const CvvdpOptions& cvvdp,
@@ -2238,33 +2236,6 @@ void print_cvvdp_qcs(const LearnedPlan& plan) {
 
 void print_learned_qcs(const LearnedPlan& plan) {
   if (plan.cvvdp.selected) print_cvvdp_qcs(plan);
-  if (plan.simplevqa.selected) {
-    QcsAccum sv_acc{0.0, 10.0, 0, 0};
-    char sv_lo[64], sv_hi[64];
-    format_qcs_bound(sv_acc.lower, sv_lo, sizeof(sv_lo));
-    format_qcs_bound(sv_acc.upper, sv_hi, sizeof(sv_hi));
-    const BackendOutcome& r = plan.simplevqa_result;
-    const char* reason = nullptr;
-    if (r.state != BackendState::Completed) reason = "backend-failed";
-    if (reason) {
-      std::printf("[ SimpleVQA-QCS value:unavailable range:[%s,%s] reason:%s ]\n", sv_lo, sv_hi, reason);
-    } else {
-      double q = 0.0;
-      if (parse_full_double(report_value(r.report, "quality_score"), q) && std::isfinite(q)) {
-        sv_acc.add(q);
-        const char* qcs_trace = pix_getenv("QCS_TRACE");
-        const bool trace = qcs_trace && qcs_trace[0] == '1';
-        if (trace) std::fprintf(stderr, "qcs_sample simplevqa %.17g\n", q);
-        std::printf(
-            "[ SimpleVQA-QCS value:%.6f range:[%s,%s] basis:pooled-video-score "
-            "(temporal frame sequence is not available; see docs/QCS.md)\n",
-            sv_acc.percent(), sv_lo, sv_hi);
-      } else {
-        std::printf("[ SimpleVQA-QCS value:unavailable range:[%s,%s] reason:no-finite-score ]\n", sv_lo,
-                    sv_hi);
-      }
-    }
-  }
   if (!plan.cvqahdr.selected) return;
   QcsAccum acc{plan.opt.qcs_cvqahdr_nr_lo, plan.opt.qcs_cvqahdr_nr_hi, 0, 0};
   char lo[64], hi[64];
@@ -2800,6 +2771,7 @@ int resolve_prepared_side(const HdrSide& side, const Options& opt, bool referenc
   return 0;
 }
 
+#ifdef PIXVQA_HAS_VMAF
 bool vmaf_color_explicit(HdrSource source) {
   return source == HdrSource::Stream || source == HdrSource::Override;
 }
@@ -2866,10 +2838,11 @@ void warn_bundled_hdr_vmaf_conflicts(const char* role, const HdrSide& metadata,
   explicit_value(configured.range_source, configured.range == HdrRange::Limited, "range",
                  hdr_range_name(configured.range));
 }
+#endif
 
 int report_hdr(const HdrSide& ref_stream, const HdrSide& dist_stream, const Options& opt, bool emit,
-               HdrEffective* ref_out, HdrEffective* dist_out, std::string* vmaf_color_ref,
-               std::string* vmaf_color_dist) {
+               HdrEffective* ref_out, HdrEffective* dist_out, [[maybe_unused]] std::string* vmaf_color_ref,
+               [[maybe_unused]] std::string* vmaf_color_dist) {
   HdrEffective ref_eff;
   HdrEffective dist_eff;
   HdrSide ref = ref_stream;
@@ -3477,9 +3450,9 @@ int adopt_frame_rate(Options& opt, const SideSpec& ref, const SideSpec& test) {
   return 0;
 }
 
-// Automatic model choice is intentionally restricted to validated picture formats.
-// Explicit --model paths are passed through unchanged.
-bool resolve_auto_vmaf_model(Options& opt, const SideSpec& ref, const SideSpec& test) {
+// Resolve stream metadata here. The file CLI and frame worker share the
+// validated geometry, exact rate comparison, asset lookup and identity check.
+bool select_cli_vmaf_model(Options& opt, const SideSpec& ref, const SideSpec& test) {
   if (!opt.enable_vmaf) return true;
   if (!opt.vmaf_model_path.empty() && opt.vmaf_model_path != "auto") {
     std::fprintf(stderr, "pixvqa-vmaf: info: model selection=explicit model=%s\n",
@@ -3545,9 +3518,7 @@ bool resolve_auto_vmaf_model(Options& opt, const SideSpec& ref, const SideSpec& 
   }
   const int width = opt.format.width;
   const int height = opt.format.height;
-  const bool hd = width == 1920 && height == 1080;
-  const bool uhd = width == 3840 && height == 2160;
-  if (!hd && !uhd) {
+  if (!vmaf_geometry(width, height)) {
     std::fprintf(stderr, "pixvqa: VMAF auto model supports only 1920x1080 or 3840x2160 "
                          "(got %dx%d); use --model PATH to override\n", width, height);
     return false;
@@ -3571,21 +3542,18 @@ bool resolve_auto_vmaf_model(Options& opt, const SideSpec& ref, const SideSpec& 
                          "or explicit --fps\n");
     return false;
   }
-  const bool hfr = static_cast<long long>(num) > 30LL * den;
-  const std::string prefix = family == "pq" ? "hdr_vmaf_v1.1.8" : "vmaf_v1.0.16";
-  const std::string stem = prefix + (hfr ? "_hfr" : "") +
-                           (uhd ? "_1d5h_2160" : "_3d0h") + ".json";
-  const std::string rel = (family == "pq" ? "model/" + prefix + (hfr ? "_hfr/" : "/") : "model/") + stem;
-  opt.vmaf_model_path = locate_beside_executable(rel);
-  if (opt.vmaf_model_path.empty()) {
-    std::fprintf(stderr, "pixvqa: bundled VMAF model %s not found. Use --model PATH\n", rel.c_str());
+  const auto model = resolve_auto_vmaf_model(family == "pq", width, height, num, den);
+  if (!model.error.empty()) {
+    std::fprintf(stderr, "pixvqa: bundled VMAF model %s %s. Use --model PATH\n",
+                 model.relative.c_str(), model.error == "missing-vmaf-model" ? "not found" : "failed verification");
     return false;
   }
+  opt.vmaf_model_path = model.path;
   std::fprintf(stderr,
                "pixvqa-vmaf: info: model selection=auto model=%s transfer=%s "
                "resolution=%dx%d fps=%d/%d viewing_distance=%s\n",
                opt.vmaf_model_path.c_str(), family.c_str(), width, height, num, den,
-               uhd ? "1.5H" : "3.0H");
+               height == 2160 ? "1.5H" : "3.0H");
   return true;
 }
 
@@ -4068,10 +4036,10 @@ int run_cli(int argc, char** argv) {
       std::fprintf(stderr, "pixvqa: --qcs-range requires --qcs\n");
       return 2;
     }
-    if (opt.enable_qcs && !qcs_eligible_selected(opt, cvvdp, cvqahdr, simplevqa)) {
+    if (opt.enable_qcs && !qcs_eligible_selected(opt, cvvdp, cvqahdr)) {
       std::fprintf(stderr,
                    "pixvqa: --qcs has no QCS-eligible metrics selected "
-                   "(hdr-chipqa reports one pooled score per clip only; see docs/QCS.md)\n");
+                   "(simplevqa and hdr-chipqa report only pooled scores, see docs/QCS.md)\n");
       return 2;
     }
     if (opt.test_path.empty()) {
@@ -4212,7 +4180,7 @@ int run_cli(int argc, char** argv) {
                  "pixvqa-vmaf: warning: VMAF CUDA computation is unavailable; using CPU libvmaf.\n");
   }
   if (adopt_frame_rate(opt, ref_side, test_side) != 0) return 2;
-  if (!resolve_auto_vmaf_model(opt, ref_side, test_side)) return 2;
+  if (!select_cli_vmaf_model(opt, ref_side, test_side)) return 2;
   if (opt.enable_vmaf) {
 #ifndef PIXVQA_HAS_VMAF
     std::fprintf(stderr,

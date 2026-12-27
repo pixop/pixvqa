@@ -2,7 +2,7 @@
 
 **Status:** standalone upstream reference runner (`python -m pixvqa_simplevqa`) and
 **public CLI dispatch** via `pixvqa --metrics simplevqa` (SDR-only NR; pooled score
-semantics; QCS integrates the pooled score only). Numerical parity is verified on the
+semantics; ineligible for QCS). Numerical parity is verified on the
 official upstream clip below; no speedup claims.
 
 ## Upstream and Dependencies

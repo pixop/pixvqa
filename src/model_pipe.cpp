@@ -189,8 +189,15 @@ ModelPipe::ModelPipe(std::vector<std::string> args, int load_seconds) : process_
     std::unique_lock<std::mutex> lock(mutex_);
     while (!stop_) {
       const auto when = deadline_;
-      if (changed_.wait_until(lock, when) == std::cv_status::timeout &&
-          !stop_ && Clock::now() >= deadline_) {
+      // A disarmed timer needs an untimed wait. Some standard libraries
+      // convert steady deadlines to system time and overflow at max(),
+      // spinning with the mutex held between model requests.
+      if (when == Clock::time_point::max()) {
+        changed_.wait(lock, [&] { return stop_ || deadline_ != when; });
+        continue;
+      }
+      if (!changed_.wait_until(lock, when, [&] { return stop_ || deadline_ != when; }) &&
+          Clock::now() >= deadline_) {
         expired_ = true;
         lock.unlock();
         process_->terminate();

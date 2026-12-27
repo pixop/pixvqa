@@ -46,8 +46,8 @@ Select VQA metrics using `--metrics`; enable the QCS descriptor separately using
 
 **Notes:**
 
-- **HDR interpretation:** PSNR, XPSNR, SSIM, and MS-SSIM use encoded sample values without perceptual HDR adaptation. SDR VMAF is SDR-only; HDR VMAF supports PQ/BT.2020, not HLG. PU21 metrics support PQ and HLG, not SDR.
-- **SimpleVQA:** Compressed SDR video only (no raw YUV or PQ/HLG). Produces one score per video; no QCS.
+- **HDR interpretation:** PSNR, XPSNR, SSIM, and MS-SSIM use encoded sample values without perceptual HDR adaptation. File-mode HDR VMAF requires PQ/BT.2020. The [frame worker](FRAME_IPC.md#vmaf) also renders validated HLG to PQ. PU21 metrics support PQ and HLG, not SDR.
+- **SimpleVQA:** Use compressed SDR video with the file CLI or prepared SDR pictures with the [frame worker](FRAME_IPC.md#simplevqa). Both produce a pooled score without QCS.
 - **HDR-ChipQA:** Raw or compressed 8-/10-bit YUV 4:2:0, supporting SDR and PQ. HLG is experimental. Raw HDR needs 10-bit 4:2:0 input and `--fps`. Produces one score per video; no QCS. See [HDR-ChipQA details](dev/CHIPQA_REFERENCE.md).
 - **Metric groups:** `sdr`, `pq`, and `hlg` select the standard metrics. Add resource-intensive `cvvdp` or `hdr-chipqa` explicitly (e.g., `--metrics pq,cvvdp`); `all` includes CVVDP. SimpleVQA is SDR-only. See [CLI usage](CLI_USAGE.md#metric-groups).
 - **QCS:** Available only for per-frame or sampled scores, not pooled-only SimpleVQA or HDR-ChipQA. See [QCS](QCS.md).

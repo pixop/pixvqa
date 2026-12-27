@@ -840,7 +840,10 @@ HdrRgb48::Nits HdrRgb48::display(Codes rgb) const {
 
 HdrRgb48::Codes HdrRgb48::pq(Codes rgb) const {
   if (!hlg_) return rgb;
-  const auto nits = display(rgb);
+  return encode_pq(display(rgb));
+}
+
+HdrRgb48::Codes HdrRgb48::encode_pq(Nits nits) {
   return {pq_code(nits[0]), pq_code(nits[1]), pq_code(nits[2])};
 }
 

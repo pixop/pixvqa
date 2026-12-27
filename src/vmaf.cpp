@@ -495,6 +495,11 @@ bool vmaf_is_bundled_hdr_model_file(const std::string& path) {
   return info && info->hdr;
 }
 
+bool vmaf_model_matches(const std::string& path, const std::string& id) {
+  const auto* model = find_by_sha256(vmaf_file_sha256(path));
+  return model && id == model->id;
+}
+
 bool vmaf_min_size_for_sha256(const std::string& sha256, int& min_w, int& min_h) {
   const ModelInfo* info = find_by_sha256(sha256);
   if (!info) return false;

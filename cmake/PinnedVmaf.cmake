@@ -1,0 +1,36 @@
+# Opt in only with the same HDR-capable static builds used by Make.
+# Never pick up an unrelated libvmaf or zimg from system search paths.
+function(pixvqa_static_archive target prefix name)
+  foreach(dir lib lib64 "lib/${CMAKE_LIBRARY_ARCHITECTURE}")
+    set(archive "${prefix}/${dir}/${CMAKE_STATIC_LIBRARY_PREFIX}${name}${CMAKE_STATIC_LIBRARY_SUFFIX}")
+    if(EXISTS "${archive}")
+      target_link_libraries(${target} PRIVATE "${archive}")
+      return()
+    endif()
+  endforeach()
+  message(FATAL_ERROR "Missing static ${name} archive under ${prefix}")
+endfunction()
+
+function(pixvqa_enable_vmaf target)
+  set(LIBVMAF_PREFIX "${PROJECT_SOURCE_DIR}/deps/libvmaf-74f930d" CACHE PATH "Pinned libvmaf prefix")
+  set(ZIMG_PREFIX "${PROJECT_SOURCE_DIR}/deps/zimg-3.0.6" CACHE PATH "Pinned zimg prefix")
+  set(commit "74f930d17de8c58e7c2ce55e2b897b0030ebd8ef")
+  set(zimg_version "3.0.6")
+  file(STRINGS "${LIBVMAF_PREFIX}/pixvqa-libvmaf-stamp.txt" vmaf)
+  file(STRINGS "${ZIMG_PREFIX}/pixvqa-zimg-stamp.txt" zimg)
+  if(NOT "libvmaf_commit=${commit}" IN_LIST vmaf OR
+     NOT "zimg_version=${zimg_version}" IN_LIST vmaf OR
+     NOT "zimg_version=${zimg_version}" IN_LIST zimg OR
+     NOT "meson_enable_zimg=true" IN_LIST vmaf)
+    message(FATAL_ERROR "PIXVQA_VMAF needs the pinned HDR libvmaf and zimg builds")
+  endif()
+  target_sources(${target} PRIVATE src/vmaf.cpp)
+  target_include_directories(${target} PRIVATE "${LIBVMAF_PREFIX}/include")
+  target_compile_definitions(${target} PRIVATE PIXVQA_HAS_VMAF
+      PIXVQA_LIBVMAF_COMMIT=${commit} PIXVQA_ZIMG_VERSION=${zimg_version})
+  pixvqa_static_archive(${target} "${LIBVMAF_PREFIX}" vmaf)
+  pixvqa_static_archive(${target} "${ZIMG_PREFIX}" zimg)
+  install(DIRECTORY model DESTINATION share/pixvqa FILES_MATCHING PATTERN "*.json")
+  install(FILES third_party/netflix-vmaf/LICENSE third_party/netflix-vmaf/NOTICE
+          DESTINATION share/licenses/pixvqa/netflix-vmaf)
+endfunction()

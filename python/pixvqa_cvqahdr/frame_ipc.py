@@ -6,36 +6,16 @@ at a time. Never pool across visual sides or apply the file-only MOS mapping.
 """
 from __future__ import annotations
 
-import argparse
 import gc
 import logging
 import math
 import os
 from pathlib import Path
 import sys
-import threading
-import time
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-
-def failure(exc: Exception) -> str:
-    """Only stable, bounded tokens cross the control pipe."""
-    print(f"pixvqa cvqa-hdr-nr: {exc}", file=sys.stderr, flush=True)
-    # The file adapter wraps failed upstream imports in PreflightError.
-    if isinstance(exc, ImportError) or isinstance(exc.__cause__, ImportError):
-        return "missing-runtime"
-    from pixvqa_device import DeviceError
-    if isinstance(exc, DeviceError):
-        return "unsupported-device"
-    if (isinstance(exc, MemoryError) or type(exc).__name__ == "OutOfMemoryError"
-            or "out of memory" in str(exc).lower() or "can't allocate memory" in str(exc).lower()):
-        return "out-of-memory"
-    message = str(exc).lower()
-    if (isinstance(exc, NotImplementedError) or "deterministic implementation" in message
-            or "not implemented for" in message or ("operator " in message and "does not exist" in message)):
-        return "unsupported-operator"
-    if isinstance(exc, FileNotFoundError):
-        return "missing-model-files"
-    return getattr(exc, "reason", "inference-failed")
+from pixvqa_frame import failure, memory, read_rgb, run
 
 
 class Scorer:
@@ -130,21 +110,10 @@ class Scorer:
         return raw, value
 
     def memory(self):
-        import torch
-        from pixvqa_device import peak_rss_bytes
-
-        cuda = self.device.type == "cuda"
-        return dict(rss=peak_rss_bytes() or 0,
-                    allocated=torch.cuda.max_memory_allocated(self.device) if cuda else 0,
-                    reserved=torch.cuda.max_memory_reserved(self.device) if cuda else 0)
+        return memory(self.device)
 
 
-def serve(args, source, out):
-    def reply(op, **fields):
-        line = "FIPC/3 " + op + "".join(f" {key}={value}" for key, value in fields.items())
-        out.write((line + "\n").encode("ascii"))
-        out.flush()
-
+def serve(args, source, reply):
     try:
         scorer = Scorer(args.repository, args.checkpoint, args.profile, args.device, args.threads)
     except Exception as exc:
@@ -175,13 +144,9 @@ def serve(args, source, out):
             continue
         op, w, h = line.split()
         width, height = int(w), int(h)
-        if (op != b"RGB" or min(width, height) < 1 or max(width, height) > 8192
-                or width * height > 4096 * 2160 or max(width, height) > 32 * min(width, height)):
-            raise ValueError("invalid input geometry")
-        n = width * height * 3
-        data = source.read(n)
-        if len(data) != n:
-            raise EOFError("short RGB input")
+        if op != b"RGB":
+            raise ValueError("invalid input opcode")
+        data = read_rgb(source, width, height)
         try:
             raw, value = scorer.score(data, width, height)
             reply("VALUE", raw=raw, value=value, **scorer.memory())
@@ -191,28 +156,5 @@ def serve(args, source, out):
             del data
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    for key in ("repository", "checkpoint", "profile", "device"):
-        parser.add_argument("--" + key, required=True)
-    parser.add_argument("--threads", required=True, type=int)
-    parser.add_argument("--parent", required=True, type=int)
-    args = parser.parse_args()
-    # The coordinator runs this script by absolute path with -E. Prefer its own adapter.
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    if os.name == "posix":
-        # A forced player shutdown can kill the coordinator mid-inference.
-        def watch_parent():
-            while os.getppid() == args.parent:
-                time.sleep(0.25)
-            os._exit(1)
-        threading.Thread(target=watch_parent, daemon=True).start()
-
-    # Third-party prints, including native stdout, cannot corrupt the pipe.
-    with os.fdopen(os.dup(1), "wb") as out:
-        os.dup2(2, 1)
-        return serve(args, sys.stdin.buffer, out)
-
-
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(run(serve, __doc__, profile=True))

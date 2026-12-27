@@ -8,6 +8,11 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 option(PIXVQA_NATIVE "Enable -march=native" ON)
 option(PIXVQA_FRAME_WORKER_ONLY "Build the portable scalar frame worker without the POSIX file CLI" OFF)
 
+option(PIXVQA_VMAF "Link pinned static libvmaf and zimg for SDR and HDR VMAF" OFF)
+if(PIXVQA_VMAF)
+  include(cmake/PinnedVmaf.cmake)
+endif()
+
 find_package(Threads REQUIRED)
 find_package(Python3 QUIET COMPONENTS Interpreter)
 enable_testing()
@@ -21,6 +26,11 @@ if(Python3_Interpreter_FOUND)
            ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_frame_ipc.py)
   add_test(NAME frame_ipc_cvqa COMMAND ${CMAKE_COMMAND} -E env "PIXVQA_BIN=$<TARGET_FILE:pixvqa>"
            ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_frame_ipc_cvqa.py)
+  add_test(NAME frame_simplevqa COMMAND ${CMAKE_COMMAND} -E env "PIXVQA_BIN=$<TARGET_FILE:pixvqa>"
+           ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_frame_simplevqa.py)
+  add_test(NAME frame_temporal COMMAND ${CMAKE_COMMAND} -E env "PIXVQA_BIN=$<TARGET_FILE:pixvqa>"
+           "PIXVQA_FRAME_WORKER_ONLY=$<IF:$<BOOL:${PIXVQA_FRAME_WORKER_ONLY}>,ON,OFF>"
+           ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_frame_temporal.py)
   add_test(NAME frame_sequence COMMAND ${CMAKE_COMMAND} -E env "PIXVQA_BIN=$<TARGET_FILE:pixvqa>"
            "PIXVQA_FRAME_WORKER_ONLY=$<IF:$<BOOL:${PIXVQA_FRAME_WORKER_ONLY}>,ON,OFF>"
            ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_frame_sequence.py)
@@ -28,15 +38,18 @@ endif()
 
 if(PIXVQA_FRAME_WORKER_ONLY)
   # Same protocol and scorers on systems without the Unix CLI or x86 SIMD.
-  add_executable(pixvqa src/frame_worker_main.cpp src/frame_ipc.cpp src/frame_metrics.cpp src/frame_cvqa.cpp src/model_pipe.cpp
-                 src/hdr.cpp src/pu21.cpp
+  add_executable(pixvqa src/frame_worker_main.cpp src/frame_ipc.cpp src/frame_metrics.cpp src/frame_model.cpp src/model_pipe.cpp
+                 src/hdr.cpp src/pu21.cpp src/xpsnr.cpp
                  src/psnr.cpp src/ssim_ref.cpp src/msssim.cpp src/thread_pool.cpp)
   target_include_directories(pixvqa PRIVATE include)
   target_link_libraries(pixvqa PRIVATE Threads::Threads)
   target_compile_definitions(pixvqa PRIVATE PIXVQA_SCALAR_ONLY PIXVQA_BUILD_KIND="cpu-scalar")
+  if(PIXVQA_VMAF)
+    pixvqa_enable_vmaf(pixvqa)
+  endif()
   install(TARGETS pixvqa RUNTIME DESTINATION bin)
-  install(FILES python/pixvqa_device.py DESTINATION share/pixvqa/python)
-  install(DIRECTORY python/pixvqa_video python/pixvqa_cvqahdr DESTINATION share/pixvqa/python
+  install(FILES python/pixvqa_device.py python/pixvqa_frame.py DESTINATION share/pixvqa/python)
+  install(DIRECTORY python/pixvqa_video python/pixvqa_cvqahdr python/pixvqa_simplevqa DESTINATION share/pixvqa/python
           FILES_MATCHING PATTERN "*.py" PATTERN "__pycache__" EXCLUDE)
   install(FILES licenses/PU21_BSD.txt DESTINATION share/licenses/pixvqa)
   if(Python3_Interpreter_FOUND)
@@ -74,8 +87,11 @@ set_source_files_properties(src/msssim_avx2.cpp PROPERTIES COMPILE_OPTIONS "-mav
 
 target_link_libraries(pixvqa_core PUBLIC Threads::Threads)
 
-add_executable(pixvqa src/main.cpp src/frame_ipc.cpp src/frame_metrics.cpp src/frame_cvqa.cpp src/model_pipe.cpp)
+add_executable(pixvqa src/main.cpp src/frame_ipc.cpp src/frame_metrics.cpp src/frame_model.cpp src/model_pipe.cpp)
 target_link_libraries(pixvqa PRIVATE pixvqa_core)
+if(PIXVQA_VMAF)
+  pixvqa_enable_vmaf(pixvqa)
+endif()
 target_compile_definitions(pixvqa PRIVATE PIXVQA_BUILD_KIND="cpu")
 target_compile_options(pixvqa PRIVATE -O3 -Wall -Wextra)
 

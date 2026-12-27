@@ -1,8 +1,9 @@
 #include "frame_ipc.hpp"
 
-#include "frame_cvqa.hpp"
+#include "frame_model.hpp"
 #include "frame_metrics.hpp"
 #include "frame_sequence.hpp"
+#include "frame_temporal.hpp"
 #include "pixvqa/fipc.hpp"
 
 #include <cmath>
@@ -140,14 +141,27 @@ Pair describe(const Record& begin, bool extended, int width, int height) {
 }
 
 std::string rejection(const std::string& metric, const Record& request, const Pair& pair, int width, int height) {
+  if (fipc::deferred(metric) && !request.fields.count("deferred")) return "unsupported-metric";
+  if (metric == "simplevqa" && request.fields.count("deferred")) return "requires-sequence";
   if (!fipc::sequence_metric(metric) || metric == "cvqa-hdr-nr") return "unsupported-metric";
-  if (request.get("device") != "auto" && request.get("device") != "cpu" &&
-      (!request.fields.count("nr-sides") || request.get("nr-sides") == "none"))
-    return "unsupported-device";
+  const auto& device = request.get("device");
+  if (device != "auto" && device != "cpu") {
+    const bool accelerator = device == "gpu" || device == "cuda" || device == "mps";
+    const bool learned = request.fields.count("nr-sides") && request.get("nr-sides") != "none";
+    // The pinned VMAF model always uses the CPU, even when the user
+    // requires an accelerator for metrics with multiple backends.
+    if (!accelerator || (!learned && metric != "vmaf")) return "unsupported-device";
+  }
   if (!width || !height) return "no-overlapping-content";
   if (!pair.unsupported.empty()) return pair.unsupported;
   const auto reason = fipc::domain_error(pair.left, pair.right, metric);
   if (!reason.empty()) return reason;
+  if (metric == "vmaf") return {};
+  if (metric == "xpsnr") {
+    if (!request.fields.count("qcs")) return "requires-sequence";
+    if (pair.depth == 8 && ((width % 2) || (height % 2))) return "requires-even-dimensions";
+    return {};
+  }
   if (pair.depth == 8) {
     if ((width % 2) || (height % 2)) return "requires-even-dimensions";
     if (metric != "psnr" && (width < 22 || height < 22)) return "requires-22x22";
@@ -158,7 +172,7 @@ std::string rejection(const std::string& metric, const Record& request, const Pa
 }
 
 std::string score_value(double value, const std::string& metric) {
-  if ((metric == "psnr" || metric == "pu21-psnr") && value == std::numeric_limits<double>::infinity()) return "inf";
+  if ((metric == "psnr" || metric == "pu21-psnr" || metric == "xpsnr") && value == std::numeric_limits<double>::infinity()) return "inf";
   if (!std::isfinite(value)) throw std::runtime_error("nonfinite metric");
   std::ostringstream result;
   result.imbue(std::locale::classic());
@@ -167,22 +181,25 @@ std::string score_value(double value, const std::string& metric) {
 }
 
 const std::string cvqa = "cvqa-hdr-nr";
+const std::string simple = "simplevqa";
 
-void loaded(const std::string& id, const Record& info) {
-  send("LOADED", {{"id", id}, {"metric", cvqa}, {"device", info.get("device")}, {"warm", info.get("warm")},
+void loaded(const std::string& id, const Record& info, const std::string& metric = cvqa) {
+  const auto* asset = metric == simple ? "backbone" : "profile";
+  send("LOADED", {{"id", id}, {"metric", metric}, {"device", info.get("device")}, {"warm", info.get("warm")},
                   {"fallback", info.get("fallback")}, {"revision", info.get("revision")},
-                  {"checkpoint", info.get("checkpoint")}, {"profile", info.get("profile")},
+                  {"checkpoint", info.get("checkpoint")}, {asset, info.get(asset)},
                   {"rss", info.get("rss")}, {"allocated", info.get("allocated")}, {"reserved", info.get("reserved")}});
 }
 
-void preload(const Record& request, FrameCvqa& model) {
+void preload(const Record& request, FrameModel& model) {
   request.check("PRELOAD", {"id", "metric", "device", "threads"});
-  require(request.get("id") == "0" && request.get("metric") == cvqa, "invalid preload");
+  const auto& metric = request.get("metric");
+  require(request.get("id") == "0" && (metric == cvqa || metric == simple), "invalid preload");
   const auto info = model.activate(request.get("device"), static_cast<int>(request.integer("threads", 256)));
   if (info.op == "ERROR") {
-    send("SKIP", {{"id", "0"}, {"metric", cvqa}, {"reason", info.get("reason")}});
+    send("SKIP", {{"id", "0"}, {"metric", metric}, {"reason", info.get("reason")}});
   } else {
-    loaded("0", info);
+    loaded("0", info, metric);
   }
   model.idle();
 }
@@ -191,7 +208,8 @@ struct Input {
   std::string side;
   const fipc::Picture& picture;
   fipc::Rect region;
-  bool estimate = false;
+  bool estimate = false, simple = false;
+  std::string failure{};
   std::vector<uint8_t> pq8{};
   size_t meter = 0;
   fipc::Rect current{};
@@ -219,34 +237,70 @@ struct Input {
   }
 };
 
-bool negotiate_nr(const Record& begin, FrameCvqa& model, int depth, int threads,
-                  Input& left, Input& right, bool& partial, const FrameSequence* sequence) {
+// Each model loads at most once per request. A rejected side must leave the
+// other side and the already accepted native crop intact.
+template <class Load>
+bool negotiate_model(const Record& begin, const std::string& metric, int depth, Input& left, Input& right,
+                     bool& partial, const FrameSequence* sequence, Load load) {
   const auto& id = begin.get("id");
   const auto& sides = begin.get("nr-sides");
   require(sides == "left" || sides == "right" || sides == "both", "invalid nr-sides");
+  const bool motion = metric == simple;
+  const auto count = begin.integer("count");
   Record info;
+  bool accepted = false;
   for (auto* input : {&left, &right}) {
     if (sides != "both" && sides != input->side) continue;
     std::string reason = fipc::nr_error(input->picture, depth, input->region);
-    if (reason.empty() && sequence) reason = sequence->nr_error(begin.integer("count"));
+    if (reason.empty() && motion && input->picture.hdr()) reason = "requires-sdr";
+    if (reason.empty() && sequence) reason = motion ? sequence->simple_error(count) : sequence->nr_error(count);
     if (!sequence && begin.get("mode") != "frame") reason = "requires-frame-mode";
     if (begin.get("format") != "rgb24" && begin.get("format") != "rgb48le") reason = "unsupported-wire-format";
     if (reason.empty()) {
       if (info.op.empty()) {
-        info = model.activate(begin.get("device"), threads);
-        if (info.op == "LOADED") loaded(id, info);
+        info = load();
+        if (info.op == "LOADED") loaded(id, info, metric);
       }
       if (info.op == "ERROR") reason = info.get("reason");
     }
     if (reason.empty()) {
-      input->estimate = true;
+      if (motion) input->simple = true;
+      else input->estimate = true;
       input->region = input->region.joined(input->picture.nr);
+      accepted = true;
     } else {
-      send("SKIP", {{"id", id}, {"metric", cvqa}, {"side", input->side}, {"reason", reason}});
+      send("SKIP", {{"id", id}, {"metric", metric}, {"side", input->side}, {"reason", reason}});
       partial = true;
     }
   }
-  return left.estimate || right.estimate;
+  return accepted;
+}
+
+void push_simple(FrameSimple& model, Input& input, const std::vector<uint8_t>& pixels, int threads,
+                 uint64_t index, bool midpoint) {
+  if (!input.simple || !input.failure.empty()) return;
+  const auto& p = input.picture;
+  const auto reply = model.append(input.side, index, input.crop(pixels, p.nr), input.stride(), p,
+                                  threads, midpoint && input.estimate ? &input.pq8 : nullptr);
+  if (reply.op == "ERROR") input.failure = reply.get("reason");
+}
+
+void finish_simple(const std::string& id, const FrameSequence& sequence, FrameSimple& model,
+                   const Input& input, uint64_t count, bool& partial) {
+  if (!input.simple) return;
+  std::string reason = input.failure.empty() ? sequence.simple_error(count) : input.failure;
+  Record result;
+  if (reason.empty()) {
+    result = model.finish(input.side, count);
+    if (result.op == "ERROR") reason = result.get("reason");
+  }
+  if (!reason.empty()) partial = true;
+  const auto field = [&](const char* key) { return reason.empty() ? result.get(key) : "0"; };
+  send("POOLED", {{"id", id}, {"metric", simple}, {"side", input.side},
+                  {"samples", to_string(count / sequence.simple_step())},
+                  {"value", reason.empty() ? result.get("value") : "none"},
+                  {"reason", reason.empty() ? "none" : reason},
+                  {"rss", field("rss")}, {"allocated", field("allocated")}, {"reserved", field("reserved")}});
 }
 
 void estimate(const std::string& id, uint64_t position, FrameCvqa& model, int threads,
@@ -273,7 +327,7 @@ void estimate(const std::string& id, uint64_t position, FrameCvqa& model, int th
 
 // Stop-and-wait gives the reader a strict bound of one outstanding pair.
 // All conversion and kernel buffers are owned by this job, never by the next.
-void serve_job(const Record& begin, FrameCvqa& model) {
+void serve_job(const Record& begin, FrameCvqa& model, FrameSimple& spatial) {
   const bool extended = begin.fields.count("canvas") != 0;
   const bool independent = begin.fields.count("nr-sides") != 0;
   const std::initializer_list<const char*> extra = {
@@ -284,6 +338,10 @@ void serve_job(const Record& begin, FrameCvqa& model) {
       "left-color", "right-color", "left-levels", "right-levels", "nr-sides"};
   const bool temporal = begin.fields.count("qcs") != 0;
   Record envelope = begin;
+  if (envelope.fields.erase("deferred")) {
+    require(extended && begin.get("deferred") == "on" && (temporal || begin.get("mode") == "frame"),
+            "invalid deferred mode");
+  }
   if (temporal) {
     require(independent && (begin.get("mode") == "buffer" || begin.get("mode") == "capture"), "invalid sequence mode");
     for (const auto* key : {"qcs", "ranges", "tick-us", "cvqa-interval"})
@@ -317,11 +375,19 @@ void serve_job(const Record& begin, FrameCvqa& model) {
   std::optional<FrameSequence> job;
   if (temporal) job.emplace(begin, selection);
   auto* sequence = job ? &*job : nullptr;
+  const bool want_simple = sequence && begin.fields.count("deferred") &&
+                           std::find(selection.begin(), selection.end(), simple) != selection.end();
+  std::map<std::string, FrameTemporal> meters;
   std::vector<std::string> native;
   bool partial = false;
   for (const auto& metric : selection) {
-    if (independent && metric == cvqa) continue;
-    const auto reason = rejection(metric, begin, pair, width, height);
+    if ((independent && metric == cvqa) || (want_simple && metric == simple)) continue;
+    auto reason = rejection(metric, begin, pair, width, height);
+    if (reason.empty() && fipc::deferred(metric)) {
+      auto& meter = meters[metric];
+      reason = meter.start(metric, begin, width, height, pair.depth, pair.left.hdr(), threads);
+      if (reason.empty() && !meter.metadata.empty()) send("VMAF", meter.metadata);
+    }
     if (reason.empty()) {
       native.push_back(metric);
     } else {
@@ -335,11 +401,15 @@ void serve_job(const Record& begin, FrameCvqa& model) {
   bool nr = false;
   if (independent) {
     if (std::find(selection.begin(), selection.end(), cvqa) != selection.end()) {
-      nr = negotiate_nr(begin, model, pair.depth, threads, left, right, partial, sequence);
-    } else {
-      require(sequence && begin.get("nr-sides") == "none", "nr-sides without cvqa-hdr-nr");
+      nr = negotiate_model(begin, cvqa, pair.depth, left, right, partial, sequence,
+                           [&] { return model.activate(begin.get("device"), threads); });
+    } else if (!want_simple) {
+      require(sequence && begin.get("nr-sides") == "none", "unexpected nr-sides");
     }
   }
+  const bool streaming = want_simple && negotiate_model(begin, simple, pair.depth, left, right, partial, sequence, [&] {
+    return spatial.start(begin.get("device"), threads, sequence->simple_step());
+  });
   if (sequence) {
     for (const auto& metric : native) sequence->accept(metric);
     for (auto* input : {&left, &right}) {
@@ -348,7 +418,7 @@ void serve_job(const Record& begin, FrameCvqa& model) {
       sequence->accept(cvqa, input->side);
     }
   }
-  if (native.empty() && !nr) {
+  if (native.empty() && !nr && !streaming) {
     send("DONE", {{"id", id}, {"count", "0"}, {"span-us", "0"}, {"status", "unavailable"}});
     return;
   }
@@ -357,14 +427,18 @@ void serve_job(const Record& begin, FrameCvqa& model) {
   if (!native.empty()) scorer.emplace(width, height, threads, pair.left, pair.right, native);
   // One reusable buffer for native-only streams. Read both NR payloads
   // before inference so that a slow model cannot stall the sender mid-write.
-  std::vector<uint8_t> rgb(left.bytes()), other(nr ? right.bytes() : 0);
+  std::vector<uint8_t> rgb(left.bytes()), other(nr || streaming ? right.bytes() : 0);
   if (independent) {
     auto accepted = native;
     if (nr) accepted.push_back(cvqa);
+    if (streaming) accepted.push_back(simple);
     const auto sides = left.estimate ? (right.estimate ? "both" : "left") : (right.estimate ? "right" : "none");
     std::vector<fipc::Field> plan{{"id", id}, {"metrics", fipc::join(accepted)}, {"device", native.empty() ? "none" : "cpu"},
                                  {"nr-sides", sides}, {"left-region", left.region.str()}, {"right-region", right.region.str()}};
     if (sequence) plan.emplace_back("cvqa-step", nr ? to_string(sequence->schedule.step) : "0");
+    if (want_simple) {
+      plan.emplace_back("simple-sides", left.simple ? (right.simple ? "both" : "left") : (right.simple ? "right" : "none"));
+    }
     send("ACCEPT", plan);
   } else {
     send("ACCEPT", {{"id", id}, {"metrics", fipc::join(native)}, {"device", "cpu"}});
@@ -384,9 +458,34 @@ void serve_job(const Record& begin, FrameCvqa& model) {
     if (request.op == "END") {
       request.check("END", {"id", "count"});
       require(next && request.integer("count") == next && (!count || count == next), "incorrect final count");
+      for (size_t i = 0; i < native.size(); ++i) {
+        const auto& metric = native[i];
+        if (!fipc::deferred(metric)) continue;
+        auto& meter = meters.at(metric);
+        meter.finish(next, sequence ? sequence->cadence() : "");
+        if (!meter.error.empty()) partial = true;
+        if (sequence) {
+          auto& stats = sequence->metrics[i];
+          stats.failure = meter.error;
+          if (stats.failure.empty()) stats.pool = score_value(meter.pooled, metric);
+        }
+        for (uint64_t at = 0; at < next; ++at) {
+          if (!meter.error.empty()) {
+            send("ERROR", {{"id", id}, {"index", to_string(at)}, {"metric", metric}, {"reason", meter.error}});
+            continue;
+          }
+          const double value = meter.score(at);
+          if (sequence) sequence->metrics[i].add(at, value);
+          send("SCORE", {{"id", id}, {"index", to_string(at)}, {"metric", metric}, {"value", score_value(value, metric)}});
+        }
+      }
       if (sequence) {
         for (const auto& metric : sequence->metrics)
           send("SUMMARY", sequence->summary(id, next, metric, model, partial));
+        if (streaming) {
+          finish_simple(id, *sequence, spatial, left, next, partial);
+          finish_simple(id, *sequence, spatial, right, next, partial);
+        }
       }
       send("DONE", {{"id", id}, {"count", to_string(next)}, {"span-us", span}, {"status", partial ? "partial" : "ok"}});
       return;
@@ -395,8 +494,8 @@ void serve_job(const Record& begin, FrameCvqa& model) {
                             "left-bytes", "right-bytes"});
     require(request.integer("index") == next && next < (count ? count : fipc::max_frames), "unexpected frame index");
     const bool sample = nr && (!sequence || sequence->schedule.midpoint(next, count));
-    left.current = sample ? left.region : paired;
-    right.current = sample ? right.region : paired;
+    left.current = sample || left.simple ? left.region : paired;
+    right.current = sample || right.simple ? right.region : paired;
     const auto bytes = [&](const Input& input) { return input.current.pixels() * (pair.depth == 16 ? 6 : 3); };
     require(request.integer("left-bytes") == bytes(left) && request.integer("right-bytes") == bytes(right), "bad payload length");
     timestamp(request.get("left-pts"));
@@ -415,19 +514,23 @@ void serve_job(const Record& begin, FrameCvqa& model) {
       require(elapsed <= UINT64_MAX - duration, "comparison span overflow");
       span = to_string(elapsed + duration);
     }
-    // On non-midpoints only native crops cross the public pipe. No NR
-    // payload is needed then, even if the full valid picture is larger.
+    // CVQA only needs midpoints. SimpleVQA consumes every picture on
+    // its selected sides for the rolling motion windows.
     // Keep the negotiated scratch space across sparse frames. Resizing
     // from zero would clear an entire 4K payload before each read.
     read_picture(rgb, bytes(left));
     if (scorer) scorer->set_reference(left.crop(rgb, roi), left.stride(), sample ? left.shared_pq(roi) : nullptr);
-    auto& test_pixels = sample ? other : rgb;
+    auto& test_pixels = sample || streaming ? other : rgb;
     read_picture(test_pixels, bytes(right));
     if (scorer) scorer->set_test(right.crop(test_pixels, roi), right.stride(), sample ? right.shared_pq(roi) : nullptr);
 
     const auto index = to_string(next);
     for (size_t i = 0; i < native.size(); ++i) {
       const auto& metric = native[i];
+      if (fipc::deferred(metric)) {
+        meters.at(metric).push(*scorer);
+        continue;
+      }
       std::string value;
       try {
         const double score = scorer->score(metric);
@@ -448,6 +551,10 @@ void serve_job(const Record& begin, FrameCvqa& model) {
     if (sequence && sample) {
       left.prepare(rgb, threads);
       right.prepare(test_pixels, threads);
+    }
+    if (streaming && sequence->cadence().empty()) {
+      push_simple(spatial, left, rgb, threads, next, sample);
+      push_simple(spatial, right, test_pixels, threads, next, sample);
     }
     if (nr && (!sequence || sequence->schedule.complete(next))) {
       // Hold at most one RGB8 picture per selected side. An unfinished
@@ -473,11 +580,19 @@ int run_frame_worker(const char* version, const char* build) {
 #endif
   try {
     FrameCvqa model;
-    send("READY", {{"minor", "3"}, {"version", version}, {"build", build}, {"formats", "rgb24,rgb48le"},
+    FrameSimple spatial;
+    std::vector<std::string> configured;
+    if (model.configured()) configured.push_back(cvqa);
+    if (spatial.configured()) configured.push_back(simple);
+    std::string eligible = "psnr,ssim,msssim,pu21-psnr,pu21-ssim,pu21-msssim,cvqa-hdr-nr,xpsnr";
+#ifdef PIXVQA_HAS_VMAF
+    eligible += ",vmaf";
+#endif
+    send("READY", {{"minor", "4"}, {"version", version}, {"build", build}, {"formats", "rgb24,rgb48le"},
                    {"modes", "frame,stream,buffer,capture"}, {"max-side", to_string(fipc::max_dimension)},
                    {"max-bytes", to_string(fipc::max_frame_bytes)}, {"max-frames", to_string(fipc::max_frames)},
-                   {"devices", "cpu"}, {"metrics", "psnr,ssim,msssim,pu21-psnr,pu21-ssim,pu21-msssim,cvqa-hdr-nr"},
-                   {"models", model.configured() ? "cvqa-hdr-nr" : "none"}, {"loaded", "none"}, {"qcs", "psnr,ssim,msssim,pu21-psnr,pu21-ssim,pu21-msssim,cvqa-hdr-nr"},
+                   {"devices", "cpu"}, {"metrics", eligible + ",simplevqa"},
+                   {"models", configured.empty() ? "none" : fipc::join(configured)}, {"loaded", "none"}, {"qcs", eligible},
                    {"transfer", "sdr,pq,hlg"}, {"alignment", "2"}, {"min-psnr", "2"}, {"min-ssim", "22"}, {"min-msssim", "22"},
                    {"max-pixels", to_string(fipc::max_pixels)}, {"alignment48", "1"}, {"min48-psnr", "1"},
                    {"min48-ssim", "11"}, {"min48-msssim", "11"}});
@@ -490,14 +605,16 @@ int run_frame_worker(const char* version, const char* build) {
       }
       if (request.op == "PRELOAD") {
         require(previous_id == 0, "preload after job");
-        preload(request, model);
+        if (request.get("metric") == simple) preload(request, spatial);
+        else preload(request, model);
         continue;
       }
       require(request.op == "BEGIN", "expected BEGIN or QUIT");
       const auto id = request.integer("id");
       require(id > previous_id, "job ids must increase from a nonzero value");
       previous_id = id;
-      serve_job(request, model);
+      serve_job(request, model, spatial);
+      spatial.idle();
       model.idle();
     }
     return 0;
