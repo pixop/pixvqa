@@ -9,7 +9,7 @@ from test_frame_ipc import end
 
 def begin_sequence(job, width, height, count, *, mode="buffer", fps=(30, 1),
                    tick=1, interval=1, qcs="on", ranges="none", transfers=("hlg", "pq"),
-                   metrics=METRIC, simple_step=None, **options):
+                   metrics=METRIC, simple_step=None, mos_heights=None, **options):
     selected = set(metrics.split(","))
     if not selected.intersection({METRIC, "simplevqa"}):
         options["sides"] = "none"
@@ -20,6 +20,8 @@ def begin_sequence(job, width, height, count, *, mode="buffer", fps=(30, 1),
                         f"fps-num={fps[0]} fps-den={fps[1]} fps-confidence={confidence}")
     if selected.intersection({"vmaf", "xpsnr", "simplevqa"}):
         data += " deferred=on"
+    if mos_heights is not None:
+        data += f" mos-left-height={mos_heights[0]} mos-right-height={mos_heights[1]}"
     if simple_step is not None:
         data += f" simple-step={simple_step}"
     return f"{data} qcs={qcs} ranges={ranges} tick-us={tick} cvqa-interval={interval}\n".encode()

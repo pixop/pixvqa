@@ -19,6 +19,7 @@ import numpy as np
 from validate_frame_cvqa import ROOT, Worker, gamma, render, rgb8, synthetic
 from frame_sequence import METRIC, qcs, sequence
 from pixvqa_cvqahdr import adapter
+from pixvqa_cvqahdr.mos_calibration import predict_sequence_mos
 
 
 def encode(path, args, frames, trc, depth):
@@ -83,7 +84,7 @@ def validate(args, folder):
             records = sequence(worker, w, h, args.frames, lambda i, side: picture(i, side, pq).tobytes(),
                                mode=mode, fps=args.fps, interval=args.interval, device=args.device,
                                levels=(level, level), transfers=(trc, trc), threads=args.threads,
-                               ranges=f"{METRIC}:{lower}:{upper}")
+                               mos_heights=(h, h), ranges=f"{METRIC}:{lower}:{upper}")
             if records[-1]["status"] != "ok":
                 raise RuntimeError(records[:3] + records[-3:])
             assert records[0]["device"] == args.device
@@ -97,6 +98,11 @@ def validate(args, folder):
                              scores=[float(r["value"]) for r in samples],
                              pooled=float(summary["value"]), raw_mean=float(summary["raw"]),
                              qcs=float(summary["qcs"]), worst=int(summary["worst-index"]))
+                expected = predict_sequence_mos(trace["pooled"], transfer="pq", encoded_height=h)
+                assert int(summary["mos-height"]) == h and summary["mos-reason"] == "none"
+                assert float(summary["estimated-mos"]) == expected.estimate and summary["mos-method"] == expected.method
+                assert summary["mos-version"] == expected.version
+                trace.update(estimated_mos=expected.estimate, mos_method=expected.method, mos_version=expected.version)
                 independent = qcs(trace["scores"], lower, upper)
                 assert abs(independent - trace["qcs"]) < 1e-10
                 assert indices[int(np.argmin(trace["scores"]))] == trace["worst"]
@@ -126,6 +132,11 @@ def validate(args, folder):
                           raw_mean=abs(result["raw_model_score"]-trace["raw_mean"]),
                           pooled=abs(result["quality_score"]-trace["pooled"]),
                           qcs=abs(qcs(values, lower, upper)-trace["qcs"]))
+            if h in (1080, 2160):
+                assert result["mos_calibration"]["status"] == "available", result["mos_calibration"].get("reason")
+                errors["estimated_mos"] = abs(result["mos_calibrated_cvqa"] - trace["estimated_mos"])
+            else:
+                assert result["mos_calibration"]["status"] == "unavailable" and "mos_calibrated_cvqa" not in result
             assert errors["raw"] < 1e-5 and errors["raw_mean"] < 1e-5
             assert max(errors.values()) < 1e-4, errors
             trace["file_error"] = errors

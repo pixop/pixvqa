@@ -52,6 +52,43 @@ class Sequences(unittest.TestCase):
         # It must never ask the model to infer from an incomplete interval.
         self.assertEqual(len(list(self.root.glob("*.rgb"))), 8*2*3*2)
 
+    def test_mos_negotiation_and_routes(self):
+        with Worker(self.config, TEST_BACKEND="sequence") as w:
+            self.assertIn("cvqa-mos", w.ready["modes"].split(","))
+            for mode in ("buffer", "capture"):
+                for transfers, heights, methods, expected in (
+                        (("hlg", "pq"), (1080, 2160), ("anchor", "anchor"), ("3.25", "3.25")),
+                        (("bt709", "hlg"), (720, 1440), ("extrapolated", "interpolated"), ("2.75", "3.25")),
+                        (("pq", "srgb"), (4320, 540), ("extrapolated", "extrapolated"), ("3.25", "2.75"))):
+                    opts = dict(mode=mode, transfers=transfers, interval=.25)
+                    legacy = summaries(sequence(w, 12, 12, 32, image, **opts))
+                    r = sequence(w, 12, 12, 32, image, mos_heights=heights, **opts)
+                    self.assertEqual(r[-1]["status"], "ok")
+                    self.assertFalse(any("estimated-mos" in s for s in r if s["op"] != "SUMMARY"))
+                    for i, side in enumerate(("left", "right")):
+                        summary = summaries(r)[METRIC, side]
+                        self.assertEqual(summary.pop("mos-height"), str(heights[i]))
+                        self.assertEqual(summary.pop("mos-method"), methods[i])
+                        self.assertEqual(summary.pop("mos-version"), "fixture")
+                        self.assertEqual(summary.pop("mos-reason"), "none")
+                        self.assertEqual(summary.pop("estimated-mos"), expected[i])
+                        summary.pop("id")
+                        before = legacy[METRIC, side]
+                        before.pop("id")
+                        self.assertEqual(summary, before)
+
+    def test_optional_mos_failures(self):
+        for backend, reason in (("bad-pool", "pool-mismatch"), ("missing-mos", "calibration-unavailable"),
+                                ("bad-mos", "calibration-unavailable")):
+            with Worker(self.config, TEST_BACKEND=backend) as w:
+                r = sequence(w, 12, 12, 64, image, mos_heights=(1080, 2160), sides="right")
+                s = summaries(r)[METRIC, "right"]
+                self.assertEqual(s["mos-reason"], reason)
+                for key in ("estimated-mos", "mos-method", "mos-version"):
+                    self.assertEqual(s[key], "none")
+                self.assertEqual(s["value"] == "none", backend == "bad-pool")
+                self.assertEqual(r[-1]["status"], "partial" if backend == "bad-pool" else "ok")
+
     def test_hlg_buffer_capture_equivalence(self):
         def neutral(i, side):
             # HLG neutral 75% at 1,000 nits and its independent PQ16 rendering.
@@ -209,7 +246,10 @@ class Sequences(unittest.TestCase):
 
     def test_malformed_sequence(self):
         begin = begin_sequence(1, 12, 12, 30)
-        for settings in (b"qcs=off ranges=cvqa-hdr-nr:0:1", b"qcs=bad ranges=none", b"qcs=on ranges=psnr:1:2",
+        for settings in (b"qcs=on ranges=none mos-left-height=720",
+                         b"qcs=off ranges=none mos-right-height=2160 mos-left-height=0",
+                         b"qcs=on ranges=none mos-right-height=2160 mos-left-height=2147483648",
+                         b"qcs=off ranges=cvqa-hdr-nr:0:1", b"qcs=bad ranges=none", b"qcs=on ranges=psnr:1:2",
                          b"qcs=on ranges=cvqa-hdr-nr:10:0", b"qcs=on ranges=cvqa-hdr-nr:nan:3"):
             result = subprocess.run([BIN, "--frame-ipc-worker"], input=begin.replace(b"qcs=on ranges=none", settings),
                                     env={**os.environ, "PIXVQA_LEARNED_CONFIG": "none"},

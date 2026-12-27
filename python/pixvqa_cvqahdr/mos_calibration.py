@@ -1,7 +1,8 @@
 """Canonical CVQA-to-estimated-MOS adapter (B08 H1, w=0.05).
 
 The canonical clip-level CVQA score is never changed. Only supported SDR/PQ
-1080p/2160p routes are mapped, with existing upstream identity gates.
+1080p/2160p routes are mapped in file mode, with existing upstream identity
+gates. The opt-in sequence mapper labels estimates at other heights separately.
 """
 from __future__ import annotations
 
@@ -253,6 +254,44 @@ def predict_mos(canonical_cvqa_score: float, *, transfer: str, encoded_height: i
     return predict_mos_detailed(
         canonical_cvqa_score, transfer=transfer, encoded_height=encoded_height
     ).estimated_perceptual_quality
+
+
+@dataclass(frozen=True)
+class SequenceMos:
+    estimate: float
+    method: str
+    version: str
+
+
+def predict_sequence_mos(canonical_cvqa_score: float, *, transfer: str, encoded_height: int) -> SequenceMos:
+    """Map one pooled score from a pinned model, using the effective signal.
+
+    A doubling in height spans the two fitted routes. Interpolate the
+    resolution feature before the nonlinear mapping. Beyond the anchors,
+    square the fractional departure from the nearest height. This limits
+    the shift to one interval and gives reciprocal scale changes the same
+    weight. The extension is an engineering estimate, not a new fit.
+    """
+    if type(encoded_height) is not int or encoded_height <= 0 or transfer not in ("sdr", "pq"):
+        raise ValueError("expected positive integer source height and effective SDR/PQ")
+    if encoded_height in _SUPPORTED_HEIGHTS:
+        return SequenceMos(predict_mos(canonical_cvqa_score, transfer=transfer, encoded_height=encoded_height),
+                           "anchor", CALIBRATION_VERSION)
+
+    x = _json_safe_number(canonical_cvqa_score)
+    if x is None:
+        raise ValueError("canonical_cvqa_score must be finite")
+    mapping.verified_digest()
+    if encoded_height < 1080:
+        resolution = -(1 - encoded_height / 1080) ** 2
+    elif encoded_height > 2160:
+        resolution = 1 + (1 - 2160 / encoded_height) ** 2
+    else:
+        resolution = math.log2(encoded_height / 1080)
+    base = mapping.baseline_at_resolution(x, transfer, resolution)
+    estimate = mapping.apply_correction(x, base, mapping.WEIGHT)
+    method = "interpolated" if 1080 < encoded_height < 2160 else "extrapolated"
+    return SequenceMos(estimate, method, CALIBRATION_VERSION + "-height-v1")
 
 
 def apply_mos_calibration(canonical_cvqa_score: float, path: str) -> MosCalibrationOutcome:

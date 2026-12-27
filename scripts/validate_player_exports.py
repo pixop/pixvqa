@@ -12,6 +12,8 @@ from pathlib import Path
 import subprocess
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
+
 
 def relay():
     """Pass the original binary input pipe through, recording only replies."""
@@ -93,6 +95,39 @@ def score(row, record):
     check(row["reason"], None if reason == "none" else reason, "reason")
 
 
+def validate_mos(row, record, report, ready):
+    """Match the wire reply and re-evaluate the *pooled* CVQA score."""
+    for key in ("estimated_mos", "mos_height", "mos_method", "mos_version", "mos_reason"):
+        actual = row.get(key)
+        expected = record.get(key.replace("_", "-"))
+        if expected == "none":
+            expected = None
+        # Older reports lack these columns entirely. A current client can
+        # still explain the missing estimate when paired with an old worker.
+        if (key == "mos_reason" and key in row and record["metric"] == "cvqa-hdr-nr" and
+                "qcs-reason" in record and "cvqa-mos" not in ready["modes"].split(",")):
+            expected = "worker-unsupported"
+        if key in ("estimated_mos", "mos_height"):
+            actual, expected = number(actual), number(expected)
+        check(actual, expected, key)
+    if "mos-height" not in record:
+        return
+    check(row["metric"], "cvqa-hdr-nr", "MOS metric")
+    source = report["inputs"][row["side"]]
+    height = int(source["height"])
+    check(int(row["mos_height"]), height, "MOS source height")
+    if row["status"] != "ok" or row["mos_reason"]:
+        check(row["estimated_mos"], None, "unavailable MOS")
+        return
+    # The transfer refers to the rendered pixels, including HLG rendered to PQ.
+    transfer = "pq" if source["transfer"] in ("hlg", "pq") else "sdr"
+    from pixvqa_cvqahdr.mos_calibration import predict_sequence_mos
+    result = predict_sequence_mos(float(row["value"]), transfer=transfer, encoded_height=height)
+    check(float(row["estimated_mos"]), result.estimate, "MOS from pooled CVQA")
+    check(row["mos_method"], result.method, "MOS resolution method")
+    check(row["mos_version"], result.version, "MOS calibration version")
+
+
 def validate(report, ready, jobs):
     job = report["job"]
     replies = jobs[int(job["job_id"])]
@@ -160,10 +195,12 @@ def validate(report, ready, jobs):
             if job["mode"] == "frame":
                 summary = summaries.pop(key(r))
                 score(summary, r)
+                validate_mos(summary, r, report, ready)
                 check((summary["qcs"], summary["minimum"]), (None, None), "frame-only fields")
         elif op in ("SUMMARY", "POOLED", "SKIP"):
             row = summaries.pop(key(r))
             score(row, r)
+            validate_mos(row, r, report, ready)
             if op == "SKIP":
                 continue
             if op == "POOLED":

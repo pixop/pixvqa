@@ -2,7 +2,8 @@
 
 The coordinator owns source color, rectangles, HLG rendering and user-facing
 FIPC. This process only sees packed full-range RGB8, one independent example
-at a time. Never pool across visual sides or apply the file-only MOS mapping.
+at a time. A pool is always for one visual side. Only complete pools can
+request a companion MOS estimate.
 """
 from __future__ import annotations
 
@@ -113,6 +114,20 @@ class Scorer:
         return memory(self.device)
 
 
+def pooled_mos(value: float, transfer: str, height: int) -> dict:
+    # adapter.inspect_assets(pinned=True) has already verified the upstream
+    # revision, clean NR sources and both weight and profile hashes.
+    try:
+        from pixvqa_cvqahdr.mos_calibration import predict_sequence_mos
+        result = predict_sequence_mos(value, transfer=transfer, encoded_height=height)
+        return {"estimated-mos": result.estimate, "mos-method": result.method,
+                "mos-version": result.version}
+    except (ImportError, ValueError, ArithmeticError):
+        # A missing/damaged optional calibrator must not discard a good pool.
+        logging.exception("CVQA MOS calibration unavailable")
+        return {}
+
+
 def serve(args, source, reply):
     try:
         scorer = Scorer(args.repository, args.checkpoint, args.profile, args.device, args.threads)
@@ -128,7 +143,10 @@ def serve(args, source, reply):
         if not line.endswith(b"\n") or len(line) > 64:
             raise ValueError("invalid input header")
         if line.startswith(b"POOL "):
-            count = int(line.split()[1])
+            fields = line.split()
+            if len(fields) not in (2, 4):
+                raise ValueError("invalid pool request")
+            count = int(fields[1])
             if not 2 <= count <= 1000000:
                 raise ValueError("invalid pool length")
             data = source.read(4 * count)
@@ -136,7 +154,8 @@ def serve(args, source, reply):
                 raise EOFError("short pool input")
             try:
                 raw, value = scorer.pool(data)
-                reply("VALUE", raw=raw, value=value, **scorer.memory())
+                mos = pooled_mos(value, fields[2].decode("ascii"), int(fields[3])) if len(fields) == 4 else {}
+                reply("VALUE", raw=raw, value=value, **mos, **scorer.memory())
             except Exception as exc:
                 reply("ERROR", reason=failure(exc))
             finally:

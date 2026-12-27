@@ -162,7 +162,8 @@ startup, so restart the worker to change model files or paths.
   pooled output. The official logistic is applied to this sample. Its
   value can exceed 10 and is never clipped. This **single-frame estimate**
   is a PixVQA extension. It is neither the published sequence score nor an
-  estimate of subjective MOS. The B08 mapping is absent from frame results.
+  estimate of subjective MOS. Only a completed CVQA sequence can carry
+  the [optional estimated MOS](#optional-cvqa-estimated-mos).
   The file adapter still averages raw samples before video-level calibration
   and separately calibrates the individual samples for temporal analysis.
 * The native executable hosts the coordinator in every build. The optional
@@ -429,7 +430,39 @@ calibrated* midpoint scores only after successful pooling. Fewer than two
 complete intervals, a missed sample, a backend error or disagreement
 with the pool withholds both scores for that side. The unused tail adds
 no samples. At 30 fps and 0.25 seconds, 50 pairs give indices 4, 12, 20,
-28, 36 and 44 with a two-pair tail. No MOS mapping is applied.
+28, 36 and 44 with a two-pair tail.
+
+#### Optional CVQA estimated MOS
+
+A worker advertising `cvqa-mos` in `READY modes` supports a companion
+1–5 estimate on **pooled CVQA results only**. This token is a capability.
+Keep `mode=buffer` or `mode=capture` and select `cvqa-hdr-nr`. To opt in,
+add both `mos-left-height` and `mos-right-height` to `BEGIN`, in visual
+order. Each is a positive source height up to 2,147,483,647 before fitting
+the comparison canvas or cropping. The usual payload limits still apply.
+Omitting both fields preserves the existing exchange. Never send them
+on a frame, unpooled stream or job without CVQA.
+
+The backend accepts `POOL N transfer height` with the same FP32 payload.
+After verifying the model pins, it maps the calibrated sequence score once.
+The effective route is SDR or PQ. Rendered HLG uses PQ. A valid pool
+retains its original `raw`, `value`, sample trace and QCS. Each negotiated
+CVQA `SUMMARY` adds these fields, even if QCS is off.
+
+| Field | Meaning |
+| --- | --- |
+| `estimated-mos` | Finite estimated MOS in [1, 5], or `none` |
+| `mos-height` | Requested height for this visual side |
+| `mos-method` | `anchor` for 1080 or 2160, `interpolated` between them, `extrapolated` outside, or `none` |
+| `mos-version` | Mapping identifier, including the resolution policy for extended heights, or `none` |
+| `mos-reason` | `none`, the failed pool's reason, or `calibration-unavailable` for a usable score without an estimate |
+
+The two anchor heights use the existing file calibration exactly.
+Other heights use a bounded, experimental extension. The method describes
+height alone. A clip with a short sample window, a visible crop, scaling,
+or rendered HLG can differ from a file assessment. The estimate does
+not represent a viewer study of the submitted clip. SimpleVQA keeps its
+own native scale. Compare the models on matched inputs and intervals.
 
 ### FIPC/3.4 temporal metrics
 
@@ -760,10 +793,12 @@ python scripts/validate_sequence_cvqa.py --repo /path/to/CompressedVQA-HDR --dev
 
 The [test](../scripts/validate_sequence_cvqa.py) compares HLG buffer,
 HLG capture and independently rendered PQ capture. It verifies sample
-IDs, raw and calibrated predictions, raw mean, pool, worst index and QCS
-using a separate integral of the empirical survival curve. With `--file`
-the adapter independently decodes a lossless RGB8 PQ clip and selects
-midpoints. Use `--rgb48le` for a packed HLG sequence with `--size W H`,
+IDs, raw and calibrated predictions, raw mean, pool, worst index and
+estimated MOS. It checks QCS with a separate integral of the empirical
+survival curve. With `--file` the adapter independently decodes a lossless
+RGB8 PQ clip and selects midpoints. Use `--size 1920 1080` or
+`--size 3840 2160` to compare MOS against the file adapter too. Other
+heights test that the file adapter retains its original eligibility rules. Use `--rgb48le` for a packed HLG sequence with `--size W H`,
 `--frames N` and `--fps NUM DEN`. Pass `--save-clips NEW_DIRECTORY` to
 create lossless 16-bit HLG and PQ player inputs. The test deliberately
 alters the right image in the middle third. Its purpose is numerical

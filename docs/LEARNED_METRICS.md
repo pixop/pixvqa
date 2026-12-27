@@ -9,7 +9,11 @@ PixVQA supports four optional Python-based video quality metrics. They are **not
 | `simplevqa` (SimpleVQA) | No-reference | Compressed SDR only |
 | `hdr-chipqa` (HDR-ChipQA) | No-reference, one score per video | SDR and PQ; experimental HLG; compressed or supported raw YUV420 |
 
-Pixop has developed an in-house CompressedVQA-HDR-NR to MOS (1–5) mapping function, which is applied automatically for supported inputs.
+PixVQA automatically reports an estimated MOS (1–5) for supported
+CompressedVQA-HDR-NR files with verified model assets, SDR or PQ transfer
+and an encoded height of 1080 or 2160. The [frame worker's sequence
+extension](FRAME_IPC.md#optional-cvqa-estimated-mos) can also return
+explicitly marked estimates at other heights and on HLG rendered to PQ.
 
 For complete format details, see [Metrics & Formats](METRICS_AND_FORMATS.md).
 The examples on this page use file inputs. For prepared SDR pictures, the

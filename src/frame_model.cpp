@@ -2,6 +2,7 @@
 
 #include "learned_config.hpp"
 #include "pixvqa/cpu_dispatch.hpp"
+#include "pixvqa/fipc_sequence.hpp"
 #include "pixvqa/hdr.hpp"
 #include "pixvqa/thread_pool.hpp"
 #include "resources.hpp"
@@ -136,7 +137,7 @@ Record read_logits(ModelPipe& pipe, std::vector<float>& logits) {
   }
 }
 
-Record validate(Record reply, bool simple, const std::string& requested, bool ack = false) {
+Record validate(Record reply, bool simple, const std::string& requested, bool ack = false, uint64_t mos_height = 0) {
   if (reply.op == "ERROR") {
     reply.check("ERROR", {"reason"});
     require(reply.get("reason").size() <= 80, "invalid backend error");
@@ -158,6 +159,8 @@ Record validate(Record reply, bool simple, const std::string& requested, bool ac
     reply.check("OK", {});
   } else {
     if (simple) reply.check("VALUE", {"value", "rss", "allocated", "reserved"});
+    else if (mos_height && reply.fields.count("estimated-mos"))
+      reply.check("VALUE", {"raw", "value", "rss", "allocated", "reserved", "estimated-mos", "mos-method", "mos-version"});
     else reply.check("VALUE", {"raw", "value", "rss", "allocated", "reserved"});
     for (const auto* key : {"raw", "value"}) {
       if (simple && std::string(key) == "raw") continue;
@@ -167,6 +170,18 @@ Record validate(Record reply, bool simple, const std::string& requested, bool ac
       double number;
       input >> std::noskipws >> number;
       require(input && input.eof() && std::isfinite(number), "nonfinite learned result");
+    }
+    if (reply.fields.count("estimated-mos")) {
+      std::istringstream input(reply.get("estimated-mos"));
+      input.imbue(std::locale::classic());
+      double estimate;
+      input >> std::noskipws >> estimate;
+      // Preserve a valid CVQA pool if the optional calibration is damaged.
+      if (!(input && input.eof() && estimate >= 1 && estimate <= 5 &&
+            reply.get("mos-method") == fipc::cvqa_mos_method(mos_height) &&
+            reply.get("mos-version") != "none" && reply.get("mos-version").size() <= 96)) {
+        for (const auto* key : {"estimated-mos", "mos-method", "mos-version"}) reply.fields.erase(key);
+      }
     }
     memory(reply);
   }
@@ -259,11 +274,12 @@ std::vector<uint8_t> FrameModel::prepare(const uint8_t* src, size_t stride, cons
   return rgb8(src, stride, p, threads);
 }
 
-Record FrameCvqa::pool(const std::vector<float>& samples) {
+Record FrameCvqa::pool(const std::vector<float>& samples, const std::string& transfer, uint64_t mos_height) {
   // Private pipe on one host. Use native-endian FP32 to match the hook.
   static_assert(sizeof(float) == 4 && std::numeric_limits<float>::is_iec559, "CVQA requires binary32");
-  return exchange("POOL " + to_string(samples.size()) + "\n",
-                  reinterpret_cast<const uint8_t*>(samples.data()), samples.size() * sizeof(float));
+  const auto route = mos_height ? " " + transfer + " " + to_string(mos_height) : "";
+  return exchange("POOL " + to_string(samples.size()) + route + "\n",
+                  reinterpret_cast<const uint8_t*>(samples.data()), samples.size() * sizeof(float), false, nullptr, mos_height);
 }
 
 Record FrameModel::send_rgb(const std::string& prefix, const uint8_t* src, size_t stride, const fipc::Picture& p,
@@ -287,14 +303,14 @@ Record FrameModel::send_rgb(const std::string& prefix, const uint8_t* src, size_
 }
 
 Record FrameModel::exchange(const std::string& line, const uint8_t* data, size_t size, bool ack,
-                            std::vector<float>* logits) {
+                            std::vector<float>* logits, uint64_t mos_height) {
   if (!current_) return error("backend-exited");
   auto& pipe = *current_->pipe;
   try {
     pipe.deadline(45);
     pipe.write(reinterpret_cast<const uint8_t*>(line.data()), line.size());
     if (size) pipe.write(data, size);
-    auto result = validate(logits ? read_logits(pipe, *logits) : fipc::parse(pipe.line()), simple_, {}, ack);
+    auto result = validate(logits ? read_logits(pipe, *logits) : fipc::parse(pipe.line()), simple_, {}, ack, mos_height);
     require(pipe.deadline(0), "model timed out");
     if (result.op == "VALUE") {
       for (const auto* key : {"rss", "allocated", "reserved"}) current_->info.fields[key] = result.get(key);

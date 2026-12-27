@@ -372,6 +372,8 @@ void serve_job(const Record& begin, FrameCvqa& model, FrameSimple& spatial) {
   }
   if (temporal) {
     envelope.fields.erase("simple-step");
+    envelope.fields.erase("mos-left-height");
+    envelope.fields.erase("mos-right-height");
     require(independent && (begin.get("mode") == "buffer" || begin.get("mode") == "capture"), "invalid sequence mode");
     for (const auto* key : {"qcs", "ranges", "tick-us", "cvqa-interval"})
       require(envelope.fields.erase(key) == 1, "incomplete sequence settings");
@@ -444,7 +446,8 @@ void serve_job(const Record& begin, FrameCvqa& model, FrameSimple& spatial) {
     for (auto* input : {&left, &right}) {
       if (!input->estimate) continue;
       input->meter = sequence->metrics.size();
-      sequence->accept(cvqa, input->side);
+      // Only accepted SDR pictures and PQ (including rendered HLG) reach the model.
+      sequence->accept(cvqa, input->side).mos_transfer = input->picture.hdr() ? fipc::effective_transfer(input->picture) : "sdr";
     }
   }
   if (native.empty() && !nr && !streaming) {
@@ -619,7 +622,7 @@ int run_frame_worker(const char* version, const char* build) {
     eligible += ",vmaf";
 #endif
     send("READY", {{"minor", "4"}, {"version", version}, {"build", build}, {"formats", "rgb24,rgb48le"},
-                   {"modes", "frame,stream,buffer,capture"}, {"max-side", to_string(fipc::max_dimension)},
+                   {"modes", "frame,stream,buffer,capture,cvqa-mos"}, {"max-side", to_string(fipc::max_dimension)},
                    {"max-bytes", to_string(fipc::max_frame_bytes)}, {"max-frames", to_string(fipc::max_frames)},
                    {"devices", "cpu"}, {"metrics", eligible + ",simplevqa"},
                    {"models", configured.empty() ? "none" : fipc::join(configured)}, {"loaded", "none"}, {"qcs", eligible + ",simplevqa"},

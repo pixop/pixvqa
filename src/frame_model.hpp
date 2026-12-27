@@ -18,7 +18,7 @@ class FrameModel {
   enum class Kind { Cvqa, Simple };
   explicit FrameModel(Kind kind);
   fipc::Record exchange(const std::string& line, const uint8_t* data = nullptr, size_t size = 0, bool ack = false,
-                        std::vector<float>* logits = nullptr);
+                        std::vector<float>* logits = nullptr, uint64_t mos_height = 0);
   fipc::Record send_rgb(const std::string& prefix, const uint8_t* src, size_t stride, const fipc::Picture& picture,
                         int threads, const std::vector<uint8_t>* rendered);
 
@@ -42,7 +42,7 @@ class FrameCvqa final : public FrameModel {
                          const std::vector<uint8_t>& rendered) {
     return send_rgb("RGB ", src, stride, picture, threads, &rendered);
   }
-  fipc::Record pool(const std::vector<float>& samples);
+  fipc::Record pool(const std::vector<float>& samples, const std::string& transfer, uint64_t mos_height);
 };
 
 class FrameSimple final : public FrameModel {

@@ -153,7 +153,16 @@ for i in range(1000):
         values = struct.unpack(f"={count}f", source.read(count*4))
         raw = sum(values)/count + (1 if mode == "bad-pool" else 0)
         score = 10*raw*raw if mode == "sequence" else 7.5
-        print(f"FIPC/3 VALUE raw={raw} value={score} " + mem, flush=True)
+        mos = ""
+        if len(line.split()) == 4 and mode != "missing-mos":
+            _, _, transfer, h = line.split()
+            height = int(h)
+            method = ("anchor" if height in (1080, 2160) else
+                      "interpolated" if 1080 < height < 2160 else "extrapolated")
+            assert transfer in (b"sdr", b"pq")
+            estimate = 6.0 if mode == "bad-mos" else 3.25 if transfer == b"pq" else 2.75
+            mos = f" estimated-mos={estimate} mos-method={method} mos-version=fixture"
+        print(f"FIPC/3 VALUE raw={raw} value={score} " + mem + mos, flush=True)
         continue
     _, w, h = line.split()
     data = source.read(int(w)*int(h)*3)
