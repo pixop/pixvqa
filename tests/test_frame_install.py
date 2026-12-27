@@ -21,13 +21,14 @@ def main(worker, probe):
         (cwd / "config").mkdir()
         (cwd / "config/learned_metrics.local.toml").write_text("unexpected")
         subprocess.run([target / probe.name], cwd=cwd, check=True, timeout=10)
-        fixture = Path(__file__).parent / "fixtures/fipc3.golden"
-        request = b"".join((s[2:] + "\n").encode() if s[0] == ">" else bytes.fromhex(s[2:])
-                           for s in fixture.read_text().splitlines() if s[0] in ">#")
-        result = subprocess.run([target / worker.name, "--frame-ipc-worker"], input=request,
-                                cwd=cwd, stdout=subprocess.PIPE, check=True, timeout=10)
-        if not result.stdout.endswith(b"FIPC/3 DONE id=1 count=1 span-us=40000 status=partial\n"):
-            raise RuntimeError(result.stdout)
+        for name in ("fipc3.golden", "fipc31.golden"):
+            fixture = Path(__file__).parent / "fixtures" / name
+            request = b"".join((s[2:] + "\n").encode() if s[0] == ">" else bytes.fromhex(s[2:])
+                               for s in fixture.read_text().splitlines() if s[0] in ">#")
+            result = subprocess.run([target / worker.name, "--frame-ipc-worker"], input=request,
+                                    cwd=cwd, stdout=subprocess.PIPE, check=True, timeout=10)
+            if not result.stdout.endswith(b"FIPC/3 DONE id=1 count=1 span-us=40000 status=partial\n"):
+                raise RuntimeError(result.stdout)
 
 
 if __name__ == "__main__":

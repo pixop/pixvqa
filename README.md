@@ -79,9 +79,11 @@ See [Learned Metrics](docs/LEARNED_METRICS.md) for detailed requirements and set
 ## Use
 
 For applications that already have decoded frames, [the optional frame
-worker](docs/FRAME_IPC.md) scores SDR RGB24 pairs with native CPU PSNR,
-SSIM and MS-SSIM. Start it with `pixvqa --frame-ipc-worker` over private
-binary pipes. The worker accepts repeated requests and ordered streams.
+worker](docs/FRAME_IPC.md) scores aligned RGB24 or RGB48LE pairs with CPU
+PSNR, SSIM and MS-SSIM. FIPC/3.1 also supports full-resolution PU21 scores
+on PQ, HLG and PQ/HLG pairs using each input's reference levels.
+Start `pixvqa --frame-ipc-worker` over private binary pipes for repeated
+requests and ordered streams.
 
 For compressed video (software-decoder or full build):
 

@@ -4,8 +4,10 @@
 #include "pixvqa/msssim.hpp"
 #include "pixvqa/psnr.hpp"
 #include "pixvqa/ssim.hpp"
+#include "pixvqa/thread_pool.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <stdexcept>
 
 namespace pixvqa {
@@ -17,21 +19,65 @@ int round_ratio(int64_t n, int64_t d) {
 
 }  // namespace
 
-SdrFrameMetrics::SdrFrameMetrics(int width, int height, int requested_threads)
-    : threads_(requested_threads ? requested_threads : std::min(logical_processors(), 4)) {
-  if (width <= 0 || height <= 0 || (width % 2) || (height % 2))
-    throw std::invalid_argument("YUV420 needs positive even dimensions");
+FrameMetrics::FrameMetrics(int width, int height, int requested_threads, const fipc::Picture& left,
+                           const fipc::Picture& right, const std::vector<std::string>& accepted)
+    : threads_(requested_threads ? requested_threads : std::min(logical_processors(), left.rgb_depth == 16 ? 8 : 4)),
+      sample_(std::any_of(accepted.begin(), accepted.end(), [](const auto& m) { return !fipc::pu21(m); })),
+      hdr_(left.hdr()) {
+  if (width <= 0 || height <= 0 || accepted.empty() || left.rgb_depth != right.rgb_depth ||
+      (left.rgb_depth != 8 && left.rgb_depth != 16) ||
+      (left.rgb_depth == 8 && (!sample_ || (width % 2) || (height % 2)))) {
+    throw std::invalid_argument("invalid comparison pixel layout");
+  }
   format_.width = width;
   format_.height = height;
-  format_.bit_depth = 8;
-  format_.chroma = ChromaFormat::YUV420;
-  ref_.allocate(format_);
-  test_.allocate(format_);
+  format_.bit_depth = left.rgb_depth;
+  format_.chroma = left.rgb_depth == 16 ? ChromaFormat::YUV444 : ChromaFormat::YUV420;
+  const auto wants = [&](const char* m) { return std::find(accepted.begin(), accepted.end(), m) != accepted.end(); };
+  ssim_ = wants("pu21-ssim");
+  msssim_ = wants("pu21-msssim");
+  const bool rgb = wants("pu21-psnr"), luminance = ssim_ || msssim_;
+  auto setup = [&](Side& side, const fipc::Picture& p) {
+    if (sample_) side.yuv.allocate(format_);
+    if (rgb || luminance) {
+      side.display.emplace(p.transfer == "hlg" ? HdrTransfer::Hlg : HdrTransfer::Pq, p.peak, p.gamma);
+      side.pu.prepare(width, height, rgb, luminance);
+    }
+  };
+  setup(ref_, left);
+  setup(test_, right);
+}
+
+void FrameMetrics::convert(const uint8_t* rgb, Side& output) const {
+  if (format_.bit_depth == 8) return convert24(rgb, output.yuv);
+  const auto read16 = [](const uint8_t* p) { return static_cast<uint16_t>(p[0] | (p[1] << 8)); };
+  const int kr = hdr_ ? 2627 : 2126, kb = hdr_ ? 593 : 722, kg = 10000 - kr - kb;
+  std::atomic<bool> clipped{false};
+  PersistentFor::instance().run(threads_, 0, format_.height, [&](int first, int end) {
+    bool outside = false;
+    const auto stop = static_cast<size_t>(end) * format_.width;
+    for (size_t i = static_cast<size_t>(first) * format_.width; i < stop; ++i) {
+      const auto* p = rgb + 6 * i;
+      const auto r = read16(p), g = read16(p + 2), b = read16(p + 4);
+      if (sample_) {
+        // Nonlinear BT.2020 NCL (HDR) or BT.709 (SDR), limited 16-bit 4:4:4.
+        // Chroma is co-sited. Round each excursion only once, ties away from zero.
+        const int64_t y = kr * r + kg * g + kb * b;
+        output.yuv.y.storage[i] = 4096 + round_ratio(56064 * y, 65535LL * 10000);
+        output.yuv.u.storage[i] = 32768 + round_ratio(28672 * (10000 * b - y), 65535LL * (10000 - kb));
+        output.yuv.v.storage[i] = 32768 + round_ratio(28672 * (10000 * r - y), 65535LL * (10000 - kr));
+      }
+      // Input gain is part of the submitted pixels. Never apply it here.
+      if (output.display) outside |= output.pu.encode(i, output.display->display({r, g, b}));
+    }
+    if (outside) clipped.store(true, std::memory_order_relaxed);
+  });
+  output.pu.clamped = clipped.load(std::memory_order_relaxed);
 }
 
 // Full-range packed RGB24 -> BT.709 limited-range YUV420. Average the
 // unquantized chroma over each centered 2x2 cell and round only once.
-void SdrFrameMetrics::convert(const uint8_t* rgb, Frame& output) const {
+void FrameMetrics::convert24(const uint8_t* rgb, Frame& output) const {
   for (int y = 0; y < format_.height; y += 2) {
     for (int x = 0; x < format_.width; x += 2) {
       int64_t cb = 0, cr = 0;
@@ -52,13 +98,30 @@ void SdrFrameMetrics::convert(const uint8_t* rgb, Frame& output) const {
   }
 }
 
-double SdrFrameMetrics::score(const std::string& metric) const {
-  if (metric == "psnr") return compute_psnr_frame(ref_, test_, format_, 255.0).psnr.avg;
+const char* FrameMetrics::clamp() const {
+  if (ref_.pu.clamped) return test_.pu.clamped ? "both" : "left";
+  return test_.pu.clamped ? "right" : "none";
+}
+
+double FrameMetrics::score(const std::string& metric) {
+  if (fipc::pu21(metric)) {
+    const bool psnr = metric == "pu21-psnr";
+    if (psnr || !similarity_) {
+      Pu21FrameScore result;
+      const auto error = pu21_score_images(ref_.pu, test_.pu, psnr, !psnr && ssim_, !psnr && msssim_, threads_, result);
+      if (!error.empty()) throw std::runtime_error(error);
+      if (psnr) return result.psnr;
+      similarity_ = result;
+    }
+    return metric == "pu21-ssim" ? similarity_->ssim : similarity_->msssim;
+  }
+  const double peak = format_.bit_depth == 16 ? 65535.0 : 255.0;
+  if (metric == "psnr") return compute_psnr_frame(ref_.yuv, test_.yuv, format_, peak).psnr.avg;
   if (metric == "ssim") {
     const auto kernel = cpu_has_avx2() ? SsimKernelMode::Avx2 : SsimKernelMode::Scalar;
-    return compute_ssim_frame(ref_, test_, format_, 255.0, kernel, threads_).avg;
+    return compute_ssim_frame(ref_.yuv, test_.yuv, format_, peak, kernel, threads_).avg;
   }
-  if (metric == "msssim") return compute_msssim_frame(ref_, test_, format_, 255.0, threads_).avg;
+  if (metric == "msssim") return compute_msssim_frame(ref_.yuv, test_.yuv, format_, peak, threads_).avg;
   throw std::invalid_argument("unsupported frame metric");
 }
 

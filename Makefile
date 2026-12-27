@@ -100,8 +100,13 @@ build/cpu/pixvqa: build/cpu/config.mk build/cpu/main.o $(CPU_LIB_OBJS) $(CPU_SIM
 build/cpu/selftest: build/cpu/config.mk build/cpu/selftest_main.o $(CPU_LIB_OBJS) $(CPU_SIMD_OBJ)
 	$(CPU_CXX) $(CPU_CXXFLAGS) build/cpu/selftest_main.o $(CPU_LIB_OBJS) $(CPU_SIMD_OBJ) -o $@ $(CPU_LINK_LIBS)
 
-test-cpu: build/cpu/pixvqa build/cpu/selftest
+build/cpu/test_rgb48: tests/test_rgb48.cpp tests/hlg_validation.hpp build/cpu/hdr.o
+	$(CPU_CXX) $(CPU_CXXFLAGS) $< build/cpu/hdr.o -o $@
+
+test-cpu: build/cpu/pixvqa build/cpu/selftest build/cpu/test_rgb48
 	build/cpu/selftest
+	python3 tests/hlg_reference.py
+	build/cpu/test_rgb48 tests/fixtures/hlg_pq.tsv
 	python3 scripts/test_version_resolution.py
 	PIXVQA_BIN=build/cpu/pixvqa python3 tests/test_frame_ipc.py
 	python3 tests/test_frame_devices.py

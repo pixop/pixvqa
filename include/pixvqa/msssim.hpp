@@ -35,8 +35,9 @@ double msssim_plane(PlaneView ref, PlaneView dist, double peak, int threads,
 double msssim_plane_scalar(PlaneView ref, PlaneView dist, double peak, int threads,
                                 MsssimPlaneInfo* detail);
 // Same five-scale product, weights, pooling, and borders as msssim_plane_scalar.
+// Optionally return the full single-scale score before the first pooling step.
 double msssim_plane_doubles(const double* ref, const double* dist, int width, int height, double peak,
-                            int threads);
+                            int threads, double* first_ssim = nullptr);
 double msssim_plane_avx2(PlaneView ref, PlaneView dist, double peak, int threads,
                               MsssimPlaneInfo* detail);
 

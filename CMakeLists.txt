@@ -11,7 +11,11 @@ option(PIXVQA_FRAME_WORKER_ONLY "Build the portable scalar frame worker without 
 find_package(Threads REQUIRED)
 find_package(Python3 QUIET COMPONENTS Interpreter)
 enable_testing()
+add_executable(test_rgb48 tests/test_rgb48.cpp src/hdr.cpp)
+target_include_directories(test_rgb48 PRIVATE include)
+add_test(NAME rgb48 COMMAND test_rgb48 ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/hlg_pq.tsv)
 if(Python3_Interpreter_FOUND)
+  add_test(NAME hlg_reference COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/hlg_reference.py)
   add_test(NAME frame_ipc COMMAND ${CMAKE_COMMAND} -E env "PIXVQA_BIN=$<TARGET_FILE:pixvqa>"
            "PIXVQA_FRAME_WORKER_ONLY=$<IF:$<BOOL:${PIXVQA_FRAME_WORKER_ONLY}>,ON,OFF>"
            ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_frame_ipc.py)
@@ -20,11 +24,13 @@ endif()
 if(PIXVQA_FRAME_WORKER_ONLY)
   # Same protocol and scorers on systems without the Unix CLI or x86 SIMD.
   add_executable(pixvqa src/frame_worker_main.cpp src/frame_ipc.cpp src/frame_metrics.cpp
+                 src/hdr.cpp src/pu21.cpp
                  src/psnr.cpp src/ssim_ref.cpp src/msssim.cpp src/thread_pool.cpp)
   target_include_directories(pixvqa PRIVATE include)
   target_link_libraries(pixvqa PRIVATE Threads::Threads)
   target_compile_definitions(pixvqa PRIVATE PIXVQA_SCALAR_ONLY PIXVQA_BUILD_KIND="cpu-scalar")
   install(TARGETS pixvqa RUNTIME DESTINATION bin)
+  install(FILES licenses/PU21_BSD.txt DESTINATION share/licenses/pixvqa)
   if(Python3_Interpreter_FOUND)
     add_executable(resource_probe tests/resource_probe.cpp)
     target_include_directories(resource_probe PRIVATE src)

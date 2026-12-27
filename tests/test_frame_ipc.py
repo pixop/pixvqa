@@ -3,9 +3,12 @@ import math
 import os
 from pathlib import Path
 import re
+import struct
 import subprocess
 import tempfile
 import unittest
+
+from frame_reference import pq_light, psnr, pu, pu_luma, similarity, yuv444
 
 ROOT = Path(__file__).resolve().parents[1]
 BIN = Path(os.environ.get("PIXVQA_BIN", ROOT / "build/cpu/pixvqa")).resolve()
@@ -47,6 +50,28 @@ def yuv420(rgb, w):
     return result
 
 
+PU = "pu21-psnr,pu21-ssim,pu21-msssim"
+
+
+def begin48(w, h, metrics=PU, left="hlg", right="pq", levels=("1:100:1000:1.2", "1:100:600:1.10682356"),
+            job=1, threads=2):
+    def color(trc):
+        return "bt709:bt709:limited:10:full:16" if trc == "bt709" else "bt2020:bt2020nc:limited:10:full:16"
+
+    return (f"FIPC/3 BEGIN id={job} mode=frame count=1 metrics={metrics} device=cpu "
+            f"threads={threads} width={w} height={h} format=rgb48le left=left right=right-2 "
+            f"left-trc={left} right-trc={right} reference=left timebase=1:1000000 "
+            f"fps-num=0 fps-den=1 fps-confidence=unknown canvas={w+4}:{h+2} roi=2:1:{w}:{h} "
+            f"left-active=0:0:{w+4}:{h+2} right-active=1:0:{w+2}:{h+2} "
+            f"left-nr=0:1:{w+3}:{h} right-nr=1:1:{w+2}:{h} "
+            f"left-color={color(left)} right-color={color(right)} left-levels={levels[0]} right-levels={levels[1]}\n").encode()
+
+
+def payload48(a, b, job=1):
+    frame = header(job=job, size=1).replace(b"-bytes=3", f"-bytes={len(a)*6}".encode())
+    return frame + b"".join(struct.pack("<HHH", *rgb) for side in (a, b) for rgb in side) + end(job)
+
+
 class WorkerTests(unittest.TestCase):
     def exchange(self, data, valid=True):
         reply = subprocess.run([BIN, "--frame-ipc-worker"], input=data, capture_output=True, timeout=15)
@@ -59,9 +84,13 @@ class WorkerTests(unittest.TestCase):
         return reply.stdout.decode("ascii").splitlines()
 
     def test_wire_fixture(self):
+        self.check_fixture(FIXTURE.with_name("fipc31.golden"))
+        self.check_fixture(FIXTURE, legacy=True)
+
+    def check_fixture(self, path, legacy=False):
         requests = bytearray()
         expected = []
-        for entry in FIXTURE.read_text().splitlines():
+        for entry in path.read_text().splitlines():
             if entry.startswith("> "):
                 requests.extend((entry[2:] + "\n").encode())
             elif entry.startswith("# "):
@@ -71,7 +100,10 @@ class WorkerTests(unittest.TestCase):
                 expected.append(entry[2:])
         actual = self.exchange(requests)
         actual[0] = re.sub(r"version=\S+ build=\S+", "version=fixture build=cpu", actual[0])
-        self.assertEqual(actual, expected)
+        if legacy:
+            self.assertEqual(actual[1:], expected[1:])
+        else:
+            self.assertEqual(actual, expected)
 
     def test_stream_cancel_and_reuse(self):
         pair = bytes(32*32*6)
@@ -136,6 +168,162 @@ class WorkerTests(unittest.TestCase):
                 match = re.search(r"\[ " + label + r" .*?avg:([0-9.]+)", cli.stdout)
                 self.assertIsNotNone(match, cli.stdout)
                 self.assertAlmostEqual(scores[0][name], float(match.group(1)), delta=delta)
+
+    def scores48(self, w, h, a, b, **kwargs):
+        self.assertEqual(len(a), w * h)
+        self.assertEqual(len(b), w * h)
+        lines = self.exchange(begin48(w, h, **kwargs) + payload48(a, b) + QUIT)
+        self.assertTrue(lines[-1].endswith("status=ok"), lines)
+        return {r["metric"]: (float(r["value"]), r.get("clamp"))
+                for r in (dict(k.split("=") for k in line.split()[2:]) for line in lines if " SCORE " in line)}
+
+    def test_pu21_display_light_oracle(self):
+        # Full-resolution, odd, colored, with two MS-SSIM scales and asymmetric peaks.
+        w, h = 23, 21
+        rows = [line.split() for line in FIXTURE.with_name("hlg_pq.tsv").read_text().splitlines()[1:]]
+        for peak in (100, 600, 1000, 4000):
+            samples = [r for r in rows if int(r[0]) == peak]
+            pixels = [samples[(i * 13 + i // w) % len(samples)] for i in range(w*h)]
+            a = [tuple(map(int, x[2:5])) for x in pixels]
+            an = [tuple(map(float, x[5:8])) for x in pixels]
+            b = [tuple(min(65535, int(v) + (i*227) % 3100) for v in x[8:11]) for i, x in enumerate(pixels)]
+            bn = [tuple(map(pq_light, rgb)) for rgb in b]
+            levels = (f"2:203:{peak}:{samples[0][1]}", "0.5:100:1000:1.2")
+            actual = self.scores48(w, h, a, b, levels=levels)
+            expected = psnr([tuple(map(pu, x)) for x in an], [tuple(map(pu, x)) for x in bn], 256)
+            ssim, ms = similarity(list(map(pu_luma, an)), list(map(pu_luma, bn)), w, h, 256)
+            for name, value in zip(PU.split(","), (expected, ssim, ms)):
+                self.assertAlmostEqual(actual[name][0], value, delta=5e-6 if name.endswith("psnr") else 2e-8)
+                self.assertEqual(actual[name][1], "both")
+            reverse = self.scores48(w, h, b, a, left="pq", right="hlg", levels=levels[::-1], threads=1)
+            for metric, score in actual.items():
+                self.assertAlmostEqual(score[0], reverse[metric][0], delta=1e-12)
+                self.assertEqual(score[1], reverse[metric][1])
+                self.assertEqual(score, self.scores48(w, h, a, b, metrics=metric, levels=levels)[metric])
+
+    def test_hlg_levels_clamp_and_native_pq(self):
+        neutral = [(49151,)*3]
+        levels = ("1:100:600:1.1068235635757446", "1:203:1000:1.2000000476837158")
+        actual = self.scores48(1, 1, neutral, neutral, metrics="psnr,pu21-psnr", right="hlg", levels=levels)
+        self.assertEqual(actual["psnr"][0], math.inf)
+        self.assertAlmostEqual(actual["pu21-psnr"][0],
+                               20*math.log10(256 / (pu(203.14739849) - pu(137.94594560))), delta=2e-6)
+        self.assertEqual(actual["pu21-psnr"][1], "none")
+        for a, b, clamp in [(0, 65535, "left"), (65535, 0, "right")]:
+            result = self.scores48(1, 1, [(a,)*3], [(b,)*3], metrics="pu21-psnr", left="pq")
+            self.assertEqual(result["pu21-psnr"][1], clamp)
+            self.assertAlmostEqual(result["pu21-psnr"][0], 20*math.log10(256/(pu(10000) - pu(0))), places=9)
+        # One RGB48 code in a single channel must survive. No YUV or PQ round trip.
+        a, b = [(45000, 30000, 7843)], [(45000, 30001, 7843)]
+        pq = self.scores48(1, 1, a, b, metrics="pu21-psnr", left="pq")
+        self.assertAlmostEqual(pq["pu21-psnr"][0],
+                               20*math.log10(256*math.sqrt(3)/abs(pu(pq_light(30000))-pu(pq_light(30001)))), delta=1e-6)
+
+    def test_rgb48_sample_conversion(self):
+        w, h = 23, 21
+        a = [(0, 0, 0), (65535,)*3, (65535, 0, 0), (0, 0, 65535)]
+        a += [((i*8153) % 65536, (i*13) % 65536, (i*4507) % 65536) for i in range(w*h-4)]
+        b = [tuple((v+i*7) % 65536 for v in rgb) for i, rgb in enumerate(a)]
+        for transfer in ("bt709", "hlg", "pq"):
+            scores = self.scores48(w, h, a, b, left=transfer, right=transfer, metrics="psnr,ssim,msssim")
+            u, v = [[yuv444(rgb, transfer != "bt709") for rgb in picture] for picture in (a, b)]
+            self.assertAlmostEqual(scores["psnr"][0], psnr(u, v, 65535), places=9)
+            all_planes = [similarity(x, y, w, h, 65535) for x, y in zip(zip(*u), zip(*v))]
+            for i, name in enumerate(("ssim", "msssim")):
+                self.assertAlmostEqual(scores[name][0], sum(p[i] for p in all_planes)/3, places=9)
+            if transfer == "bt709":
+                changed = self.scores48(w, h, a, b, left=transfer, right=transfer, metrics="psnr,ssim,msssim",
+                                        levels=("2:203:1000:1.2", "0.5:100:600:1"))
+                self.assertEqual(scores, changed)
+
+    @unittest.skipIf(os.environ.get("PIXVQA_FRAME_WORKER_ONLY") == "ON", "portable worker has no file CLI")
+    def test_exact_display_light_file_parity(self):
+        # 0, 1/3, 2/3 and 1 are representable in both 10-bit limited YUV
+        # and RGB48. Use these exact neutrals to isolate the shared scorer.
+        w, h = 57, 43
+        groups = [[(i//6 + i//w + int(k and i%3 == 0)) % 4 for i in range(w*h)] for k in range(2)]
+        a, b = [[(21845 * v,)*3 for v in group] for group in groups]
+        with tempfile.TemporaryDirectory() as tmp:
+            files = [Path(tmp)/"ref.yuv", Path(tmp)/"test.yuv"]
+            for path, group in zip(files, groups):
+                yuv = [64 + (876//3)*v for v in group] + [512] * (2*w*h)
+                path.write_bytes(struct.pack(f"<{len(yuv)}H", *yuv))
+            for transfer in ("pq", "hlg"):
+                levels = "1:100:100:0.8459066152572632"
+                ipc = self.scores48(w, h, a, b, left=transfer, right=transfer, levels=(levels, levels))
+                args = [BIN, "-r", files[0], "-t", files[1], "-s", f"{w}x{h}", "-f", "444p:10",
+                        "--device", "cpu", "--qcs", "--metrics", PU, "--hdr-transfer", transfer,
+                        "--hdr-primaries", "bt2020", "--hdr-matrix", "bt2020nc", "--hdr-range", "limited", "-v", "0"]
+                if transfer == "hlg":
+                    args.extend(["--hdr-peak-nits", "100", "--hdr-hlg-gamma", "0.8459066152572632"])
+                cli = subprocess.run(args, cwd=tmp, capture_output=True, text=True, timeout=15,
+                                     env=dict(os.environ, PIXVQA_QCS_TRACE="1"))
+                self.assertEqual(cli.returncode, 0, cli.stderr)
+                scores = dict(re.findall(r"qcs_sample (pu21-[a-z]+) ([0-9.eE+-]+)", cli.stderr))
+                self.assertEqual(set(ipc), set(scores))
+                for name, value in scores.items():
+                    self.assertAlmostEqual(ipc[name][0], float(value), delta=1e-10)
+
+    def test_rgb48_stream_recomputes_cached_scores(self):
+        n = 11 * 11
+        begin_job = begin48(11, 11, metrics="pu21-msssim,pu21-ssim,pu21-psnr", left="pq")
+        data = bytearray(begin_job.replace(b"mode=frame count=1", b"mode=stream count=3"))
+        for index, value in enumerate((30000, 0, 30000)):
+            block = payload48([(30000,)*3]*n, [(value,)*3]*n)
+            data.extend(block[:-len(end())].replace(b"index=0", f"index={index}".encode(), 1))
+        lines = self.exchange(data + end(count=3) + QUIT)
+        scores = [line.partition("metric=")[2] for line in lines if " SCORE " in line]
+        self.assertEqual(len(scores), 9)
+        self.assertEqual(scores[:3], scores[6:])
+        self.assertIn("value=inf clamp=none", scores[2])
+        for before, after in zip(scores[:3], scores[3:6]):
+            self.assertNotEqual(before.split()[1], after.split()[1])
+            self.assertIn("clamp=right", after)
+
+    def test_rgb48_retains_every_pixel_above_hd(self):
+        # A single changed RGB component in the last pixel of an odd 1921x1081
+        # crop catches hidden sampling caps, even alignment or stride rounding.
+        w, h = 1921, 1081
+        n = w*h
+        a = struct.pack("<3H", 30000, 30000, 30000) * n
+        b = a[:-2] + struct.pack("<H", 40000)
+        frame = header(size=1).replace(b"-bytes=3", f"-bytes={len(a)}".encode())
+        lines = self.exchange(begin48(w, h, "pu21-psnr", left="pq") + frame + a + b + end() + QUIT)
+        score = float(next(line for line in lines if " SCORE " in line).split("value=")[1].split()[0])
+        delta = pu(pq_light(40000)) - pu(pq_light(30000))
+        self.assertAlmostEqual(score, 10 * math.log10(256**2 * (3*n) / delta**2), places=8)
+
+    def test_rgb48_preflight_and_framing(self):
+        for request, reason in [
+            (begin48(5, 7, "pu21-ssim"), "requires-11x11"),
+            (begin48(5, 7, "psnr"), "different-sample-domains"),
+            (begin48(5, 7, left="bt709"), "mixed-sdr-hdr-use-builtin"),
+            (begin48(5, 7, left="bt709", right="bt709"), "requires-hdr-pair"),
+            (begin48(5, 7, left="unknown"), "unsupported-transfer"),
+            (begin48(5, 7).replace(b":bt2020nc:", b":bt2020c:"), "requires-bt2020-hdr"),
+            (begin48(5, 7).replace(b":full:16", b":limited:16"), "requires-full-range-rgb-at-wire-depth"),
+            (begin48(5, 7).replace(b":full:16", b":full:10"), "requires-full-range-rgb-at-wire-depth"),
+            (begin48(5, 7).replace(b"rgb48le", b"rgb48be"), "unsupported-wire-format"),
+            (begin48(5, 7).replace(b":limited:10", b":unknown:10"), "unknown-source-range-or-depth"),
+        ]:
+            with self.subTest(request=request):
+                lines = self.exchange(request + begin(2) + b"FIPC/3 CANCEL id=2\n" + QUIT)
+                self.assertIn("reason=" + reason, lines[1])
+                self.assertTrue(lines[-3].endswith("status=unavailable"))
+        valid = begin48(5, 7)
+        for old, bad in [
+            (b"roi=2", b"roi=1:2"), (b"roi=2", b"roi=0"), (b"roi=2", b"roi=2147483647"),
+            (b"roi=2:1:5:7", b"roi=2:1:4:7"), (b"canvas=9", b"canvas=8"),
+            (b"left-nr=0:1:8:7", b"left-nr=0:1:9:9"), (b"right-color", b"x-color"),
+            (b"1000:1.2", b"1000:0"), (b"1000:1.2", b"1000:nan"), (b"1000:1.2", b"1000:inf"),
+            (b"1000:1.2", b"1000:1e400"), (b"1000:1.2", b"1000:1.2x"), (b"1000:1.2", b"10001:1.2"),
+            (b"1:100:1000", b"0:100:1000"), (b"1:100:1000", b"1:0:1000"),
+        ]:
+            with self.subTest(bad=bad):
+                self.exchange(valid.replace(old, bad) + b"FIPC/3 CANCEL id=1\n", valid=False)
+        self.exchange(begin48(4096, 2161), valid=False)
+        self.exchange(valid + header(size=5), valid=False)
+        self.exchange(valid + header(size=1).replace(b"-bytes=3", b"-bytes=210") + bytes(419), valid=False)
 
     def test_reject_bad_control_and_payload(self):
         pair = bytes(32 * 32 * 6)

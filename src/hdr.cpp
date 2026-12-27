@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdio>
 #include <sstream>
+#include <stdexcept>
 
 namespace pixvqa {
 namespace {
@@ -42,17 +43,47 @@ double pq_eotf(double e) {
   return 10000.0 * std::pow(num / den, 1.0 / m1);
 }
 
-// BT.2100 inverse HLG OETF. a is the published constant. b = 1-4a and
-// c = 1 - a ln(12-b) are the exact relations; they round to 0.28466892 and
-// 0.55991073. c is taken from the peak so a signal of 1 maps to scene value 1.
+// Inverse HLG OETF. Like the file and CUDA paths, use the published a,
+// b = 1-4a and c = 1-a ln(12-b) to anchor the log branch at white.
+// Anchoring at the knee instead changes c by less than 5e-9.
 double hlg_inverse_oetf(double e) {
   if (e <= 0.0) return 0.0;
-  if (e > 1.0) e = 1.0;
+  if (e >= 1.0) return 1.0;  // Guarantee exact peak white despite log/exp roundoff.
   constexpr double a = 0.17883277;
   const double b = 1.0 - 4.0 * a;
   const double c = 1.0 - a * std::log(12.0 - b);
   if (e <= 0.5) return (e * e) / 3.0;
   return (std::exp((e - c) / a) + b) / 12.0;
+}
+
+// BT.2100 Table 5. The same scalar multiplies all three scene components.
+// In particular, a saturated primary is not a neutral of the same code.
+HdrRgb48::Nits hlg_ootf(double rs, double gs, double bs, const Coef& c, double peak,
+                        double gamma, double black) {
+  const double ys = c.kr * rs + c.kg * gs + c.kb * bs;
+  if (!(ys > 0.0)) return {black, black, black};
+  const double scale = black == 0.0 ? peak * std::pow(ys, gamma) / ys
+                                    : (peak - black) * std::pow(ys, gamma - 1.0);
+  return {rs * scale + black, gs * scale + black, bs * scale + black};
+}
+
+uint16_t pq_code(double nits) {
+  if (nits <= 0.0) return 0;
+  if (nits >= 10000.0) return 65535;
+  const double y = std::pow(nits / 10000.0, 2610.0 / 16384.0);
+  const double ratio = (3424.0 / 4096.0 + 2413.0 / 128.0 * y) / (1.0 + 2392.0 / 128.0 * y);
+  return static_cast<uint16_t>(std::lround(65535.0 * std::pow(ratio, 2523.0 / 32.0)));
+}
+
+// Decode every 16-bit code exactly once. Keep the table off the stack.
+template <double (*decode)(double)>
+const double* rgb48_lut() {
+  static const auto table = [] {
+    std::vector<double> values(65536);
+    for (size_t i = 0; i < values.size(); ++i) values[i] = decode(i / 65535.0);
+    return values;
+  }();
+  return table.data();
 }
 
 void ycbcr_to_rgb(const Coef& c, double y, double cb, double cr, double& r, double& g, double& b) {
@@ -747,6 +778,27 @@ bool hdr_nominal_to_codes(int bit_depth, HdrRange range, double yn, double cbn, 
   return false;
 }
 
+HdrRgb48::HdrRgb48(HdrTransfer transfer, double peak_nits, double system_gamma)
+    : hlg_(transfer == HdrTransfer::Hlg), peak_(peak_nits), gamma_(system_gamma) {
+  if (!is_hdr(transfer)) throw std::invalid_argument("RGB48 requires PQ or HLG");
+  if (hlg_ && (!(peak_ >= 1 && peak_ <= 10000) || !(gamma_ > 0 && gamma_ <= 10))) {
+    throw std::invalid_argument("invalid HLG reference");
+  }
+  table_ = hlg_ ? rgb48_lut<hlg_inverse_oetf>() : rgb48_lut<pq_eotf>();
+}
+
+HdrRgb48::Nits HdrRgb48::display(Codes rgb) const {
+  const double r = table_[rgb[0]], g = table_[rgb[1]], b = table_[rgb[2]];
+  if (!hlg_) return {r, g, b};
+  return hlg_ootf(r, g, b, {0.2627, 0.6780, 0.0593}, peak_, gamma_, 0.0);
+}
+
+HdrRgb48::Codes HdrRgb48::pq(Codes rgb) const {
+  if (!hlg_) return rgb;
+  const auto nits = display(rgb);
+  return {pq_code(nits[0]), pq_code(nits[1]), pq_code(nits[2])};
+}
+
 bool hdr_display_rgb(const HdrEffective& cfg, double y, double cb, double cr,
                      double& r_nits, double& g_nits, double& b_nits, bool* gamut_clamped) {
   if (gamut_clamped) *gamut_clamped = false;
@@ -809,27 +861,10 @@ bool hdr_display_rgb(const HdrEffective& cfg, double y, double cb, double cr,
       gs = hlg_inverse_oetf(gp);
     }
 
-    const double ys = c.kr * rs + c.kg * gs + c.kb * bs;
-
-    if (!(ys > 0.0)) {
-      r_nits = g_nits = b_nits = cfg.black_nits;
-      return true;
-    }
-
-    if (cfg.black_nits == 0.0) {
-      const double scale =
-          cfg.peak_nits * std::pow(ys, cfg.hlg_gamma) / ys;
-      r_nits = rs * scale;
-      g_nits = gs * scale;
-      b_nits = bs * scale;
-    } else {
-      const double factor =
-          (cfg.peak_nits - cfg.black_nits) *
-          std::pow(ys, cfg.hlg_gamma - 1.0);
-      r_nits = rs * factor + cfg.black_nits;
-      g_nits = gs * factor + cfg.black_nits;
-      b_nits = bs * factor + cfg.black_nits;
-    }
+    const auto rgb = hlg_ootf(rs, gs, bs, c, cfg.peak_nits, cfg.hlg_gamma, cfg.black_nits);
+    r_nits = rgb[0];
+    g_nits = rgb[1];
+    b_nits = rgb[2];
 
     return std::isfinite(r_nits) && std::isfinite(g_nits) &&
            std::isfinite(b_nits);

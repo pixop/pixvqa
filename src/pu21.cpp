@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <stdexcept>
 #include <vector>
 
 namespace pixvqa {
@@ -98,33 +99,13 @@ double reconstruct_code(const PlaneBuffer& plane, HdrChromaUp up, double x, doub
   return bilinear_code(plane.ptr(), plane.stride, plane.width, plane.height, x, y);
 }
 
-struct EncodedPlane {
-  int width = 0;
-  int height = 0;
-  std::vector<double> r;
-  std::vector<double> g;
-  std::vector<double> b;
-  std::vector<double> y;
-  bool clamped = false;
-};
-
-bool encode_frame(const Frame& frame, const VideoFormat& fmt, const HdrEffective& hdr, EncodedPlane& out,
-                  std::string& err) {
+bool encode_frame(const Frame& frame, const VideoFormat& fmt, const HdrEffective& hdr,
+                  bool rgb, bool luminance, Pu21Image& out, std::string& err) {
   if (fmt.width < 1 || fmt.height < 1) {
     err = "empty frame";
     return false;
   }
-  out.width = fmt.width;
-  out.height = fmt.height;
-  const size_t n = static_cast<size_t>(fmt.width) * fmt.height;
-  out.r.assign(n, 0.0);
-  out.g.assign(n, 0.0);
-  out.b.assign(n, 0.0);
-  out.y.assign(n, 0.0);
-  out.clamped = false;
-  const double kr = hdr.side.matrix == HdrMatrix::Bt709 ? 0.2126 : 0.2627;
-  const double kg = hdr.side.matrix == HdrMatrix::Bt709 ? 0.7152 : 0.6780;
-  const double kb = hdr.side.matrix == HdrMatrix::Bt709 ? 0.0722 : 0.0593;
+  out.prepare(fmt.width, fmt.height, rgb, luminance);
   for (int y = 0; y < fmt.height; ++y) {
     const uint16_t* yrow = frame.y.ptr() + static_cast<size_t>(y) * frame.y.stride;
     for (int x = 0; x < fmt.width; ++x) {
@@ -144,17 +125,9 @@ bool encode_frame(const Frame& frame, const VideoFormat& fmt, const HdrEffective
         err = "no valid display transform for this transfer/sample";
         return false;
       }
-      if (gamut_clamped) out.clamped = true;
-      const double lum = kr * rn + kg * gn + kb * bn;
-      auto encode_one = [&](double nits) {
-        if (nits < kLMin || nits > kLMax) out.clamped = true;
-        return pu21_encode(nits);
-      };
       const size_t i = static_cast<size_t>(y) * fmt.width + x;
-      out.r[i] = encode_one(rn);
-      out.g[i] = encode_one(gn);
-      out.b[i] = encode_one(bn);
-      out.y[i] = encode_one(lum);
+      if (out.encode(i, {rn, gn, bn}, hdr.side.matrix == HdrMatrix::Bt709) || gamut_clamped)
+        out.clamped = true;
     }
   }
   return true;
@@ -180,6 +153,33 @@ double pu21_encode(double luminance_cdm2) {
   return value > 0.0 ? value : 0.0;
 }
 
+void Pu21Image::prepare(int w, int h, bool rgb, bool luminance) {
+  if (w < 1 || h < 1 || static_cast<size_t>(w) > r.max_size() / static_cast<size_t>(h))
+    throw std::invalid_argument("invalid PU21 image dimensions");
+  width = w;
+  height = h;
+  const size_t n = static_cast<size_t>(w) * h;
+  r.resize(rgb ? n : 0);
+  g.resize(rgb ? n : 0);
+  b.resize(rgb ? n : 0);
+  y.resize(luminance ? n : 0);
+  clamped = false;
+}
+
+bool Pu21Image::encode(size_t i, const HdrRgb48::Nits& nits, bool bt709) {
+  const auto outside = [](double n) { return n < kLMin || n > kLMax; };
+  const auto rn = nits[0], gn = nits[1], bn = nits[2];
+  if (!r.empty()) {
+    r[i] = pu21_encode(rn);
+    g[i] = pu21_encode(gn);
+    b[i] = pu21_encode(bn);
+  }
+  const double lum = bt709 ? 0.2126 * rn + 0.7152 * gn + 0.0722 * bn
+                           : 0.2627 * rn + 0.6780 * gn + 0.0593 * bn;
+  if (!y.empty()) y[i] = pu21_encode(lum);
+  return outside(rn) || outside(gn) || outside(bn) || outside(lum);
+}
+
 double pu21_psnr_from_mse(double mse) {
   if (mse == 0.0) return std::numeric_limits<double>::infinity();
   return 10.0 * std::log10((kPuPeak * kPuPeak) / mse);
@@ -197,16 +197,29 @@ std::string pu21_score_frame(const Frame& ref, const Frame& dist, const VideoFor
                              const HdrEffective& ref_hdr, const HdrEffective& dist_hdr, bool want_psnr,
                              bool want_ssim, bool want_msssim, int threads, Pu21FrameScore& out) {
   out = Pu21FrameScore{};
-  if (threads < 1) threads = 1;
   if ((want_ssim || want_msssim) && (fmt.width < 11 || fmt.height < 11)) {
     return "PU21-SSIM and PU21-MS-SSIM need at least 11x11 luma";
   }
-  EncodedPlane a, b;
+  Pu21Image a, b;
   std::string err;
-  if (!encode_frame(ref, fmt, ref_hdr, a, err)) return "reference: " + err;
-  if (!encode_frame(dist, fmt, dist_hdr, b, err)) return "distorted: " + err;
+  if (!encode_frame(ref, fmt, ref_hdr, want_psnr, want_ssim || want_msssim, a, err)) return "reference: " + err;
+  if (!encode_frame(dist, fmt, dist_hdr, want_psnr, want_ssim || want_msssim, b, err)) return "distorted: " + err;
+  return pu21_score_images(a, b, want_psnr, want_ssim, want_msssim, threads, out);
+}
+
+std::string pu21_score_images(const Pu21Image& a, const Pu21Image& b, bool want_psnr,
+                              bool want_ssim, bool want_msssim, int threads, Pu21FrameScore& out) {
+  out = Pu21FrameScore{};
+  const int w = a.width, h = a.height;
+  const size_t n = static_cast<size_t>(w) * h;
+  if (w <= 0 || h <= 0 || w != b.width || h != b.height) return "invalid PU21 image dimensions";
+  for (const auto* image : {&a, &b}) {
+    if (want_psnr && (image->r.size() != n || image->g.size() != n || image->b.size() != n))
+      return "missing PU21 RGB samples";
+    if ((want_ssim || want_msssim) && (image->y.size() != n || w < 11 || h < 11))
+      return "PU21-SSIM and PU21-MS-SSIM need at least 11x11 luma";
+  }
   out.clamped = a.clamped || b.clamped;
-  const size_t n = a.r.size();
   if (want_psnr) {
     long double acc = 0.0;
     for (size_t i = 0; i < n; ++i) {
@@ -235,12 +248,10 @@ std::string pu21_score_frame(const Frame& ref, const Frame& dist, const VideoFor
     out.psnr_g = pu21_psnr_from_mse(out.mse_g);
     out.psnr_b = pu21_psnr_from_mse(out.mse_b);
   }
-  if (want_ssim) {
-    out.ssim = ssim_mean_doubles(a.y.data(), fmt.width, b.y.data(), fmt.width, fmt.width, fmt.height,
-                                 kPuPeak, true);
-  }
   if (want_msssim) {
-    out.msssim = msssim_plane_doubles(a.y.data(), b.y.data(), fmt.width, fmt.height, kPuPeak, threads);
+    out.msssim = msssim_plane_doubles(a.y.data(), b.y.data(), w, h, kPuPeak, threads, want_ssim ? &out.ssim : nullptr);
+  } else if (want_ssim) {
+    out.ssim = ssim_means_doubles(a.y.data(), w, b.y.data(), w, w, h, kPuPeak, threads).ssim;
   }
   return {};
 }
