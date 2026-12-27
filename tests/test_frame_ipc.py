@@ -1,10 +1,13 @@
 """Exercise the actual native worker without Python ML or video dependencies."""
+import csv
+import json
 import math
 import os
 from pathlib import Path
 import re
 import struct
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -103,6 +106,8 @@ class WorkerTests(unittest.TestCase):
                 self.assertTrue(entry.startswith("< "))
                 expected.append(entry[2:])
         actual = self.exchange(requests)
+        if path.name == "fipc34.golden":
+            self.check_player_reports(requests, actual)
         actual[0] = re.sub(r"version=\S+ build=\S+", "version=fixture build=cpu", actual[0])
         if ",vmaf" not in actual[0]:
             expected[0] = expected[0].replace(",vmaf", "")
@@ -110,6 +115,59 @@ class WorkerTests(unittest.TestCase):
             self.assertEqual(actual[1:], expected[1:])
         else:
             self.assertEqual(actual, expected)
+
+    def check_player_reports(self, requests, replies):
+        verifier = [sys.executable, ROOT / "scripts/validate_player_exports.py"]
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / "replies.fipc"
+            env = dict(os.environ, PIXVQA_LEARNED_CONFIG="none", PIXVQA_REAL_BIN=str(BIN),
+                       PIXVQA_REPLY_LOG=str(log))
+            process = subprocess.run(verifier + ["--frame-ipc-worker"], input=requests, env=env,
+                                     capture_output=True, check=True, timeout=15)
+            self.assertEqual(process.stdout, log.read_bytes())
+            self.assertEqual(replies, process.stdout.decode("ascii").splitlines())
+            hello = dict(item.split("=", 1) for item in replies[0].split()[2:])
+            job = dict(job_id=1, mode="buffer", status="complete", coverage="complete",
+                       processed_pairs=2, span_us=80000)
+            worker = dict(protocol="FIPC/3.4", version=hello["version"], build=hello["build"])
+            timeline = [dict(index=i, pts_us=t, left_pts_us=t, right_pts_us=t,
+                             left_key=f"{t}:0", right_key=f"{t}:0") for i, t in enumerate((0, 40000))]
+            summaries, samples = [], []
+            for metric in ("psnr", "xpsnr"):
+                score = dict(metric=metric, side="pair", status="positive-infinity",
+                             value=None, raw=None, reason=None)
+                samples.extend(dict(**score, **t) for t in timeline)
+                summaries.append(dict(**score, minimum_status="positive-infinity", minimum=None,
+                                      samples=2, excluded=0, worst_index=0, worst_pts_us=0,
+                                      qcs=100, qcs_lower=30, qcs_upper=50, qcs_status="ok"))
+            report = dict(schema_version=1, job=job, worker=worker, timeline=timeline,
+                          summaries=summaries, samples=samples)
+            json_path = Path(folder) / "job.json"
+            json_path.write_text(json.dumps(report))
+            csv_path = Path(folder) / "job.csv"
+            with csv_path.open("w", newline="", encoding="utf-8") as file:
+                columns = ["schema_version", "record", "field", "data"] + list(timeline[0]) + list(summaries[0])
+                writer = csv.DictWriter(file, fieldnames=columns)
+                writer.writeheader()
+                for kind in ("job", "worker"):
+                    for key, value in report[kind].items():
+                        writer.writerow(dict(schema_version=1, record=kind, field=key, data=value))
+                for kind, rows in (("pair", timeline), ("sample", samples), ("summary", summaries)):
+                    for row in rows:
+                        writer.writerow(dict(schema_version=1, record=kind, **row))
+            run = subprocess.run(verifier + [log, json_path, csv_path], capture_output=True, timeout=5)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            # A syntactically valid report can still disagree with the original worker.
+            summaries[0]["qcs"] = 99
+            json_path.write_text(json.dumps(report))
+            run = subprocess.run(verifier + [log, json_path], capture_output=True, timeout=5)
+            self.assertNotEqual(run.returncode, 0)
+            self.assertIn(b"qcs", run.stderr)
+            # Even if the worker and file agree, check the trace independently.
+            log.write_bytes(process.stdout.replace(b"qcs=100", b"qcs=99", 1))
+            run = subprocess.run(verifier + [log, json_path], capture_output=True, timeout=5)
+            self.assertNotEqual(run.returncode, 0)
+            self.assertIn(b"QCS from exported samples", run.stderr)
 
     def test_stream_cancel_and_reuse(self):
         pair = bytes(32*32*6)

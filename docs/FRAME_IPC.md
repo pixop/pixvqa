@@ -614,6 +614,55 @@ tensor hashes before comparing pooled scores. Runs at 12, 24 and 60 fps
 covered overlapping windows and partial tails. The largest observed
 absolute difference from the file adapter was below 8.35e-6 on CPU and CUDA.
 
+## Checking video-compare reports
+
+Report files belong to the player. A production worker needs no export
+setting, filename, file handle or new protocol feature. In video-compare
+set `--metrics-options export=both` to save schema version 1 CSV and JSON.
+The player retains the comparison clock, original source keys, swap,
+region and color information. It joins them to `SCORE` and `ERROR` by
+job, metric, visual side and original frame index. Deferred scores retain
+their input index even when delivered at `END`.
+
+For an independent check, [validate_player_exports.py](../scripts/validate_player_exports.py)
+can observe the worker's stdout in a local test run. It passes the binary
+input pipe straight through to PixVQA. It saves only control replies in
+a new, exclusively created log. The following example uses a POSIX shell
+from the PixVQA checkout, a configured worker and absolute input paths.
+
+```sh
+verifier="$PWD/scripts/validate_player_exports.py"
+export PIXVQA_REAL_BIN="$PWD/build/cpu/pixvqa"
+out=$(mktemp -d)
+export PIXVQA_REPLY_LOG="$out/replies.fipc"
+cd "$out" || exit 1
+video-compare --hdr --pixvqa "$verifier" --metrics vmaf,cvqa-hdr-nr \
+  --metrics-options roi=full:cvqa-interval=0.25:export=both \
+  /path/to/reference-hlg.mkv /path/to/encode-pq.mkv
+python3 "$verifier" replies.fipc *.csv *.json
+```
+
+Press **Ctrl+M** on a filled buffer, wait for the filenames, then press
+**Alt+M** and let playback advance. Quit after both reports finish. Use
+a fresh log for each worker process, including a restart after a forced
+cancellation. Use the actual worker directly for normal playback.
+
+The check reads each file independently and matches complete exchanges
+through `DONE`. It checks worker and model identity, sample values and
+indices, raw predictions, errors, aggregate scores, minima and QCS.
+It recomputes QCS from each exported trace. A reply log cannot establish
+the original media timestamps on its own. The player tests verify them
+with known frame clocks.
+
+To also check the calibration and raw FP32 pooling, use the CVQA Python
+environment with NumPy and PyTorch. The verifier checks the profile
+digest against `LOADED` before using it.
+
+```sh
+python3 "$verifier" --cvqa-profile /path/to/NR_HDR_VQA.npy \
+  replies.fipc *.csv *.json
+```
+
 ## Checking the CVQA model
 
 `make test-cpu` and CTest exercise model negotiation, partial failures,
