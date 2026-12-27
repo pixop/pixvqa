@@ -14,9 +14,14 @@ class FrameCvqa {
   fipc::Record activate(const std::string& device, int threads);
   fipc::Record estimate(const uint8_t* src, size_t stride, const fipc::Picture& picture,
                         int threads, const std::vector<uint8_t>& rendered);
+  // Sequence input is converted at the midpoint and consumed only when
+  // its entire sampling interval has arrived.
+  static std::vector<uint8_t> prepare(const uint8_t* src, size_t stride, const fipc::Picture& p, int threads);
+  fipc::Record pool(const std::vector<float>& samples);
   void idle();
 
  private:
+  fipc::Record exchange(const std::string& line, const uint8_t* data, size_t size);
   struct Session {
     std::unique_ptr<ModelPipe> pipe;
     fipc::Record info;

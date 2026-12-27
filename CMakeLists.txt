@@ -21,6 +21,9 @@ if(Python3_Interpreter_FOUND)
            ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_frame_ipc.py)
   add_test(NAME frame_ipc_cvqa COMMAND ${CMAKE_COMMAND} -E env "PIXVQA_BIN=$<TARGET_FILE:pixvqa>"
            ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_frame_ipc_cvqa.py)
+  add_test(NAME frame_sequence COMMAND ${CMAKE_COMMAND} -E env "PIXVQA_BIN=$<TARGET_FILE:pixvqa>"
+           "PIXVQA_FRAME_WORKER_ONLY=$<IF:$<BOOL:${PIXVQA_FRAME_WORKER_ONLY}>,ON,OFF>"
+           ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_frame_sequence.py)
 endif()
 
 if(PIXVQA_FRAME_WORKER_ONLY)

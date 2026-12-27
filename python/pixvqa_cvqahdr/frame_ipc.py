@@ -115,6 +115,20 @@ class Scorer:
             raise RuntimeError("nonfinite prediction")
         return raw, value
 
+    def pool(self, data: bytes) -> tuple[float, float]:
+        import numpy as np
+        import torch
+        from pixvqa_cvqahdr.adapter import calibrate, pool_raw
+
+        # The coordinator returns only verified raw quality1 samples for
+        # one side. No frame history lives in this persistent process.
+        samples = np.frombuffer(data, dtype="=f4").copy()
+        raw = pool_raw(samples, torch)
+        value, = calibrate([raw], self.calibration, self.logistic)
+        if not math.isfinite(raw) or not math.isfinite(value):
+            raise RuntimeError("nonfinite pool")
+        return raw, value
+
     def memory(self):
         import torch
         from pixvqa_device import peak_rss_bytes
@@ -144,6 +158,21 @@ def serve(args, source, out):
             return 0
         if not line.endswith(b"\n") or len(line) > 64:
             raise ValueError("invalid input header")
+        if line.startswith(b"POOL "):
+            count = int(line.split()[1])
+            if not 2 <= count <= 1000000:
+                raise ValueError("invalid pool length")
+            data = source.read(4 * count)
+            if len(data) != 4 * count:
+                raise EOFError("short pool input")
+            try:
+                raw, value = scorer.pool(data)
+                reply("VALUE", raw=raw, value=value, **scorer.memory())
+            except Exception as exc:
+                reply("ERROR", reason=failure(exc))
+            finally:
+                del data
+            continue
         op, w, h = line.split()
         width, height = int(w), int(h)
         if (op != b"RGB" or min(width, height) < 1 or max(width, height) > 8192

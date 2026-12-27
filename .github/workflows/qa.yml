@@ -63,6 +63,7 @@ jobs:
         run: |
           python3 tests/test_frame_ipc.py
           PIXVQA_BIN=build/cpu/pixvqa python3 tests/test_frame_ipc_cvqa.py
+          PIXVQA_BIN=build/cpu/pixvqa python3 tests/test_frame_sequence.py
           python3 tests/test_frame_devices.py
 
       - name: QCS regression suite

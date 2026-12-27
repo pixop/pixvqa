@@ -19,11 +19,14 @@ struct QcsAccum {
 
   void add(double q) {
     if (std::isnan(q)) return;
-    const double width = upper - lower;
-    double z = (q - lower) / width;
-    if (z < 0.0) z = 0.0;
-    if (z > 1.0) z = 1.0;
-    sum_clamped += z;
+    if (q >= upper) {
+      sum_clamped += 1.0;
+    } else if (q > lower) {
+      const double width = upper - lower;
+      // Opposite-sign finite bounds can have a width greater than DBL_MAX.
+      sum_clamped += std::isfinite(width) ? (q - lower) / width :
+                     (q * 0.5 - lower * 0.5) / (upper * 0.5 - lower * 0.5);
+    }
     ++finite;
   }
 

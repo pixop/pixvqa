@@ -2,6 +2,7 @@
 
 #include "frame_cvqa.hpp"
 #include "frame_metrics.hpp"
+#include "frame_sequence.hpp"
 #include "pixvqa/fipc.hpp"
 
 #include <cmath>
@@ -39,15 +40,15 @@ bool receive(Record& record) {
   return true;
 }
 
-void send(const std::string& op, std::initializer_list<fipc::Field> fields) {
+void send(const std::string& op, const std::vector<fipc::Field>& fields) {
   const auto line = fipc::encode(op, fields);
   require(std::fwrite(line.data(), 1, line.size(), stdout) == line.size() && std::fflush(stdout) == 0,
           "cannot write reply");
 }
 
-void read_picture(std::vector<uint8_t>& rgb) {
-  if (rgb.empty()) return;
-  require(std::fread(rgb.data(), 1, rgb.size(), stdin) == rgb.size(), "truncated frame payload");
+void read_picture(std::vector<uint8_t>& rgb, size_t bytes) {
+  require(bytes <= rgb.size(), "payload exceeds negotiated buffer");
+  if (bytes) require(std::fread(rgb.data(), 1, bytes, stdin) == bytes, "truncated frame payload");
 }
 
 int64_t timestamp(const std::string& token) {
@@ -139,8 +140,9 @@ Pair describe(const Record& begin, bool extended, int width, int height) {
 }
 
 std::string rejection(const std::string& metric, const Record& request, const Pair& pair, int width, int height) {
-  if (!fipc::pu21(metric) && metric != "psnr" && metric != "ssim" && metric != "msssim") return "unsupported-metric";
-  if (request.get("device") != "auto" && request.get("device") != "cpu" && !request.fields.count("nr-sides"))
+  if (!fipc::sequence_metric(metric) || metric == "cvqa-hdr-nr") return "unsupported-metric";
+  if (request.get("device") != "auto" && request.get("device") != "cpu" &&
+      (!request.fields.count("nr-sides") || request.get("nr-sides") == "none"))
     return "unsupported-device";
   if (!width || !height) return "no-overlapping-content";
   if (!pair.unsupported.empty()) return pair.unsupported;
@@ -191,6 +193,17 @@ struct Input {
   fipc::Rect region;
   bool estimate = false;
   std::vector<uint8_t> pq8{};
+  size_t meter = 0;
+  fipc::Rect current{};
+
+  void prepare(const std::vector<uint8_t>& pixels, int threads) {
+    if (!estimate || !pq8.empty()) return;
+    try {
+      pq8 = FrameCvqa::prepare(crop(pixels, picture.nr), stride(), picture, threads);
+    } catch (const std::bad_alloc&) {
+      // An empty midpoint is reported at the end of its interval.
+    }
+  }
 
   std::vector<uint8_t>* shared_pq(fipc::Rect roi) {
     if (estimate && picture.transfer == "hlg" && roi.contains(picture.nr) && picture.nr.contains(roi)) return &pq8;
@@ -198,16 +211,16 @@ struct Input {
   }
 
   uint64_t bytes() const { return region.pixels() * (picture.rgb_depth == 16 ? 6 : 3); }
-  size_t stride() const { return static_cast<size_t>(region.w) * (picture.rgb_depth == 16 ? 6 : 3); }
+  size_t stride() const { return static_cast<size_t>(current.w) * (picture.rgb_depth == 16 ? 6 : 3); }
 
   const uint8_t* crop(const std::vector<uint8_t>& pixels, fipc::Rect area) const {
-    require(region.contains(area), "crop outside payload");
-    return pixels.data() + (area.y - region.y) * stride() + (area.x - region.x) * (picture.rgb_depth == 16 ? 6 : 3);
+    require(current.contains(area), "crop outside payload");
+    return pixels.data() + (area.y - current.y) * stride() + (area.x - current.x) * (picture.rgb_depth == 16 ? 6 : 3);
   }
 };
 
 bool negotiate_nr(const Record& begin, FrameCvqa& model, int depth, int threads,
-                  Input& left, Input& right, bool& partial) {
+                  Input& left, Input& right, bool& partial, const FrameSequence* sequence) {
   const auto& id = begin.get("id");
   const auto& sides = begin.get("nr-sides");
   require(sides == "left" || sides == "right" || sides == "both", "invalid nr-sides");
@@ -215,7 +228,8 @@ bool negotiate_nr(const Record& begin, FrameCvqa& model, int depth, int threads,
   for (auto* input : {&left, &right}) {
     if (sides != "both" && sides != input->side) continue;
     std::string reason = fipc::nr_error(input->picture, depth, input->region);
-    if (begin.get("mode") != "frame") reason = "requires-frame-mode";
+    if (reason.empty() && sequence) reason = sequence->nr_error(begin.integer("count"));
+    if (!sequence && begin.get("mode") != "frame") reason = "requires-frame-mode";
     if (begin.get("format") != "rgb24" && begin.get("format") != "rgb48le") reason = "unsupported-wire-format";
     if (reason.empty()) {
       if (info.op.empty()) {
@@ -235,17 +249,23 @@ bool negotiate_nr(const Record& begin, FrameCvqa& model, int depth, int threads,
   return left.estimate || right.estimate;
 }
 
-void estimate(const std::string& id, const std::string& index, FrameCvqa& model, int threads,
-              const Input& input, const std::vector<uint8_t>& pixels, bool& partial) {
+void estimate(const std::string& id, uint64_t position, FrameCvqa& model, int threads,
+              Input& input, const std::vector<uint8_t>& pixels, bool& partial, FrameSequence* sequence) {
   if (!input.estimate) return;
+  const auto index = to_string(position);
   const auto& p = input.picture;
-  const auto result = model.estimate(input.crop(pixels, p.nr), input.stride(), p, threads, input.pq8);
+  const auto result = sequence && input.pq8.empty()
+      ? Record{"ERROR", {{"reason", "out-of-memory"}}}
+      : model.estimate(sequence ? nullptr : input.crop(pixels, p.nr), input.stride(), p, threads, input.pq8);
+  input.pq8.clear();
   if (result.op == "ERROR") {
     send("ERROR", {{"id", id}, {"index", index}, {"metric", cvqa}, {"side", input.side}, {"reason", result.get("reason")}});
     partial = true;
     return;
   }
-  send("SCORE", {{"id", id}, {"index", index}, {"metric", cvqa}, {"side", input.side}, {"kind", "single-frame"},
+  if (sequence) sequence->metrics[input.meter].sample(position, result);
+  send("SCORE", {{"id", id}, {"index", index}, {"metric", cvqa}, {"side", input.side},
+                 {"kind", sequence ? "sample" : "single-frame"},
                  {"source", p.transfer}, {"effective", fipc::effective_transfer(p)},
                  {"raw", result.get("raw")}, {"value", result.get("value")},
                  {"rss", result.get("rss")}, {"allocated", result.get("allocated")}, {"reserved", result.get("reserved")}});
@@ -262,7 +282,14 @@ void serve_job(const Record& begin, FrameCvqa& model) {
   const std::initializer_list<const char*> side_extra = {
       "canvas", "roi", "left-active", "right-active", "left-nr", "right-nr",
       "left-color", "right-color", "left-levels", "right-levels", "nr-sides"};
-  begin.check("BEGIN", {"id", "mode", "count", "metrics", "device", "threads", "width", "height",
+  const bool temporal = begin.fields.count("qcs") != 0;
+  Record envelope = begin;
+  if (temporal) {
+    require(independent && (begin.get("mode") == "buffer" || begin.get("mode") == "capture"), "invalid sequence mode");
+    for (const auto* key : {"qcs", "ranges", "tick-us", "cvqa-interval"})
+      require(envelope.fields.erase(key) == 1, "incomplete sequence settings");
+  }
+  envelope.check("BEGIN", {"id", "mode", "count", "metrics", "device", "threads", "width", "height",
                         "format", "left", "right", "left-trc", "right-trc", "reference", "timebase",
                         "fps-num", "fps-den", "fps-confidence"},
               independent ? side_extra : extended ? extra : std::initializer_list<const char*>{});
@@ -271,6 +298,7 @@ void serve_job(const Record& begin, FrameCvqa& model) {
   const auto& mode = begin.get("mode");
   require((mode == "frame" && count == 1) || mode == "stream" || mode == "buffer" || mode == "capture",
           "invalid mode/count");
+  if (temporal) require((mode == "buffer") == (count > 0), "buffer needs a count and capture needs an open stream");
   require(begin.get("left") != begin.get("right") && begin.get("reference") == "left", "invalid reference order");
   require(begin.get("timebase") == "1:1000000", "timestamps must be microseconds");
   const int width = static_cast<int>(begin.integer("width", fipc::max_dimension));
@@ -286,6 +314,9 @@ void serve_job(const Record& begin, FrameCvqa& model) {
           "invalid cadence");
 
   const auto selection = fipc::list(begin.get("metrics"));
+  std::optional<FrameSequence> job;
+  if (temporal) job.emplace(begin, selection);
+  auto* sequence = job ? &*job : nullptr;
   std::vector<std::string> native;
   bool partial = false;
   for (const auto& metric : selection) {
@@ -303,8 +334,19 @@ void serve_job(const Record& begin, FrameCvqa& model) {
   Input left{"left", pair.left, paired}, right{"right", pair.right, paired};
   bool nr = false;
   if (independent) {
-    require(std::find(selection.begin(), selection.end(), cvqa) != selection.end(), "nr-sides without cvqa-hdr-nr");
-    nr = negotiate_nr(begin, model, pair.depth, threads, left, right, partial);
+    if (std::find(selection.begin(), selection.end(), cvqa) != selection.end()) {
+      nr = negotiate_nr(begin, model, pair.depth, threads, left, right, partial, sequence);
+    } else {
+      require(sequence && begin.get("nr-sides") == "none", "nr-sides without cvqa-hdr-nr");
+    }
+  }
+  if (sequence) {
+    for (const auto& metric : native) sequence->accept(metric);
+    for (auto* input : {&left, &right}) {
+      if (!input->estimate) continue;
+      input->meter = sequence->metrics.size();
+      sequence->accept(cvqa, input->side);
+    }
   }
   if (native.empty() && !nr) {
     send("DONE", {{"id", id}, {"count", "0"}, {"span-us", "0"}, {"status", "unavailable"}});
@@ -320,8 +362,10 @@ void serve_job(const Record& begin, FrameCvqa& model) {
     auto accepted = native;
     if (nr) accepted.push_back(cvqa);
     const auto sides = left.estimate ? (right.estimate ? "both" : "left") : (right.estimate ? "right" : "none");
-    send("ACCEPT", {{"id", id}, {"metrics", fipc::join(accepted)}, {"device", native.empty() ? "none" : "cpu"},
-                    {"nr-sides", sides}, {"left-region", left.region.str()}, {"right-region", right.region.str()}});
+    std::vector<fipc::Field> plan{{"id", id}, {"metrics", fipc::join(accepted)}, {"device", native.empty() ? "none" : "cpu"},
+                                 {"nr-sides", sides}, {"left-region", left.region.str()}, {"right-region", right.region.str()}};
+    if (sequence) plan.emplace_back("cvqa-step", nr ? to_string(sequence->schedule.step) : "0");
+    send("ACCEPT", plan);
   } else {
     send("ACCEPT", {{"id", id}, {"metrics", fipc::join(native)}, {"device", "cpu"}});
   }
@@ -340,18 +384,27 @@ void serve_job(const Record& begin, FrameCvqa& model) {
     if (request.op == "END") {
       request.check("END", {"id", "count"});
       require(next && request.integer("count") == next && (!count || count == next), "incorrect final count");
+      if (sequence) {
+        for (const auto& metric : sequence->metrics)
+          send("SUMMARY", sequence->summary(id, next, metric, model, partial));
+      }
       send("DONE", {{"id", id}, {"count", to_string(next)}, {"span-us", span}, {"status", partial ? "partial" : "ok"}});
       return;
     }
     request.check("FRAME", {"id", "index", "pts", "duration", "left-pts", "right-pts", "left-key", "right-key",
                             "left-bytes", "right-bytes"});
     require(request.integer("index") == next && next < (count ? count : fipc::max_frames), "unexpected frame index");
-    require(request.integer("left-bytes") == left.bytes() && request.integer("right-bytes") == right.bytes(), "bad payload length");
+    const bool sample = nr && (!sequence || sequence->schedule.midpoint(next, count));
+    left.current = sample ? left.region : paired;
+    right.current = sample ? right.region : paired;
+    const auto bytes = [&](const Input& input) { return input.current.pixels() * (pair.depth == 16 ? 6 : 3); };
+    require(request.integer("left-bytes") == bytes(left) && request.integer("right-bytes") == bytes(right), "bad payload length");
     timestamp(request.get("left-pts"));
     timestamp(request.get("right-pts"));
     const auto pts = timestamp(request.get("pts"));
     const auto duration = request.integer("duration", INT64_MAX);
     if (!next) first_pts = pts;
+    if (sequence) sequence->observe(next, first_pts, last_pts, pts, duration);
     if (pts != INT64_MIN) {
       require(pts >= last_pts, "comparison timestamps out of order");
       last_pts = pts;
@@ -362,17 +415,24 @@ void serve_job(const Record& begin, FrameCvqa& model) {
       require(elapsed <= UINT64_MAX - duration, "comparison span overflow");
       span = to_string(elapsed + duration);
     }
-    read_picture(rgb);
-    if (scorer) scorer->set_reference(left.crop(rgb, roi), left.stride(), left.shared_pq(roi));
-    auto& test_pixels = nr ? other : rgb;
-    read_picture(test_pixels);
-    if (scorer) scorer->set_test(right.crop(test_pixels, roi), right.stride(), right.shared_pq(roi));
+    // On non-midpoints only native crops cross the public pipe. No NR
+    // payload is needed then, even if the full valid picture is larger.
+    // Keep the negotiated scratch space across sparse frames. Resizing
+    // from zero would clear an entire 4K payload before each read.
+    read_picture(rgb, bytes(left));
+    if (scorer) scorer->set_reference(left.crop(rgb, roi), left.stride(), sample ? left.shared_pq(roi) : nullptr);
+    auto& test_pixels = sample ? other : rgb;
+    read_picture(test_pixels, bytes(right));
+    if (scorer) scorer->set_test(right.crop(test_pixels, roi), right.stride(), sample ? right.shared_pq(roi) : nullptr);
 
     const auto index = to_string(next);
-    for (const auto& metric : native) {
+    for (size_t i = 0; i < native.size(); ++i) {
+      const auto& metric = native[i];
       std::string value;
       try {
-        value = score_value(scorer->score(metric), metric);
+        const double score = scorer->score(metric);
+        value = score_value(score, metric);
+        if (sequence) sequence->metrics[i].add(next, score);
       } catch (const std::exception& e) {
         partial = true;
         std::fprintf(stderr, "pixvqa: %s: %s\n", metric.c_str(), e.what());
@@ -385,10 +445,17 @@ void serve_job(const Record& begin, FrameCvqa& model) {
         send("SCORE", {{"id", id}, {"index", index}, {"metric", metric}, {"value", value}});
       }
     }
-    if (nr) {
-      estimate(id, index, model, threads, left, rgb, partial);
-      estimate(id, index, model, threads, right, test_pixels, partial);
-      model.idle();
+    if (sequence && sample) {
+      left.prepare(rgb, threads);
+      right.prepare(test_pixels, threads);
+    }
+    if (nr && (!sequence || sequence->schedule.complete(next))) {
+      // Hold at most one RGB8 picture per selected side. An unfinished
+      // tail never reaches the model and never generates a sample.
+      const auto at = sequence ? sequence->schedule.sample_index(next) : next;
+      estimate(id, at, model, threads, left, rgb, partial, sequence);
+      estimate(id, at, model, threads, right, test_pixels, partial, sequence);
+      if (!sequence) model.idle();
     }
     send("ACK", {{"id", id}, {"index", index}});
     ++next;
@@ -406,11 +473,11 @@ int run_frame_worker(const char* version, const char* build) {
 #endif
   try {
     FrameCvqa model;
-    send("READY", {{"minor", "2"}, {"version", version}, {"build", build}, {"formats", "rgb24,rgb48le"},
+    send("READY", {{"minor", "3"}, {"version", version}, {"build", build}, {"formats", "rgb24,rgb48le"},
                    {"modes", "frame,stream,buffer,capture"}, {"max-side", to_string(fipc::max_dimension)},
                    {"max-bytes", to_string(fipc::max_frame_bytes)}, {"max-frames", to_string(fipc::max_frames)},
                    {"devices", "cpu"}, {"metrics", "psnr,ssim,msssim,pu21-psnr,pu21-ssim,pu21-msssim,cvqa-hdr-nr"},
-                   {"models", model.configured() ? "cvqa-hdr-nr" : "none"}, {"loaded", "none"}, {"qcs", "none"},
+                   {"models", model.configured() ? "cvqa-hdr-nr" : "none"}, {"loaded", "none"}, {"qcs", "psnr,ssim,msssim,pu21-psnr,pu21-ssim,pu21-msssim,cvqa-hdr-nr"},
                    {"transfer", "sdr,pq,hlg"}, {"alignment", "2"}, {"min-psnr", "2"}, {"min-ssim", "22"}, {"min-msssim", "22"},
                    {"max-pixels", to_string(fipc::max_pixels)}, {"alignment48", "1"}, {"min48-psnr", "1"},
                    {"min48-ssim", "11"}, {"min48-msssim", "11"}});

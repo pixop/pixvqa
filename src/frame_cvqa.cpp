@@ -219,32 +219,50 @@ Record FrameCvqa::activate(const std::string& requested, int threads) {
   }
 }
 
+std::vector<uint8_t> FrameCvqa::prepare(const uint8_t* src, size_t stride, const fipc::Picture& p, int threads) {
+  return rgb8(src, stride, p, threads);
+}
+
+Record FrameCvqa::pool(const std::vector<float>& samples) {
+  // Private pipe on one host. Use native-endian FP32 to match the hook.
+  static_assert(sizeof(float) == 4 && std::numeric_limits<float>::is_iec559, "CVQA requires binary32");
+  return exchange("POOL " + to_string(samples.size()) + "\n",
+                  reinterpret_cast<const uint8_t*>(samples.data()), samples.size() * sizeof(float));
+}
+
 Record FrameCvqa::estimate(const uint8_t* src, size_t stride, const fipc::Picture& p,
                            int threads, const std::vector<uint8_t>& rendered) {
   if (!current_) return error("backend-exited");
-  auto& pipe = *current_->pipe;
   try {
     const auto row = static_cast<size_t>(p.nr.w) * 3;
     std::vector<uint8_t> converted;
     if (!rendered.empty()) {
-      require(rendered.size() == row * p.nr.h, "invalid PQ render size");
+      require(rendered.size() == row * p.nr.h, "invalid RGB8 render size");
       src = rendered.data();
     } else if (p.rgb_depth != 8 || stride != row) {
       converted = rgb8(src, stride, p, threads);
       src = converted.data();
     }
     const auto line = "RGB " + to_string(p.nr.w) + " " + to_string(p.nr.h) + "\n";
+    return exchange(line, src, row * p.nr.h);
+  } catch (const std::bad_alloc&) {
+    return error("out-of-memory");
+  }
+}
+
+Record FrameCvqa::exchange(const std::string& line, const uint8_t* data, size_t size) {
+  if (!current_) return error("backend-exited");
+  auto& pipe = *current_->pipe;
+  try {
     pipe.deadline(45);
     pipe.write(reinterpret_cast<const uint8_t*>(line.data()), line.size());
-    pipe.write(src, row * p.nr.h);
+    pipe.write(data, size);
     auto result = validate(fipc::parse(pipe.line()), false);
     require(pipe.deadline(0), "model timed out");
     if (result.op == "VALUE") {
       for (const auto* key : {"rss", "allocated", "reserved"}) current_->info.fields[key] = result.get(key);
     }
     return result;
-  } catch (const std::bad_alloc&) {
-    return error("out-of-memory");
   } catch (const std::exception& e) {
     std::fprintf(stderr, "pixvqa cvqa-hdr-nr: %s\n", e.what());
     auto failure = error(pipe.expired() ? "inference-timeout" : "backend-exited");

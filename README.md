@@ -81,8 +81,9 @@ See [Learned Metrics](docs/LEARNED_METRICS.md) for detailed requirements and set
 For applications that already have decoded frames, [the optional frame
 worker](docs/FRAME_IPC.md) scores aligned RGB24 or RGB48LE pairs with CPU
 PSNR, SSIM and MS-SSIM, and full-resolution PU21 on PQ and HLG pairs.
-FIPC/3.2 adds optional CVQA-HDR-NR single-frame estimates on either or
-both sides. The worker renders HLG to PQ using each input's peak and
+FIPC/3.3 supports buffer and timed capture jobs with sequence pooling
+and QCS. CVQA-HDR-NR can estimate single frames or score complete
+intervals on either or both sides. The worker renders HLG to PQ using each input's peak and
 system gamma and labels the conversion. Native jobs need no ML runtime.
 Start `pixvqa --frame-ipc-worker` over private binary pipes for repeated
 requests and ordered streams.

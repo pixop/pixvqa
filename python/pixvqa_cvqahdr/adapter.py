@@ -496,6 +496,11 @@ class GpuSampler:
         }
 
 
+def pool_raw(raw_values, torch) -> float:
+    """Mirror the official FP32 temporal reduction before applying the logistic."""
+    return torch.as_tensor(raw_values, dtype=torch.float32, device="cpu").mean().item()
+
+
 def forward_chunked(model, video, device, torch, chunk_size: int, profile: bool = False):
     """Keep the model's raw per-frame predictions; calibrate only their global mean."""
     raw_values = []
@@ -529,7 +534,7 @@ def forward_chunked(model, video, device, torch, chunk_size: int, profile: bool 
               f"chunks: {len(chunks)}/{total_chunks}", file=sys.stderr, flush=True)
     # Mirror the official float32 temporal mean; the different reduction
     # grouping may introduce minor floating-point differences.
-    raw_score = torch.tensor(raw_values, dtype=torch.float32).mean().item()
+    raw_score = pool_raw(raw_values, torch)
     return raw_score, raw_values, parity, chunks
 
 

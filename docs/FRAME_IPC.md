@@ -1,4 +1,4 @@
-# Frame worker and FIPC/3.2
+# Frame worker and FIPC/3.3
 
 `pixvqa --frame-ipc-worker` keeps a single native worker alive for a local
 client such as video-compare. It reads private stdin and writes only protocol
@@ -28,8 +28,9 @@ The six native metrics run on CPU, including in CUDA builds. Use `auto`
 or `cpu` for native jobs. A standalone native job skips explicit accelerator
 requests. In a mixed job native metrics use CPU and the learned backend
 honors the device choice. The stream envelope carries native per-pair results
-without pooling. CVQA supports single-frame jobs only. VMAF and QCS
-require additional capabilities.
+without pooling. The 3.3 buffer and capture modes add per-metric sequence
+scores and QCS, including calibrated CVQA-HDR-NR samples on each side.
+VMAF, XPSNR and SimpleVQA remain unavailable through this worker.
 
 ### Sample-domain scores
 
@@ -100,7 +101,7 @@ To regenerate the shared TSV, run `python3 tests/hlg_reference.py --write`.
 
 ## CVQA-HDR-NR frame estimates
 
-Select `cvqa-hdr-nr` with `nr-sides=left`, `right` or `both` in a frame job.
+Select `cvqa-hdr-nr` with `nr-sides=left`, `right` or `both` in a frame or sequence job.
 In video-compare the equivalent is **M** with `--metrics nr` or, for
 combined native and learned scoring, `--hdr --metrics pu21,nr`.
 Neither a native-only request nor the default player requires Python.
@@ -190,8 +191,9 @@ startup, so restart the worker to change model files or paths.
   or 26,542,080 bytes for RGB24 and 53,084,160 bytes for RGB48LE. Check the
   product in 64 bits before allocation. Each job has at most 1,000,000
   pairs. Transfer at most one pair before waiting for its acknowledgement.
-* The worker emits `READY` immediately. Require major 3 and minor 2 for
-  model jobs. The worker accepts native 3.0 and 3.1 requests. Clients
+* The worker emits `READY` immediately. Require major 3 and
+  minor 2 or later for model jobs, minor 3 for sequence pooling. The
+  worker accepts 3.0, 3.1 and 3.2 requests. Clients
   pinned to an earlier greeting need an update.
   Never guess a wire layout from a product version. Flush complete records,
   read exact payload lengths and handle partial pipe operations. Drain or
@@ -248,9 +250,8 @@ The model extension below specifies the extra fields for learned jobs.
    width height format left right left-trc right-trc reference timebase
    fps-num fps-den fps-confidence` and the picture metadata above.
    Use increasing nonzero uint64 job IDs.
-   `frame` requires count 1. `stream`, `buffer` and `capture` accept a known
-   count or 0 for unknown. The latter two identify the caller's source of
-   samples. The worker never controls playback. Use `threads=0` for up to
+   `frame` requires count 1. Unpooled streams accept a known count or
+   0 for unknown. See the 3.3 extension for buffer and capture counts. The worker never controls playback. Use `threads=0` for up to
    four logical CPUs for RGB24 or eight for RGB48LE. Specify 1–256
    explicitly to override. Use distinct source IDs and `reference=left`.
    Use `timebase=1:1000000`. Rate components are nonnegative signed 32-bit
@@ -312,7 +313,7 @@ native scoring. Do not infer the learned device from a native build name.
    follows. This exchange has no frame, `ACK` or `DONE`.
 2. Include `cvqa-hdr-nr` in the `BEGIN` list and append
    `nr-sides=left|right|both` to the 3.1 metadata. The rectangles use
-   visual sides at request time. Only frame mode qualifies. Paired
+   visual sides at request time. For sequences see the 3.3 extension. Paired
    `width` and `height` may both be zero with `roi=0:0:0:0` when no
    pictures overlap. The other picture can still be scored. Each NR
    crop must fit its active picture and have an aspect ratio between
@@ -354,6 +355,77 @@ The [3.2 fixture](../tests/fixtures/fipc32.golden) exercises a mixed
 HLG/PQ job with the model disabled. The [backend tests](../tests/test_frame_ipc_cvqa.py)
 exercise the loaded path using a test process that records RGB8 for
 independent inspection. Production IPC never writes pictures to disk.
+
+### FIPC/3.3 sequences
+
+This extension adds chronological buffer and timed capture jobs. The
+[shared schedule](../include/pixvqa/fipc_sequence.hpp) and
+[byte fixture](../tests/fixtures/fipc33.golden) are identical in the player
+and worker. Existing frame and unpooled stream requests retain their
+layouts. The worker never reopens a source or manufactures missing frames.
+
+1. Require `minor=3`, the chosen mode in `modes` and the desired QCS
+   metrics in `qcs`. The latter advertises the six native metrics and
+   CVQA-HDR-NR. Each client chooses its own duration, media clock and
+   retention limits.
+2. Use `mode=buffer count=N` for a known, nonzero count or
+   `mode=capture count=0` for a live sequence. Include all picture
+   fields, `nr-sides` (use `none` for native only), and four more fields.
+   Use `qcs=on|off` and either `ranges=none` or comma-separated
+   `metric:lower:upper` entries for selected metrics. Explicit ranges
+   require QCS and finite, increasing bounds. Supply `tick-us` from 1 to
+   1,000,000 for the comparison clock and a positive `cvqa-interval` in
+   seconds. Use the filtered rational rate and actual comparison PTS.
+3. Expect the 3.2 acceptance fields plus `cvqa-step`, zero unless an NR
+   side was accepted. A known buffer with fewer than two complete
+   intervals skips the learned metric before loading. Native results
+   can still proceed. A capture discovers its count at the end.
+4. Send one `FRAME` for **each** synchronized position, even on a job
+   with only sparse NR samples. The step is the integer frame rate
+   (ties to even) times the requested seconds, rounded half up to at
+   least one frame. Midpoints have zero-based index
+   `k × step + floor(step / 2)`. Use the accepted regions there.
+   In a known incomplete tail and at every other position send only the
+   paired crop for accepted native metrics, or zero bytes per side if
+   there are none. Region changes are implicit in the schedule. A live
+   tail can transfer one midpoint that never reaches inference.
+5. Native results carry the current index. The worker holds at most one
+   packed RGB8 midpoint per selected side and waits for the interval
+   to close before inference. On the final pair of each complete interval
+   expect one learned `SCORE` with `kind=sample` or `ERROR` per accepted
+   side, labeled with the earlier **midpoint index**. The final `ACK`
+   always names the current pair. A client can pause between exchanges
+   or send `CANCEL` there and receive only a cancelled `DONE`.
+6. Send `END` with the actual pair count. Expect one
+   `SUMMARY id metric side samples excluded value raw reason minimum
+   worst-index qcs qcs-reason lower upper` per accepted metric, in native
+   order (`side=pair`) then selected visual sides. Counts refer to pairs
+   or complete intervals as appropriate. The first minimum wins a tie.
+   Missing numeric results use `none`. Only learned pools have a raw
+   value. The final `DONE` reports pair count and comparison span through
+   the end of the last pair. Metric errors and unavailable pools produce
+   `partial`. Disabling QCS alone does not.
+
+Each [sequence accumulator](../src/frame_sequence.hpp) uses the same
+[QCS calculation](QCS.md) as the file CLI and requires two valid values.
+Samples must be uniformly spaced. Check PTS against the origin and
+rational cadence within the source tick plus microsecond rounding, and
+check each duration. Missing or irregular timing suppresses QCS and
+cadence-dependent pools. Valid independent measurements remain available.
+PSNR pools normalized mean squared errors with perfect matches contributing
+zero error. Similarities use the arithmetic mean.
+
+CVQA works independently per side. The coordinator retains the verified
+FP32 `quality1` outputs. At `END` its private same-host backend accepts
+`POOL N` followed by LF and exactly N native-endian float32 values.
+It applies the file adapter's torch mean followed by the pinned logistic
+calibration. The coordinator checks the returned raw mean against the
+trace within FP32 reduction tolerance. It reports QCS on the *individually
+calibrated* midpoint scores only after successful pooling. Fewer than two
+complete intervals, a missed sample, a backend error or disagreement
+with the pool withholds both scores for that side. The unused tail adds
+no samples. At 30 fps and 0.25 seconds, 50 pairs give indices 4, 12, 20,
+28, 36 and 44 with a two-pair tail. No MOS mapping is applied.
 
 ## Building and checking
 
@@ -409,6 +481,34 @@ independent float64 PQ rendering, then uses the real worker. The file
 check independently decodes lossless PQ samples, compares the normalized
 tensors to upstream preprocessing, and measures raw and calibrated errors
 against the file adapter with one sample per chunk.
+
+For sequence validation run the following in the same environment.
+
+```sh
+python scripts/validate_sequence_cvqa.py --repo /path/to/CompressedVQA-HDR --device cuda --file
+python scripts/validate_sequence_cvqa.py --repo /path/to/CompressedVQA-HDR --device cpu --file \
+  --peak 600 --frames 50 --interval 0.25 --bounds 6 7
+```
+
+The [test](../scripts/validate_sequence_cvqa.py) compares HLG buffer,
+HLG capture and independently rendered PQ capture. It verifies sample
+IDs, raw and calibrated predictions, raw mean, pool, worst index and QCS
+using a separate integral of the empirical survival curve. With `--file`
+the adapter independently decodes a lossless RGB8 PQ clip and selects
+midpoints. Use `--rgb48le` for a packed HLG sequence with `--size W H`,
+`--frames N` and `--fps NUM DEN`. Pass `--save-clips NEW_DIRECTORY` to
+create lossless 16-bit HLG and PQ player inputs. The test deliberately
+alters the right image in the middle third. Its purpose is numerical
+agreement and attribution. Synthetic prediction differences do not
+establish perceptual accuracy.
+
+On Linux with the stack below, the 300-pair CUDA run at 30 fps, 1,000 nits
+and bounds 0 to 10 returned 61.523704% left and 64.266734% right. The
+50-pair CPU run with the second command returned 9.466514% and 29.517461%.
+Both agreed with the single-example file adapter to within 0.0001
+percentage points. A separate 127-pair 50 fps HLG excerpt resized to
+384 × 216 at 4,000 nits gave nine samples and ten unused frames with
+the 0.25-second setting. Check `file_error` for the measured differences.
 
 ### Local qualification
 

@@ -45,7 +45,7 @@ class Worker:
 
     def __enter__(self):
         self.ready = self.read("READY")
-        assert self.ready["minor"] == "2"
+        assert self.ready["minor"] == "3"
         return self
 
     def __exit__(self, typ, *_):
@@ -144,6 +144,14 @@ for i in range(1000):
     line = source.readline()
     if not line:
         break
+    if line.startswith(b"POOL "):
+        import struct
+        count = int(line.split()[1])
+        values = struct.unpack(f"={count}f", source.read(count*4))
+        raw = sum(values)/count + (1 if mode == "bad-pool" else 0)
+        score = 10*raw*raw if mode == "sequence" else 7.5
+        print(f"FIPC/3 VALUE raw={raw} value={score} " + mem, flush=True)
+        continue
     _, w, h = line.split()
     data = source.read(int(w)*int(h)*3)
     (root / f"{i}.rgb").write_bytes(data)
@@ -151,6 +159,9 @@ for i in range(1000):
         sys.exit(1)
     if mode == "oom" and i == 0:
         print("FIPC/3 ERROR reason=out-of-memory", flush=True)
+    elif mode == "sequence":
+        raw = data[0]/255
+        print(f"FIPC/3 VALUE raw={raw} value={10*raw*raw} " + mem, flush=True)
     elif mode == "nan":
         print("FIPC/3 VALUE raw=nan value=7.5 " + mem, flush=True)
     else:

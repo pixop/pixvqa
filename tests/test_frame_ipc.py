@@ -85,7 +85,8 @@ class WorkerTests(unittest.TestCase):
         return reply.stdout.decode("ascii").splitlines()
 
     def test_wire_fixture(self):
-        self.check_fixture(FIXTURE.with_name("fipc32.golden"))
+        self.check_fixture(FIXTURE.with_name("fipc33.golden"))
+        self.check_fixture(FIXTURE.with_name("fipc32.golden"), legacy=True)
         self.check_fixture(FIXTURE.with_name("fipc31.golden"), legacy=True)
         self.check_fixture(FIXTURE, legacy=True)
 

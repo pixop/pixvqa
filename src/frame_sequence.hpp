@@ -1,0 +1,163 @@
+#pragma once
+
+#include "frame_cvqa.hpp"
+#include "pixvqa/fipc_sequence.hpp"
+#include "pixvqa/qcs.hpp"
+
+#include <cmath>
+#include <limits>
+#include <map>
+
+namespace pixvqa {
+
+// Lifetime is exactly one BEGIN/END. Only the raw FP32 model outputs need
+// to survive to END, to reproduce the adapter's torch.mean reduction.
+class FrameSequence {
+ public:
+  struct Metric {
+    std::string name, side;
+    QcsAccum qcs;
+    bool psnr = false;
+    double sum = 0, minimum = 0;
+    uint64_t worst = 0;
+    std::vector<float> raw;
+
+    Metric(const std::string& metric, const std::string& role, fipc::Bounds bounds)
+        : name(metric), side(role), qcs{bounds.first, bounds.second},
+          psnr(name == "psnr" || name == "pu21-psnr") {}
+
+    void add(uint64_t index, double score) {
+      if (std::isnan(score)) return;
+      if (!qcs.finite || score < minimum) {
+        minimum = score;
+        worst = index;
+      }
+      qcs.add(score);
+      // One geometry and peak for the entire job. Pool normalized MSE
+      // before converting back to dB. A perfect frame contributes zero.
+      sum += psnr ? std::pow(10.0, -score / 10.0) : score;
+    }
+
+    bool agrees_with_pool(double pooled) const {
+      // The adapter uses torch.mean in FP32. Check its result against
+      // the submitted quality1 trace, allowing for reduction order.
+      double total = 0, magnitude = 0;
+      for (float v : raw) {
+        total += v;
+        magnitude += std::abs(v);
+      }
+      const auto tolerance = 32 * std::numeric_limits<float>::epsilon() * std::max(1.0, magnitude / raw.size());
+      return std::abs(pooled - total / raw.size()) <= tolerance;
+    }
+
+    void sample(uint64_t index, const fipc::Record& result) {
+      raw.push_back(static_cast<float>(real(result.get("raw"))));
+      add(index, real(result.get("value")));
+    }
+  };
+
+  FrameSequence(const fipc::Record& begin, const std::vector<std::string>& selection) {
+    using fipc::require;
+    const auto& qcs = begin.get("qcs");
+    require(qcs == "on" || qcs == "off", "invalid qcs switch");
+    enabled_ = qcs == "on";
+    rate_ = {begin.integer("fps-num", INT32_MAX), begin.integer("fps-den", INT32_MAX), begin.integer("tick-us", 1000000)};
+    require(rate_.den && rate_.tick_us, "invalid clock");
+    const auto interval = real(begin.get("cvqa-interval"));
+    require(interval > 0, "invalid CVQA interval");
+    schedule.step = rate_.interval(interval);
+    if (!rate_.num) cadence_ = "unknown-cadence";
+    const auto& ranges = begin.get("ranges");
+    if (ranges == "none") return;
+    require(enabled_, "ranges require qcs");
+    size_t start = 0;
+    for (;;) {
+      const auto end = ranges.find(',', start);
+      const auto item = ranges.substr(start, end - start);
+      const auto lo = item.find(':'), hi = item.rfind(':');
+      const auto name = item.substr(0, lo);
+      require(lo != hi && name != "simplevqa" && std::find(selection.begin(), selection.end(), name) != selection.end(),
+              "invalid QCS metric");
+      const auto lower = real(item.substr(lo + 1, hi - lo - 1)), upper = real(item.substr(hi + 1));
+      require(lower < upper && ranges_.emplace(name, fipc::Bounds{lower, upper}).second, "invalid QCS range");
+      if (end == std::string::npos) break;
+      start = end + 1;
+    }
+  }
+
+  std::string nr_error(uint64_t count) const {
+    if (!cadence_.empty()) return cadence_;
+    if (!schedule.step || schedule.step > fipc::max_frames / 2) return "invalid-sampling-period";
+    if (count && count / schedule.step < 2) return "need-two-complete-intervals";
+    return {};
+  }
+
+  void accept(const std::string& metric, const std::string& side = "pair") {
+    const auto it = ranges_.find(metric);
+    metrics.emplace_back(metric, side, it == ranges_.end() ? fipc::default_bounds(metric) : it->second);
+  }
+
+  void observe(uint64_t index, int64_t first, int64_t last, int64_t pts, uint64_t duration) {
+    if (!cadence_.empty()) return;
+    if (pts == INT64_MIN || !duration) cadence_ = "unknown-cadence";
+    else if ((index && pts <= last) || !rate_.matches(first, pts, index) ||
+             std::abs(static_cast<double>(duration) - rate_.seconds(1) * 1000000.0) > rate_.tick_us + 2)
+      cadence_ = "irregular-cadence";
+  }
+
+  std::vector<fipc::Field> summary(const std::string& id, uint64_t frames, const Metric& m,
+                                   FrameCvqa& model, bool& partial) const {
+    const bool nr = m.side != "pair";
+    const uint64_t expected = nr ? frames / schedule.step : frames;
+    const uint64_t n = m.qcs.finite;
+    fipc::require(n <= expected, "excess sequence scores");
+    std::string reason = "none", value = "none", raw = "none";
+    if (nr) {
+      if (!cadence_.empty()) reason = cadence_;
+      else if (expected < 2) reason = "need-two-complete-intervals";
+      else if (n != expected || m.raw.size() != expected) reason = "incomplete-samples";
+      else {
+        const auto pooled = model.pool(m.raw);
+        if (pooled.op == "ERROR") reason = pooled.get("reason");
+        else if (!m.agrees_with_pool(real(pooled.get("raw")))) reason = "pool-mismatch";
+        else {
+          value = pooled.get("value");
+          raw = pooled.get("raw");
+        }
+      }
+    } else if (n) {
+      const double mean = m.sum / n;
+      value = m.psnr ? (mean == 0 ? "inf" : fipc::decimal(-10.0 * std::log10(mean))) : fipc::decimal(mean);
+    } else {
+      reason = "no-valid-samples";
+    }
+    if (reason != "none") partial = true;
+    const std::string why = !enabled_ ? "disabled" : reason != "none" ? reason :
+                            !cadence_.empty() ? cadence_ : n < 2 ? "need-two-samples" : "none";
+    return {{"id", id}, {"metric", m.name}, {"side", m.side}, {"samples", std::to_string(n)},
+            {"excluded", std::to_string(expected - n)}, {"value", value}, {"raw", raw}, {"reason", reason},
+            {"minimum", n ? fipc::decimal(m.minimum) : "none"}, {"worst-index", n ? std::to_string(m.worst) : "none"},
+            {"qcs", why == "none" ? fipc::decimal(m.qcs.percent()) : "none"}, {"qcs-reason", why},
+            {"lower", fipc::decimal(m.qcs.lower)}, {"upper", fipc::decimal(m.qcs.upper)}};
+  }
+
+  std::vector<Metric> metrics;
+  fipc::Schedule schedule;
+
+ private:
+  static double real(const std::string& text) {
+    double value;
+    std::istringstream input(text);
+    input.imbue(std::locale::classic());
+    input >> std::noskipws >> value;
+    fipc::require(input && input.eof() && std::isfinite(value), "invalid sequence number");
+    return value;
+  }
+
+  bool enabled_ = false;
+  std::map<std::string, fipc::Bounds> ranges_;
+  fipc::Rate rate_;
+  std::string cadence_;
+};
+
+}  // namespace pixvqa

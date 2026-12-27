@@ -32,6 +32,15 @@ The [0, 10] interval applies only to QCS threshold integration. It does not clam
 
 VMAF uses one interval for every SDR and HDR model. PU21-PSNR uses the PSNR interval because its peak is 256, about 100 cd/m², which is an 8-bit-style decibel scale. PU21-SSIM and PU21-MS-SSIM use the SSIM interval because they are similarities on that same peak.
 
+## Interactive sequences
+
+The [FIPC/3.3 worker](FRAME_IPC.md#fipc33-sequences) reports QCS for
+regular sequences with at least two valid observations. Native scores use
+comparison pairs. CVQA-HDR-NR uses complete-interval midpoint scores,
+calibrated separately for each side. The pooled CVQA result applies
+calibration after averaging raw model outputs, so it cannot substitute for
+the sampled scores in QCS. A single-frame request never produces QCS.
+
 ## Usage
 
 Enable QCS with `--qcs`. Override a default interval with `--qcs-range metric=lower:upper`. `--qcs-range` requires `--qcs`. Several intervals may be comma-separated in one option, and the option may be repeated. The two forms can be combined. Naming one metric again with a different interval is an error; the same interval is unchanged. Every selected native metric receives a QCS value, whether that metric runs on the CPU or the GPU. `cvvdp` receives one from its per-frame JOD-equivalent sequence and `cvqa-hdr-nr` from its sampled frames.
