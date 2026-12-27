@@ -12,7 +12,7 @@
 | `pu21-msssim` | MS-SSIM on PU21-encoded luminance |
 | [`cvvdp`](LEARNED_METRICS.md) | ColorVideoVDP JOD, optional external Python backend. Full-reference |
 | [`cvqa-hdr-nr`](LEARNED_METRICS.md) | CompressedVQA-HDR NR, optional external Python backend. No-reference |
-| [`simplevqa`](LEARNED_METRICS.md) | SimpleVQA no-reference SDR score. The file CLI pools the video and the frame worker can also report window predictions. |
+| [`simplevqa`](LEARNED_METRICS.md) | SimpleVQA no-reference SDR score. |
 | [`hdr-chipqa`](LEARNED_METRICS.md) | HDR-ChipQA NR dark-scene MOS-like score; SDR and PQ validated, HLG experimental. Pooled-video scalar |
 | [`--qcs`](QCS.md) | Quality Consistency Score (QCS): temporal quality reliability descriptor derived from per-frame VQA scores |
 
@@ -47,7 +47,7 @@ Select VQA metrics using `--metrics`; enable the QCS descriptor separately using
 **Notes:**
 
 - **HDR interpretation:** PSNR, XPSNR, SSIM, and MS-SSIM use encoded sample values without perceptual HDR adaptation. File-mode HDR VMAF requires PQ/BT.2020. The [frame worker](FRAME_IPC.md#vmaf) also renders validated HLG to PQ. PU21 metrics support PQ and HLG, not SDR.
-- **SimpleVQA:** Use compressed SDR video with the file CLI or prepared SDR pictures with the [frame worker](FRAME_IPC.md#simplevqa). The file CLI reports one score. Frame clients can also request 32-frame predictions and QCS from 64 frames, or use the native sampling schedule.
+- **SimpleVQA:** The file CLI reports one score per compressed SDR video. The [frame worker](FRAME_IPC.md#simplevqa) also reports individual predictions and QCS.
 - **HDR-ChipQA:** Raw or compressed 8-/10-bit YUV 4:2:0, supporting SDR and PQ. HLG is experimental. Raw HDR needs 10-bit 4:2:0 input and `--fps`. Produces one score per video; no QCS. See [HDR-ChipQA details](dev/CHIPQA_REFERENCE.md).
 - **Metric groups:** `sdr`, `pq`, and `hlg` select the standard metrics. Add resource-intensive `cvvdp` or `hdr-chipqa` explicitly (e.g., `--metrics pq,cvvdp`); `all` includes CVVDP. SimpleVQA is SDR-only. See [CLI usage](CLI_USAGE.md#metric-groups).
 - [QCS](QCS.md) uses frame or window scores. The file CLI keeps SimpleVQA and HDR-ChipQA pooled only.

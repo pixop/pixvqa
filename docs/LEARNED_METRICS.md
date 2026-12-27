@@ -11,15 +11,12 @@ PixVQA supports four optional Python-based video quality metrics. They are **not
 
 PixVQA automatically reports an estimated MOS (1–5) for supported
 CompressedVQA-HDR-NR files with verified model assets, SDR or PQ transfer
-and an encoded height of 1080 or 2160. The [frame worker's sequence
-extension](FRAME_IPC.md#optional-cvqa-estimated-mos) can also return
-explicitly marked estimates at other heights and on HLG rendered to PQ.
+and an encoded height of 1080 or 2160. See [Metrics & Formats](METRICS_AND_FORMATS.md)
+for file requirements.
 
-For complete format details, see [Metrics & Formats](METRICS_AND_FORMATS.md).
-The examples on this page use file inputs. For prepared SDR pictures, the
-[frame worker](FRAME_IPC.md#simplevqa) can return a SimpleVQA estimate
-from 32 frames and QCS from 64. Use the same input conversion, starting
-frame and sampling mode when comparing encodes.
+For decoded frames, the worker also supports [CVQA estimates at other
+heights and on HLG](FRAME_IPC.md#optional-cvqa-estimated-mos) and
+[SimpleVQA predictions for short SDR clips](FRAME_IPC.md#simplevqa).
 
 **Learned NR production defaults (2026-11-10):** SimpleVQA and CVQA-HDR-NR
 decode video exclusively through a bounded-memory FFmpeg BGR24 pipe;

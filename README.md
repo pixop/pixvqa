@@ -78,21 +78,6 @@ See [Learned Metrics](docs/LEARNED_METRICS.md) for detailed requirements and set
 
 ## Use
 
-For applications that already have decoded frames, [the optional frame
-worker](docs/FRAME_IPC.md) scores aligned RGB24 or RGB48LE pairs with CPU
-PSNR, SSIM and MS-SSIM, and full-resolution PU21 on PQ and HLG pairs.
-FIPC/3.4 supports buffer and timed capture jobs with sequence pooling
-and QCS. A build with pinned libvmaf scores SDR or HDR VMAF at 1080p and
-2160p. The worker renders HLG to PQ using each input's peak and system
-gamma. XPSNR uses the original signal domain. Native jobs need no ML
-runtime. CVQA-HDR-NR can estimate single frames or score complete
-intervals. For [SimpleVQA](docs/FRAME_IPC.md#simplevqa) on SDR, a frame
-client can request one prediction per complete 32-frame window and QCS
-from two or more windows. The native schedule remains available. The file
-CLI keeps its original pooled score.
-Start `pixvqa --frame-ipc-worker` over private binary pipes for repeated
-requests and ordered streams.
-
 For compressed video (software-decoder or full build):
 
 ```bash
@@ -108,6 +93,8 @@ For planar 10-bit 4:2:0 YUV:
 ```
 
 Full-reference comparisons stop at the shorter input and warn if frame counts differ. Use `--frames N` to cap evaluation explicitly.
+
+Applications such as video-compare can use the [frame worker](docs/FRAME_IPC.md) to score decoded frames directly.
 
 ## Documentation
 

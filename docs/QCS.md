@@ -35,25 +35,15 @@ VMAF uses one interval for every SDR and HDR model. PU21-PSNR uses the PSNR inte
 
 ## Interactive sequences
 
-The [FIPC/3.4 worker](FRAME_IPC.md#fipc33-sequences) reports QCS for
-regular sequences with at least two valid observations. Native scores use
-comparison pairs. VMAF and XPSNR use their delayed per-pair traces after
-the entire clock has been checked. CVQA-HDR-NR uses midpoint scores for
-complete intervals, calibrated separately for each side. The pooled CVQA result applies
-calibration after averaging raw model outputs, so it cannot substitute for
-the sampled scores in QCS. A single-frame request never produces QCS.
+The [frame worker](FRAME_IPC.md#fipc33-sequences) needs at least two
+valid observations at regular intervals for QCS. Native metrics use
+one score per frame pair. CVQA-HDR-NR uses the calibrated midpoint score
+of each complete interval, calculated separately for each side.
 
-[SimpleVQA in the frame worker](FRAME_IPC.md#simplevqa) uses each
-regression prediction before the final FP32 mean. With `simple-step=32`,
-32–63 frames yield one score. Two complete windows (64 frames) allow QCS.
-With `simple-step=native`, eight rounded-fps intervals are required.
-Both modes give equal weight to each scored window on a side.
-
-The 1–5 bounds are provisional. When all predictions lie inside them,
-QCS is 25 times the mean prediction minus 25, up to FP32 rounding.
-Reordering windows preserves QCS. Check the minimum and start index
-to locate dips. A narrower interval such as `ranges=simplevqa:3:4`
-clips each window's contribution separately without changing its score.
+[SimpleVQA](FRAME_IPC.md#simplevqa) uses individual predictions before
+averaging. With 32-frame windows, 64 frames are enough for QCS. The
+provisional bounds are 1–5. When all predictions fall within these
+bounds, QCS as a percentage equals 25 times the mean prediction minus 25.
 
 ## Usage
 
