@@ -163,6 +163,9 @@ class HdrRgb48 {
   Nits display(Codes rgb) const;
   // Only for consumers requiring PQ. Native PQ passes through bit for bit.
   Codes pq(Codes rgb) const;
+  // Bit-equivalent to rounding each pq() code to the nearest multiple of 257.
+  std::array<uint8_t, 3> pq8(Codes rgb) const;
+  static std::array<uint8_t, 3> encode_pq8(Nits light);
 
  private:
   const double* table_;

@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <new>
 #include <stdexcept>
 
 namespace pixvqa {
@@ -48,27 +49,47 @@ FrameMetrics::FrameMetrics(int width, int height, int requested_threads, const f
   setup(test_, right);
 }
 
-void FrameMetrics::convert(const uint8_t* rgb, Side& output) const {
-  if (format_.bit_depth == 8) return convert24(rgb, output.yuv);
+void FrameMetrics::convert(const uint8_t* rgb, size_t stride, Side& output, std::vector<uint8_t>* pq8) const {
+  if (format_.bit_depth == 8) return convert24(rgb, stride, output.yuv);
   const auto read16 = [](const uint8_t* p) { return static_cast<uint16_t>(p[0] | (p[1] << 8)); };
   const int kr = hdr_ ? 2627 : 2126, kb = hdr_ ? 593 : 722, kg = 10000 - kr - kb;
+  // When the two crops agree, share the HLG inverse OETF and OOTF with
+  // the learned estimate.
+  uint8_t* packed = nullptr;
+  if (output.display && pq8) {
+    try {
+      pq8->resize(static_cast<size_t>(format_.width) * format_.height * 3);
+      packed = pq8->data();
+    } catch (const std::bad_alloc&) {
+      // Leave the cache empty and try each side separately after native scoring.
+    }
+  }
   std::atomic<bool> clipped{false};
   PersistentFor::instance().run(threads_, 0, format_.height, [&](int first, int end) {
     bool outside = false;
-    const auto stop = static_cast<size_t>(end) * format_.width;
-    for (size_t i = static_cast<size_t>(first) * format_.width; i < stop; ++i) {
-      const auto* p = rgb + 6 * i;
-      const auto r = read16(p), g = read16(p + 2), b = read16(p + 4);
-      if (sample_) {
-        // Nonlinear BT.2020 NCL (HDR) or BT.709 (SDR), limited 16-bit 4:4:4.
-        // Chroma is co-sited. Round each excursion only once, ties away from zero.
-        const int64_t y = kr * r + kg * g + kb * b;
-        output.yuv.y.storage[i] = 4096 + round_ratio(56064 * y, 65535LL * 10000);
-        output.yuv.u.storage[i] = 32768 + round_ratio(28672 * (10000 * b - y), 65535LL * (10000 - kb));
-        output.yuv.v.storage[i] = 32768 + round_ratio(28672 * (10000 * r - y), 65535LL * (10000 - kr));
+    for (int row = first; row < end; ++row) {
+      const auto* p = rgb + row * stride;
+      size_t i = static_cast<size_t>(row) * format_.width;
+      for (int x = 0; x < format_.width; ++x, ++i, p += 6) {
+        const auto r = read16(p), g = read16(p + 2), b = read16(p + 4);
+        if (sample_) {
+          // Nonlinear BT.2020 NCL (HDR) or BT.709 (SDR), limited 16-bit 4:4:4.
+          // Chroma is co-sited. Round each excursion only once, ties away from zero.
+          const int64_t y = kr * r + kg * g + kb * b;
+          output.yuv.y.storage[i] = 4096 + round_ratio(56064 * y, 65535LL * 10000);
+          output.yuv.u.storage[i] = 32768 + round_ratio(28672 * (10000 * b - y), 65535LL * (10000 - kb));
+          output.yuv.v.storage[i] = 32768 + round_ratio(28672 * (10000 * r - y), 65535LL * (10000 - kr));
+        }
+        // Input gain is part of the submitted pixels. Never apply it here.
+        if (output.display) {
+          const auto light = output.display->display({r, g, b});
+          outside |= output.pu.encode(i, light);
+          if (packed) {
+            const auto code = HdrRgb48::encode_pq8(light);
+            std::copy(code.begin(), code.end(), packed + i * 3);
+          }
+        }
       }
-      // Input gain is part of the submitted pixels. Never apply it here.
-      if (output.display) outside |= output.pu.encode(i, output.display->display({r, g, b}));
     }
     if (outside) clipped.store(true, std::memory_order_relaxed);
   });
@@ -77,14 +98,15 @@ void FrameMetrics::convert(const uint8_t* rgb, Side& output) const {
 
 // Full-range packed RGB24 -> BT.709 limited-range YUV420. Average the
 // unquantized chroma over each centered 2x2 cell and round only once.
-void FrameMetrics::convert24(const uint8_t* rgb, Frame& output) const {
+void FrameMetrics::convert24(const uint8_t* rgb, size_t stride, Frame& output) const {
   for (int y = 0; y < format_.height; y += 2) {
     for (int x = 0; x < format_.width; x += 2) {
       int64_t cb = 0, cr = 0;
       for (int dy = 0; dy < 2; ++dy) {
         for (int dx = 0; dx < 2; ++dx) {
           const size_t pos = static_cast<size_t>(y + dy) * format_.width + x + dx;
-          const int r = rgb[3 * pos], g = rgb[3 * pos + 1], b = rgb[3 * pos + 2];
+          const auto* p = rgb + (y + dy) * stride + 3 * (x + dx);
+          const int r = p[0], g = p[1], b = p[2];
           const int luma = 2126 * r + 7152 * g + 722 * b;
           output.y.storage[pos] = static_cast<uint16_t>(16 + round_ratio(219LL * luma, 255LL * 10000));
           cb += 10000 * b - luma;

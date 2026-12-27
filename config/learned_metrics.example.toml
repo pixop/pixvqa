@@ -22,7 +22,9 @@
 # absolute path in learned_metrics.local.toml if you prefer.
 python = "../.venv/bin/python"
 # Directory holding the pixvqa_cvvdp and pixvqa_cvqahdr adapter packages.
-# Appended to PYTHONPATH, so an explicit PYTHONPATH still wins.
+# The file CLI appends this to PYTHONPATH. The frame worker launches the
+# script from this directory directly and ignores PYTHONPATH. Omit the
+# field to use the frame adapter installed with the worker.
 adapter_path = "../python"
 # Prepended to PATH for the backends. The installer provisions pinned ffmpeg/ffprobe
 # into the learned .venv/bin directory and sets this to that bin directory.

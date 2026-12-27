@@ -62,6 +62,7 @@ jobs:
       - name: Frame IPC and device policy
         run: |
           python3 tests/test_frame_ipc.py
+          PIXVQA_BIN=build/cpu/pixvqa python3 tests/test_frame_ipc_cvqa.py
           python3 tests/test_frame_devices.py
 
       - name: QCS regression suite

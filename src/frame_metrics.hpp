@@ -7,17 +7,17 @@
 
 namespace pixvqa {
 
-// Own only the planes needed by this job. Every accepted metric consumes the
-// same packed samples, with one display transform per side, per pixel.
+// Own only the planes needed by this job. With matching HLG crops the
+// optional PQ8 output shares the display transform already done for PU21.
 class FrameMetrics {
  public:
   FrameMetrics(int width, int height, int requested_threads, const fipc::Picture& left,
                const fipc::Picture& right, const std::vector<std::string>& accepted);
-  void set_reference(const uint8_t* rgb) {
+  void set_reference(const uint8_t* rgb, size_t stride, std::vector<uint8_t>* pq8) {
     similarity_.reset();
-    convert(rgb, ref_);
+    convert(rgb, stride, ref_, pq8);
   }
-  void set_test(const uint8_t* rgb) { convert(rgb, test_); }
+  void set_test(const uint8_t* rgb, size_t stride, std::vector<uint8_t>* pq8) { convert(rgb, stride, test_, pq8); }
   double score(const std::string& metric);
   const char* clamp() const;
 
@@ -27,8 +27,8 @@ class FrameMetrics {
     std::optional<HdrRgb48> display;
     Pu21Image pu;
   };
-  void convert(const uint8_t* rgb, Side& output) const;
-  void convert24(const uint8_t* rgb, Frame& output) const;
+  void convert(const uint8_t* rgb, size_t stride, Side& output, std::vector<uint8_t>* pq8) const;
+  void convert24(const uint8_t* rgb, size_t stride, Frame& output) const;
 
   VideoFormat format_;
   Side ref_, test_;

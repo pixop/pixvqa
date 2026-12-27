@@ -1,0 +1,262 @@
+#include "frame_cvqa.hpp"
+
+#include "learned_config.hpp"
+#include "pixvqa/cpu_dispatch.hpp"
+#include "pixvqa/hdr.hpp"
+#include "pixvqa/thread_pool.hpp"
+#include "resources.hpp"
+
+#include <cmath>
+#include <cstdlib>
+#include <filesystem>
+#include <optional>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
+
+namespace pixvqa {
+namespace {
+
+namespace fs = std::filesystem;
+using fipc::Record;
+using fipc::require;
+using std::to_string;
+
+std::string environment(const char* key) {
+#ifdef _WIN32
+  const auto* value = _wgetenv(fs::u8path(key).c_str());
+  return value ? fs::path(value).u8string() : "";
+#else
+  const char* value = std::getenv(key);
+  return value ? value : "";
+#endif
+}
+
+bool regular(const std::string& path) {
+  std::error_code ec;
+  return fs::is_regular_file(fs::u8path(path), ec);
+}
+
+// Like the CLI, honor an explicitly configured interpreter, then PATH.
+// Never let the OS choose Python from the directory containing the videos.
+std::string interpreter(const LearnedConfig& config) {
+  std::string name = environment("PIXVQA_CVQAHDR_PYTHON");
+  if (name.empty()) name = config.nr_python.empty() ? config.python : config.nr_python;
+#ifdef _WIN32
+  constexpr char separator = ';';
+  if (name.empty()) name = "python";
+  if (!fs::u8path(name).has_extension()) name += ".exe";
+#else
+  constexpr char separator = ':';
+  if (name.empty()) name = "python3";
+#endif
+  const auto python = fs::u8path(name);
+  if (python.has_parent_path()) return fs::absolute(python).u8string();
+  std::istringstream paths(config.extra_path + separator + environment("PATH"));
+  std::string dir;
+  while (std::getline(paths, dir, separator)) {
+    if (!fs::u8path(dir).is_absolute()) continue;
+    const auto candidate = (fs::u8path(dir) / python).u8string();
+    if (!regular(candidate)) continue;
+#ifndef _WIN32
+    if (access(candidate.c_str(), X_OK)) continue;
+#endif
+    return candidate;
+  }
+  return {};
+}
+
+std::string configure(std::vector<std::string>& command) {
+  using resources::locate_beside_executable;
+  auto path = environment("PIXVQA_LEARNED_CONFIG");
+  if (path == "none") return "cvqa-not-configured";
+  if (path.empty()) path = locate_beside_executable("config/learned_metrics.local.toml");
+  LearnedConfig config;
+  if (!path.empty() && !learned_config::load_learned_config(fs::absolute(fs::u8path(path)).u8string(), config))
+    return "invalid-learned-config";
+
+  auto repo = config.nr_repository;
+  if (repo.empty()) repo = locate_beside_executable("deps/CompressedVQA-HDR");
+  if (repo.empty()) return "cvqa-not-configured";
+  auto relative = [&](const std::string& entry, const char* fallback) {
+    auto root = fs::u8path(config.path).parent_path();
+    return entry.empty() ? (fs::u8path(repo) / fallback).u8string() : (root / fs::u8path(entry)).u8string();
+  };
+  repo = relative(repo, "");
+  const auto checkpoint = relative(config.nr_checkpoint, "NR_HDR_VQA.pth");
+  const auto profile = relative(config.nr_profile, "NR_HDR_VQA.npy");
+  auto adapter = config.adapter_path.empty() ? locate_beside_executable("python") : relative(config.adapter_path, "");
+  if (!regular((fs::u8path(repo) / "NR" / "NR_model.py").u8string())) return "missing-repository";
+  if (!regular(checkpoint)) return "missing-checkpoint";
+  if (!regular(profile)) return "missing-profile";
+  if (adapter.empty()) return "missing-adapter";
+  const auto script = (fs::u8path(adapter) / "pixvqa_cvqahdr" / "frame_ipc.py").u8string();
+  if (!regular(script)) return "missing-adapter";
+  const auto python = interpreter(config);
+  if (!regular(python)) return "missing-python";
+  command = {python, "-E", "-B", script, "--repository", repo, "--checkpoint", checkpoint, "--profile", profile};
+  return {};
+}
+
+Record error(const std::string& reason) { return {"ERROR", {{"reason", reason}}}; }
+
+void memory(const Record& response) {
+  response.integer("rss");
+  require(response.integer("allocated") <= response.integer("reserved"), "invalid device memory");
+}
+
+Record validate(Record reply, bool loading, const std::string& requested = {}) {
+  if (reply.op == "ERROR") {
+    reply.check("ERROR", {"reason"});
+    require(reply.get("reason").size() <= 80, "invalid backend error");
+  } else if (loading) {
+    reply.check("LOADED", {"device", "fallback", "revision", "checkpoint", "profile", "rss", "allocated", "reserved"});
+    const auto& device = reply.get("device");
+    require(reply.get("fallback").size() <= 80, "invalid fallback reason");
+    require((device == "cpu" || device == "cuda") &&
+            (requested == "auto" || requested == device || (requested == "gpu" && device == "cuda")),
+            "unexpected learned device");
+    for (const auto* key : {"revision", "checkpoint", "profile"}) {
+      const auto& hash = reply.get(key);
+      require(hash.size() == (std::string(key) == "revision" ? 40 : 64) &&
+              hash.find_first_not_of("0123456789abcdef") == std::string::npos, "invalid model identifier");
+    }
+    memory(reply);
+  } else {
+    reply.check("VALUE", {"raw", "value", "rss", "allocated", "reserved"});
+    for (const auto* key : {"raw", "value"}) {
+      require(reply.get(key).size() <= 64, "oversized learned value");
+      std::istringstream input(reply.get(key));
+      input.imbue(std::locale::classic());
+      double number;
+      input >> std::noskipws >> number;
+      require(input && input.eof() && std::isfinite(number), "nonfinite learned result");
+    }
+    memory(reply);
+  }
+  return reply;
+}
+
+// Preserve code values, including native PQ. HLG uses the same scene
+// luminance OOTF and PQ rendering as the M2 reference vectors.
+std::vector<uint8_t> rgb8(const uint8_t* src, size_t stride, const fipc::Picture& p, int threads) {
+  const size_t width = p.nr.w, row = width * 3;
+  std::vector<uint8_t> result(row * p.nr.h);
+  std::optional<HdrRgb48> hlg;
+  if (p.transfer == "hlg") hlg.emplace(HdrTransfer::Hlg, p.peak, p.gamma);
+  const auto read16 = [](const uint8_t* v) { return static_cast<uint16_t>(v[0] | (v[1] << 8)); };
+  PersistentFor::instance().run(threads ? threads : std::min(logical_processors(), 8), 0, p.nr.h, [&](int first, int end) {
+    for (int y = first; y < end; ++y) {
+      auto* out = result.data() + row * y;
+      const auto* in = src + stride * y;
+      if (p.rgb_depth == 8) {
+        std::copy_n(in, row, out);
+        continue;
+      }
+      for (size_t x = 0; x < width; ++x, in += 6, out += 3) {
+        HdrRgb48::Codes rgb{read16(in), read16(in + 2), read16(in + 4)};
+        if (hlg) {
+          const auto pq = hlg->pq8(rgb);
+          std::copy(pq.begin(), pq.end(), out);
+        } else {
+          for (int c = 0; c < 3; ++c) out[c] = static_cast<uint8_t>((rgb[c] + 128) / 257);
+        }
+      }
+    }
+  });
+  return result;
+}
+
+}  // namespace
+
+FrameCvqa::FrameCvqa() {
+  try {
+    setup_error_ = configure(command_);
+    auto seconds = environment("PIXVQA_FRAME_IDLE_SECONDS");
+    if (!seconds.empty()) idle_seconds_ = static_cast<int>(fipc::number(seconds, 86400));
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "pixvqa cvqa-hdr-nr: %s\n", e.what());
+    setup_error_ = "invalid-learned-config";
+  }
+}
+
+Record FrameCvqa::activate(const std::string& requested, int threads) {
+  current_ = nullptr;
+  if (requested != "cpu" && requested != "cuda" && requested != "gpu" && requested != "auto")
+    return error("unsupported-device");
+  if (!configured()) return error(setup_error_);
+
+  for (auto* candidate : {&cuda_, &cpu_}) {
+    if (!candidate->pipe) continue;
+    const auto& device = candidate->info.get("device");
+    if (requested != device && !(requested == "gpu" && device == "cuda") &&
+        !(requested == "auto" && (device == "cuda" || candidate->info.get("fallback") != "none"))) continue;
+    if (candidate->pipe->deadline(0)) {
+      current_ = candidate;
+      auto reply = current_->info;
+      reply.fields["warm"] = "yes";
+      if (requested != "auto") reply.fields["fallback"] = "none";
+      return reply;
+    }
+  }
+
+  std::unique_ptr<ModelPipe> pipe;
+  try {
+    auto args = command_;
+    args.insert(args.end(), {"--device", requested, "--threads", to_string(threads)});
+    pipe = std::make_unique<ModelPipe>(std::move(args), 90);
+    auto info = validate(fipc::parse(pipe->line()), true, requested);
+    if (info.op == "ERROR") return info;
+    if (!pipe->deadline(0)) return error("load-timeout");
+    info.fields["warm"] = "no";
+    current_ = info.get("device") == "cuda" ? &cuda_ : &cpu_;
+    *current_ = {std::move(pipe), info};
+    if (requested != "auto") info.fields["fallback"] = "none";
+    return info;
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "pixvqa cvqa-hdr-nr: %s\n", e.what());
+    return error(pipe && pipe->expired() ? "load-timeout" : "backend-start-failed");
+  }
+}
+
+Record FrameCvqa::estimate(const uint8_t* src, size_t stride, const fipc::Picture& p,
+                           int threads, const std::vector<uint8_t>& rendered) {
+  if (!current_) return error("backend-exited");
+  auto& pipe = *current_->pipe;
+  try {
+    const auto row = static_cast<size_t>(p.nr.w) * 3;
+    std::vector<uint8_t> converted;
+    if (!rendered.empty()) {
+      require(rendered.size() == row * p.nr.h, "invalid PQ render size");
+      src = rendered.data();
+    } else if (p.rgb_depth != 8 || stride != row) {
+      converted = rgb8(src, stride, p, threads);
+      src = converted.data();
+    }
+    const auto line = "RGB " + to_string(p.nr.w) + " " + to_string(p.nr.h) + "\n";
+    pipe.deadline(45);
+    pipe.write(reinterpret_cast<const uint8_t*>(line.data()), line.size());
+    pipe.write(src, row * p.nr.h);
+    auto result = validate(fipc::parse(pipe.line()), false);
+    require(pipe.deadline(0), "model timed out");
+    if (result.op == "VALUE") {
+      for (const auto* key : {"rss", "allocated", "reserved"}) current_->info.fields[key] = result.get(key);
+    }
+    return result;
+  } catch (const std::bad_alloc&) {
+    return error("out-of-memory");
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "pixvqa cvqa-hdr-nr: %s\n", e.what());
+    auto failure = error(pipe.expired() ? "inference-timeout" : "backend-exited");
+    current_->pipe.reset();
+    current_ = nullptr;
+    return failure;
+  }
+}
+
+void FrameCvqa::idle() {
+  if (current_) current_->pipe->deadline(idle_seconds_);
+  current_ = nullptr;
+}
+
+}  // namespace pixvqa

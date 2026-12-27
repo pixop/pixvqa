@@ -1,9 +1,11 @@
 #include "frame_ipc.hpp"
 
+#include "frame_cvqa.hpp"
 #include "frame_metrics.hpp"
 #include "pixvqa/fipc.hpp"
 
 #include <cmath>
+#include <csignal>
 #include <cstdio>
 #include <iomanip>
 #include <locale>
@@ -44,6 +46,7 @@ void send(const std::string& op, std::initializer_list<fipc::Field> fields) {
 }
 
 void read_picture(std::vector<uint8_t>& rgb) {
+  if (rgb.empty()) return;
   require(std::fread(rgb.data(), 1, rgb.size(), stdin) == rgb.size(), "truncated frame payload");
 }
 
@@ -87,8 +90,7 @@ fipc::Picture picture(const Record& request, const std::string& side, fipc::Rect
   fipc::Picture p;
   p.active = rectangle(request.get(side + "-active"));
   p.nr = rectangle(request.get(side + "-nr"));
-  const bool empty = !p.nr.x && !p.nr.y && !p.nr.w && !p.nr.h;
-  require(canvas.contains(p.active) && p.active.contains(roi) && (empty || p.active.contains(p.nr)),
+  require(canvas.contains(p.active) && (roi.empty() || p.active.contains(roi)) && (p.nr.empty() || p.active.contains(p.nr)),
           "picture region outside active content");
   p.transfer = request.get(side + "-trc");
   const auto color = components(request.get(side + "-color"), 6);
@@ -138,7 +140,9 @@ Pair describe(const Record& begin, bool extended, int width, int height) {
 
 std::string rejection(const std::string& metric, const Record& request, const Pair& pair, int width, int height) {
   if (!fipc::pu21(metric) && metric != "psnr" && metric != "ssim" && metric != "msssim") return "unsupported-metric";
-  if (request.get("device") != "auto" && request.get("device") != "cpu") return "unsupported-device";
+  if (request.get("device") != "auto" && request.get("device") != "cpu" && !request.fields.count("nr-sides"))
+    return "unsupported-device";
+  if (!width || !height) return "no-overlapping-content";
   if (!pair.unsupported.empty()) return pair.unsupported;
   const auto reason = fipc::domain_error(pair.left, pair.right, metric);
   if (!reason.empty()) return reason;
@@ -160,16 +164,108 @@ std::string score_value(double value, const std::string& metric) {
   return result.str();
 }
 
+const std::string cvqa = "cvqa-hdr-nr";
+
+void loaded(const std::string& id, const Record& info) {
+  send("LOADED", {{"id", id}, {"metric", cvqa}, {"device", info.get("device")}, {"warm", info.get("warm")},
+                  {"fallback", info.get("fallback")}, {"revision", info.get("revision")},
+                  {"checkpoint", info.get("checkpoint")}, {"profile", info.get("profile")},
+                  {"rss", info.get("rss")}, {"allocated", info.get("allocated")}, {"reserved", info.get("reserved")}});
+}
+
+void preload(const Record& request, FrameCvqa& model) {
+  request.check("PRELOAD", {"id", "metric", "device", "threads"});
+  require(request.get("id") == "0" && request.get("metric") == cvqa, "invalid preload");
+  const auto info = model.activate(request.get("device"), static_cast<int>(request.integer("threads", 256)));
+  if (info.op == "ERROR") {
+    send("SKIP", {{"id", "0"}, {"metric", cvqa}, {"reason", info.get("reason")}});
+  } else {
+    loaded("0", info);
+  }
+  model.idle();
+}
+
+struct Input {
+  std::string side;
+  const fipc::Picture& picture;
+  fipc::Rect region;
+  bool estimate = false;
+  std::vector<uint8_t> pq8{};
+
+  std::vector<uint8_t>* shared_pq(fipc::Rect roi) {
+    if (estimate && picture.transfer == "hlg" && roi.contains(picture.nr) && picture.nr.contains(roi)) return &pq8;
+    return nullptr;
+  }
+
+  uint64_t bytes() const { return region.pixels() * (picture.rgb_depth == 16 ? 6 : 3); }
+  size_t stride() const { return static_cast<size_t>(region.w) * (picture.rgb_depth == 16 ? 6 : 3); }
+
+  const uint8_t* crop(const std::vector<uint8_t>& pixels, fipc::Rect area) const {
+    require(region.contains(area), "crop outside payload");
+    return pixels.data() + (area.y - region.y) * stride() + (area.x - region.x) * (picture.rgb_depth == 16 ? 6 : 3);
+  }
+};
+
+bool negotiate_nr(const Record& begin, FrameCvqa& model, int depth, int threads,
+                  Input& left, Input& right, bool& partial) {
+  const auto& id = begin.get("id");
+  const auto& sides = begin.get("nr-sides");
+  require(sides == "left" || sides == "right" || sides == "both", "invalid nr-sides");
+  Record info;
+  for (auto* input : {&left, &right}) {
+    if (sides != "both" && sides != input->side) continue;
+    std::string reason = fipc::nr_error(input->picture, depth, input->region);
+    if (begin.get("mode") != "frame") reason = "requires-frame-mode";
+    if (begin.get("format") != "rgb24" && begin.get("format") != "rgb48le") reason = "unsupported-wire-format";
+    if (reason.empty()) {
+      if (info.op.empty()) {
+        info = model.activate(begin.get("device"), threads);
+        if (info.op == "LOADED") loaded(id, info);
+      }
+      if (info.op == "ERROR") reason = info.get("reason");
+    }
+    if (reason.empty()) {
+      input->estimate = true;
+      input->region = input->region.joined(input->picture.nr);
+    } else {
+      send("SKIP", {{"id", id}, {"metric", cvqa}, {"side", input->side}, {"reason", reason}});
+      partial = true;
+    }
+  }
+  return left.estimate || right.estimate;
+}
+
+void estimate(const std::string& id, const std::string& index, FrameCvqa& model, int threads,
+              const Input& input, const std::vector<uint8_t>& pixels, bool& partial) {
+  if (!input.estimate) return;
+  const auto& p = input.picture;
+  const auto result = model.estimate(input.crop(pixels, p.nr), input.stride(), p, threads, input.pq8);
+  if (result.op == "ERROR") {
+    send("ERROR", {{"id", id}, {"index", index}, {"metric", cvqa}, {"side", input.side}, {"reason", result.get("reason")}});
+    partial = true;
+    return;
+  }
+  send("SCORE", {{"id", id}, {"index", index}, {"metric", cvqa}, {"side", input.side}, {"kind", "single-frame"},
+                 {"source", p.transfer}, {"effective", fipc::effective_transfer(p)},
+                 {"raw", result.get("raw")}, {"value", result.get("value")},
+                 {"rss", result.get("rss")}, {"allocated", result.get("allocated")}, {"reserved", result.get("reserved")}});
+}
+
 // Stop-and-wait gives the reader a strict bound of one outstanding pair.
 // All conversion and kernel buffers are owned by this job, never by the next.
-void serve_job(const Record& begin) {
+void serve_job(const Record& begin, FrameCvqa& model) {
   const bool extended = begin.fields.count("canvas") != 0;
+  const bool independent = begin.fields.count("nr-sides") != 0;
   const std::initializer_list<const char*> extra = {
       "canvas", "roi", "left-active", "right-active", "left-nr", "right-nr",
       "left-color", "right-color", "left-levels", "right-levels"};
+  const std::initializer_list<const char*> side_extra = {
+      "canvas", "roi", "left-active", "right-active", "left-nr", "right-nr",
+      "left-color", "right-color", "left-levels", "right-levels", "nr-sides"};
   begin.check("BEGIN", {"id", "mode", "count", "metrics", "device", "threads", "width", "height",
                         "format", "left", "right", "left-trc", "right-trc", "reference", "timebase",
-                        "fps-num", "fps-den", "fps-confidence"}, extended ? extra : std::initializer_list<const char*>{});
+                        "fps-num", "fps-den", "fps-confidence"},
+              independent ? side_extra : extended ? extra : std::initializer_list<const char*>{});
   const auto& id = begin.get("id");
   const auto count = begin.integer("count", fipc::max_frames);
   const auto& mode = begin.get("mode");
@@ -181,34 +277,54 @@ void serve_job(const Record& begin) {
   const int height = static_cast<int>(begin.integer("height", fipc::max_dimension));
   const int threads = static_cast<int>(begin.integer("threads", 256));
   const uint64_t pixels = static_cast<uint64_t>(width) * height;
-  require(pixels && pixels <= fipc::max_pixels, "invalid frame size");
+  require((pixels && pixels <= fipc::max_pixels) || (independent && !width && !height), "invalid frame size");
   const Pair pair = describe(begin, extended, width, height);
-  const uint64_t bytes = pixels * (pair.depth == 16 ? 6 : 3);
   const auto numerator = begin.integer("fps-num", INT32_MAX);
   const auto& confidence = begin.get("fps-confidence");
   require(begin.integer("fps-den", INT32_MAX) > 0 &&
               (numerator ? (confidence == "exact" || confidence == "estimated") : confidence == "unknown"),
           "invalid cadence");
 
-  std::vector<std::string> accepted;
+  const auto selection = fipc::list(begin.get("metrics"));
+  std::vector<std::string> native;
   bool partial = false;
-  for (const auto& metric : fipc::list(begin.get("metrics"))) {
+  for (const auto& metric : selection) {
+    if (independent && metric == cvqa) continue;
     const auto reason = rejection(metric, begin, pair, width, height);
     if (reason.empty()) {
-      accepted.push_back(metric);
+      native.push_back(metric);
     } else {
       send("SKIP", {{"id", id}, {"metric", metric}, {"reason", reason}});
       partial = true;
     }
   }
-  if (accepted.empty()) {
+  const fipc::Rect roi = extended ? rectangle(begin.get("roi")) : fipc::Rect{0, 0, width, height};
+  const auto paired = native.empty() ? fipc::Rect{} : roi;
+  Input left{"left", pair.left, paired}, right{"right", pair.right, paired};
+  bool nr = false;
+  if (independent) {
+    require(std::find(selection.begin(), selection.end(), cvqa) != selection.end(), "nr-sides without cvqa-hdr-nr");
+    nr = negotiate_nr(begin, model, pair.depth, threads, left, right, partial);
+  }
+  if (native.empty() && !nr) {
     send("DONE", {{"id", id}, {"count", "0"}, {"span-us", "0"}, {"status", "unavailable"}});
     return;
   }
 
-  FrameMetrics scorer(width, height, threads, pair.left, pair.right, accepted);
-  std::vector<uint8_t> rgb(static_cast<size_t>(bytes));
-  send("ACCEPT", {{"id", id}, {"metrics", fipc::join(accepted)}, {"device", "cpu"}});
+  std::optional<FrameMetrics> scorer;
+  if (!native.empty()) scorer.emplace(width, height, threads, pair.left, pair.right, native);
+  // One reusable buffer for native-only streams. Read both NR payloads
+  // before inference so that a slow model cannot stall the sender mid-write.
+  std::vector<uint8_t> rgb(left.bytes()), other(nr ? right.bytes() : 0);
+  if (independent) {
+    auto accepted = native;
+    if (nr) accepted.push_back(cvqa);
+    const auto sides = left.estimate ? (right.estimate ? "both" : "left") : (right.estimate ? "right" : "none");
+    send("ACCEPT", {{"id", id}, {"metrics", fipc::join(accepted)}, {"device", native.empty() ? "none" : "cpu"},
+                    {"nr-sides", sides}, {"left-region", left.region.str()}, {"right-region", right.region.str()}});
+  } else {
+    send("ACCEPT", {{"id", id}, {"metrics", fipc::join(native)}, {"device", "cpu"}});
+  }
   uint64_t next = 0;
   int64_t first_pts = INT64_MIN, last_pts = INT64_MIN;
   std::string span = "0";
@@ -230,7 +346,7 @@ void serve_job(const Record& begin) {
     request.check("FRAME", {"id", "index", "pts", "duration", "left-pts", "right-pts", "left-key", "right-key",
                             "left-bytes", "right-bytes"});
     require(request.integer("index") == next && next < (count ? count : fipc::max_frames), "unexpected frame index");
-    require(request.integer("left-bytes") == bytes && request.integer("right-bytes") == bytes, "bad payload length");
+    require(request.integer("left-bytes") == left.bytes() && request.integer("right-bytes") == right.bytes(), "bad payload length");
     timestamp(request.get("left-pts"));
     timestamp(request.get("right-pts"));
     const auto pts = timestamp(request.get("pts"));
@@ -247,15 +363,16 @@ void serve_job(const Record& begin) {
       span = to_string(elapsed + duration);
     }
     read_picture(rgb);
-    scorer.set_reference(rgb.data());
-    read_picture(rgb);
-    scorer.set_test(rgb.data());
+    if (scorer) scorer->set_reference(left.crop(rgb, roi), left.stride(), left.shared_pq(roi));
+    auto& test_pixels = nr ? other : rgb;
+    read_picture(test_pixels);
+    if (scorer) scorer->set_test(right.crop(test_pixels, roi), right.stride(), right.shared_pq(roi));
 
     const auto index = to_string(next);
-    for (const auto& metric : accepted) {
+    for (const auto& metric : native) {
       std::string value;
       try {
-        value = score_value(scorer.score(metric), metric);
+        value = score_value(scorer->score(metric), metric);
       } catch (const std::exception& e) {
         partial = true;
         std::fprintf(stderr, "pixvqa: %s: %s\n", metric.c_str(), e.what());
@@ -263,10 +380,15 @@ void serve_job(const Record& begin) {
         continue;
       }
       if (fipc::pu21(metric)) {
-        send("SCORE", {{"id", id}, {"index", index}, {"metric", metric}, {"value", value}, {"clamp", scorer.clamp()}});
+        send("SCORE", {{"id", id}, {"index", index}, {"metric", metric}, {"value", value}, {"clamp", scorer->clamp()}});
       } else {
         send("SCORE", {{"id", id}, {"index", index}, {"metric", metric}, {"value", value}});
       }
+    }
+    if (nr) {
+      estimate(id, index, model, threads, left, rgb, partial);
+      estimate(id, index, model, threads, right, test_pixels, partial);
+      model.idle();
     }
     send("ACK", {{"id", id}, {"index", index}});
     ++next;
@@ -278,13 +400,17 @@ void serve_job(const Record& begin) {
 int run_frame_worker(const char* version, const char* build) {
 #ifdef _WIN32
   if (_setmode(_fileno(stdin), _O_BINARY) < 0 || _setmode(_fileno(stdout), _O_BINARY) < 0) return 1;
+#else
+  // A backend may fail during a write. Keep native scores available.
+  std::signal(SIGPIPE, SIG_IGN);
 #endif
   try {
-    send("READY", {{"minor", "1"}, {"version", version}, {"build", build}, {"formats", "rgb24,rgb48le"},
+    FrameCvqa model;
+    send("READY", {{"minor", "2"}, {"version", version}, {"build", build}, {"formats", "rgb24,rgb48le"},
                    {"modes", "frame,stream,buffer,capture"}, {"max-side", to_string(fipc::max_dimension)},
                    {"max-bytes", to_string(fipc::max_frame_bytes)}, {"max-frames", to_string(fipc::max_frames)},
-                   {"devices", "cpu"}, {"metrics", "psnr,ssim,msssim,pu21-psnr,pu21-ssim,pu21-msssim"},
-                   {"models", "none"}, {"loaded", "none"}, {"qcs", "none"},
+                   {"devices", "cpu"}, {"metrics", "psnr,ssim,msssim,pu21-psnr,pu21-ssim,pu21-msssim,cvqa-hdr-nr"},
+                   {"models", model.configured() ? "cvqa-hdr-nr" : "none"}, {"loaded", "none"}, {"qcs", "none"},
                    {"transfer", "sdr,pq,hlg"}, {"alignment", "2"}, {"min-psnr", "2"}, {"min-ssim", "22"}, {"min-msssim", "22"},
                    {"max-pixels", to_string(fipc::max_pixels)}, {"alignment48", "1"}, {"min48-psnr", "1"},
                    {"min48-ssim", "11"}, {"min48-msssim", "11"}});
@@ -295,11 +421,17 @@ int run_frame_worker(const char* version, const char* build) {
         request.check("QUIT", {});
         return 0;
       }
+      if (request.op == "PRELOAD") {
+        require(previous_id == 0, "preload after job");
+        preload(request, model);
+        continue;
+      }
       require(request.op == "BEGIN", "expected BEGIN or QUIT");
       const auto id = request.integer("id");
       require(id > previous_id, "job ids must increase from a nonzero value");
       previous_id = id;
-      serve_job(request);
+      serve_job(request, model);
+      model.idle();
     }
     return 0;
   } catch (const std::exception& e) {

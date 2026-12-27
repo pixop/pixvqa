@@ -19,17 +19,22 @@ if(Python3_Interpreter_FOUND)
   add_test(NAME frame_ipc COMMAND ${CMAKE_COMMAND} -E env "PIXVQA_BIN=$<TARGET_FILE:pixvqa>"
            "PIXVQA_FRAME_WORKER_ONLY=$<IF:$<BOOL:${PIXVQA_FRAME_WORKER_ONLY}>,ON,OFF>"
            ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_frame_ipc.py)
+  add_test(NAME frame_ipc_cvqa COMMAND ${CMAKE_COMMAND} -E env "PIXVQA_BIN=$<TARGET_FILE:pixvqa>"
+           ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_frame_ipc_cvqa.py)
 endif()
 
 if(PIXVQA_FRAME_WORKER_ONLY)
   # Same protocol and scorers on systems without the Unix CLI or x86 SIMD.
-  add_executable(pixvqa src/frame_worker_main.cpp src/frame_ipc.cpp src/frame_metrics.cpp
+  add_executable(pixvqa src/frame_worker_main.cpp src/frame_ipc.cpp src/frame_metrics.cpp src/frame_cvqa.cpp src/model_pipe.cpp
                  src/hdr.cpp src/pu21.cpp
                  src/psnr.cpp src/ssim_ref.cpp src/msssim.cpp src/thread_pool.cpp)
   target_include_directories(pixvqa PRIVATE include)
   target_link_libraries(pixvqa PRIVATE Threads::Threads)
   target_compile_definitions(pixvqa PRIVATE PIXVQA_SCALAR_ONLY PIXVQA_BUILD_KIND="cpu-scalar")
   install(TARGETS pixvqa RUNTIME DESTINATION bin)
+  install(FILES python/pixvqa_device.py DESTINATION share/pixvqa/python)
+  install(DIRECTORY python/pixvqa_video python/pixvqa_cvqahdr DESTINATION share/pixvqa/python
+          FILES_MATCHING PATTERN "*.py" PATTERN "__pycache__" EXCLUDE)
   install(FILES licenses/PU21_BSD.txt DESTINATION share/licenses/pixvqa)
   if(Python3_Interpreter_FOUND)
     add_executable(resource_probe tests/resource_probe.cpp)
@@ -66,7 +71,7 @@ set_source_files_properties(src/msssim_avx2.cpp PROPERTIES COMPILE_OPTIONS "-mav
 
 target_link_libraries(pixvqa_core PUBLIC Threads::Threads)
 
-add_executable(pixvqa src/main.cpp src/frame_ipc.cpp src/frame_metrics.cpp)
+add_executable(pixvqa src/main.cpp src/frame_ipc.cpp src/frame_metrics.cpp src/frame_cvqa.cpp src/model_pipe.cpp)
 target_link_libraries(pixvqa PRIVATE pixvqa_core)
 target_compile_definitions(pixvqa PRIVATE PIXVQA_BUILD_KIND="cpu")
 target_compile_options(pixvqa PRIVATE -O3 -Wall -Wextra)

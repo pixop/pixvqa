@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 
@@ -778,6 +780,49 @@ bool hdr_nominal_to_codes(int bit_depth, HdrRange range, double yn, double cbn, 
   return false;
 }
 
+namespace {
+
+// Rounding PQ16 to full-range RGB8 divides by 257. Since 257 is odd,
+// the 255 decision boundaries are exactly the half-integer PQ8 codes.
+// Classify in display light to avoid two pow() calls per component.
+class Pq8 {
+ public:
+  Pq8() {
+    // All decision boundaries fall between 2^-16 and 2^16 nits. Use
+    // 32 equal subdivisions of each octave to get within one code.
+    for (unsigned i = 0; i < 255; ++i) edges_[i] = pq_eotf((i + 0.5) / 255.0);
+    edges_[255] = std::numeric_limits<double>::infinity();
+    for (int i = 0; i < 1024; ++i) {
+      const auto lower = std::ldexp(1.0 + (i % 32) / 32.0, i / 32 - 16);
+      first_[i] = static_cast<uint8_t>(std::upper_bound(edges_, edges_ + 255, lower) - edges_);
+    }
+  }
+
+  uint8_t operator()(double nits) const {
+    // Index by the binary64 exponent and the five leading fraction bits.
+    // The final decision always compares the original double to an edge.
+    if constexpr (sizeof(double) != 8 || !std::numeric_limits<double>::is_iec559)
+      return static_cast<uint8_t>((pq_code(nits) + 128) / 257);
+    uint64_t bits;
+    std::memcpy(&bits, &nits, sizeof(bits));
+    const auto index = static_cast<unsigned>(bits >> 47) - (1023 - 16) * 32;
+    if (index >= 1024) return nits < 1 ? 0 : 255;
+    const unsigned start = first_[index];
+    const unsigned value = start + (nits >= edges_[start]);
+    // Close to a decision boundary the two ST 2084 directions can differ
+    // by a few ulps. Match the reference encoder even on ties.
+    if ((value && nits - edges_[value - 1] < nits * 1e-10) || edges_[value] - nits < nits * 1e-10)
+      return static_cast<uint8_t>((pq_code(nits) + 128) / 257);
+    return static_cast<uint8_t>(value);
+  }
+
+ private:
+  double edges_[256];
+  uint8_t first_[1024];
+};
+
+}  // namespace
+
 HdrRgb48::HdrRgb48(HdrTransfer transfer, double peak_nits, double system_gamma)
     : hlg_(transfer == HdrTransfer::Hlg), peak_(peak_nits), gamma_(system_gamma) {
   if (!is_hdr(transfer)) throw std::invalid_argument("RGB48 requires PQ or HLG");
@@ -797,6 +842,19 @@ HdrRgb48::Codes HdrRgb48::pq(Codes rgb) const {
   if (!hlg_) return rgb;
   const auto nits = display(rgb);
   return {pq_code(nits[0]), pq_code(nits[1]), pq_code(nits[2])};
+}
+
+std::array<uint8_t, 3> HdrRgb48::pq8(Codes rgb) const {
+  if (!hlg_) {
+    const auto code = [](uint16_t v) { return static_cast<uint8_t>((v + 128) / 257); };
+    return {code(rgb[0]), code(rgb[1]), code(rgb[2])};
+  }
+  return encode_pq8(display(rgb));
+}
+
+std::array<uint8_t, 3> HdrRgb48::encode_pq8(Nits light) {
+  static const Pq8 encode;
+  return {encode(light[0]), encode(light[1]), encode(light[2])};
 }
 
 bool hdr_display_rgb(const HdrEffective& cfg, double y, double cb, double cr,

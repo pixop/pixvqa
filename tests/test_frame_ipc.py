@@ -74,7 +74,8 @@ def payload48(a, b, job=1):
 
 class WorkerTests(unittest.TestCase):
     def exchange(self, data, valid=True):
-        reply = subprocess.run([BIN, "--frame-ipc-worker"], input=data, capture_output=True, timeout=15)
+        reply = subprocess.run([BIN, "--frame-ipc-worker"], input=data, capture_output=True, timeout=15,
+                               env={**os.environ, "PIXVQA_LEARNED_CONFIG": "none"})
         self.assertEqual(reply.returncode, 0 if valid else 2, reply.stderr + reply.stdout)
         if not valid:
             self.assertIn(b"pixvqa frame worker:", reply.stderr)
@@ -84,7 +85,8 @@ class WorkerTests(unittest.TestCase):
         return reply.stdout.decode("ascii").splitlines()
 
     def test_wire_fixture(self):
-        self.check_fixture(FIXTURE.with_name("fipc31.golden"))
+        self.check_fixture(FIXTURE.with_name("fipc32.golden"))
+        self.check_fixture(FIXTURE.with_name("fipc31.golden"), legacy=True)
         self.check_fixture(FIXTURE, legacy=True)
 
     def check_fixture(self, path, legacy=False):
