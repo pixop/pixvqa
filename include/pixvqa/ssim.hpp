@@ -23,6 +23,10 @@ double ssim_mean_avx2_tiled(PlaneView x, PlaneView y, double L, bool full, int t
 
 inline double ssim_mean(PlaneView x, PlaneView y, double L, bool full, SsimKernelMode mode,
                         int threads = 1) {
+#ifdef PIXVQA_SCALAR_ONLY
+  (void)mode;
+  return ssim_mean_scalar(x, y, L, full, threads);
+#else
   switch (mode) {
     case SsimKernelMode::Scalar:
       return ssim_mean_scalar(x, y, L, full, threads);
@@ -32,6 +36,7 @@ inline double ssim_mean(PlaneView x, PlaneView y, double L, bool full, SsimKerne
     default:
       return ssim_mean_avx2_tiled(x, y, L, full, threads);
   }
+#endif
 }
 
 PlaneScore compute_ssim_frame(const Frame& ref, const Frame& test, const VideoFormat& fmt,

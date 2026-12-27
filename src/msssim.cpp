@@ -111,11 +111,6 @@ bool msssim_profile_enabled() {
   return enabled != 0;
 }
 
-bool msssim_force_scalar() {
-  // PIXVQA_MSSSIM_BACKEND is not a public control. AVX2 is used when the CPU has it.
-  return false;
-}
-
 struct StageUs {
   double convert = 0;
   double products = 0;
@@ -242,10 +237,10 @@ double msssim_plane_scalar(PlaneView ref, PlaneView dist, double peak, int threa
 
 double msssim_plane(PlaneView ref, PlaneView dist, double peak, int threads,
                          MsssimPlaneInfo* detail) {
-  if (msssim_force_scalar() || !cpu_has_avx2()) {
-    return msssim_plane_scalar(ref, dist, peak, threads, detail);
-  }
-  return msssim_plane_avx2(ref, dist, peak, threads, detail);
+#ifndef PIXVQA_SCALAR_ONLY
+  if (cpu_has_avx2()) return msssim_plane_avx2(ref, dist, peak, threads, detail);
+#endif
+  return msssim_plane_scalar(ref, dist, peak, threads, detail);
 }
 
 double msssim_plane_doubles(const double* ref, const double* dist, int width, int height, double peak,

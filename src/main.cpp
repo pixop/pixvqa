@@ -1,4 +1,6 @@
 #include "backend_log.hpp"
+#include "frame_ipc.hpp"
+#include "resources.hpp"
 #include "pixvqa/cpu_dispatch.hpp"
 #include "pixvqa/hdr.hpp"
 #include "pixvqa/metric_resolve.hpp"
@@ -1158,31 +1160,7 @@ std::string transfer_family(const std::string& token) {
   return "";
 }
 
-std::string executable_dir() {
-  char buf[4096];
-  const ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
-  if (n <= 0) return "";
-  buf[n] = '\0';
-  const std::string exe(buf);
-  const size_t slash = exe.rfind('/');
-  return slash == std::string::npos ? "" : exe.substr(0, slash);
-}
-
-bool readable_file(const std::string& path) {
-  return !path.empty() && access(path.c_str(), R_OK) == 0;
-}
-
-// A checkout-relative file next to the executable: <exe>/../REL (bin/) or
-// <exe>/../../REL (build/<kind>/). Empty when neither exists.
-std::string locate_beside_executable(const std::string& rel) {
-  const std::string dir = executable_dir();
-  if (dir.empty()) return "";
-  for (const char* up : {"/../", "/../../"}) {
-    const std::string candidate = dir + up + rel;
-    if (readable_file(candidate)) return candidate;
-  }
-  return "";
-}
+using resources::locate_beside_executable;
 
 bool fill_cvqahdr_defaults(CvqaHdrNrOptions& cvqahdr) {
   if (cvqahdr.repository.empty()) {
@@ -1634,18 +1612,15 @@ bool load_learned_config(const std::string& path, LearnedConfig& config) {
 // config/learned_metrics.local.toml beside the executable's checkout.
 bool resolve_learned_config(const std::string& cli_path) {
   std::string path = cli_path;
-  bool required = !path.empty();
   if (path.empty()) {
     const char* env = pix_getenv("LEARNED_CONFIG");
     if (env && std::strcmp(env, "none") == 0) return true;
     if (env && env[0]) {
       path = env;
-      required = true;
     }
   }
   if (path.empty()) path = locate_beside_executable("config/learned_metrics.local.toml");
   if (path.empty()) return true;
-  if (!required && !readable_file(path)) return true;
   if (!load_learned_config(path, g_learned_config)) return false;
   std::fprintf(stderr, "pixvqa: info: learned-metric config %s\n", path.c_str());
   const LearnedConfig& c = g_learned_config;
@@ -3731,8 +3706,11 @@ bool resolve_auto_vmaf_model(Options& opt, const SideSpec& ref, const SideSpec& 
   const std::string stem = prefix + (hfr ? "_hfr" : "") +
                            (uhd ? "_1d5h_2160" : "_3d0h") + ".json";
   const std::string rel = (family == "pq" ? "model/" + prefix + (hfr ? "_hfr/" : "/") : "model/") + stem;
-  const std::string beside = readable_file(rel) ? "" : locate_beside_executable(rel);
-  opt.vmaf_model_path = beside.empty() ? rel : beside;
+  opt.vmaf_model_path = locate_beside_executable(rel);
+  if (opt.vmaf_model_path.empty()) {
+    std::fprintf(stderr, "pixvqa: bundled VMAF model %s not found. Use --model PATH\n", rel.c_str());
+    return false;
+  }
   std::fprintf(stderr,
                "pixvqa-vmaf: info: model selection=auto model=%s transfer=%s "
                "resolution=%dx%d fps=%d/%d viewing_distance=%s\n",
@@ -4973,6 +4951,13 @@ int run_cli(int argc, char** argv) {
 }  // namespace
 
 int main(int argc, char** argv) {
+  if (argc >= 2 && std::strcmp(argv[1], "--frame-ipc-worker") == 0) {
+    if (argc != 2) {
+      std::fprintf(stderr, "pixvqa: FIPC/3 negotiates metrics over stdin, expected --frame-ipc-worker alone\n");
+      return 2;
+    }
+    return pixvqa::run_frame_worker(PIXVQA_VERSION, PIXVQA_BUILD_KIND);
+  }
   const int status = run_cli(argc, argv);
   // A native runtime failure keeps its partial per-frame output; learned metrics
   // that passed preflight still run so their results are not lost.

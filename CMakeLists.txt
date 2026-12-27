@@ -6,6 +6,33 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(PIXVQA_NATIVE "Enable -march=native" ON)
+option(PIXVQA_FRAME_WORKER_ONLY "Build the portable scalar frame worker without the POSIX file CLI" OFF)
+
+find_package(Threads REQUIRED)
+find_package(Python3 QUIET COMPONENTS Interpreter)
+enable_testing()
+if(Python3_Interpreter_FOUND)
+  add_test(NAME frame_ipc COMMAND ${CMAKE_COMMAND} -E env "PIXVQA_BIN=$<TARGET_FILE:pixvqa>"
+           "PIXVQA_FRAME_WORKER_ONLY=$<IF:$<BOOL:${PIXVQA_FRAME_WORKER_ONLY}>,ON,OFF>"
+           ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_frame_ipc.py)
+endif()
+
+if(PIXVQA_FRAME_WORKER_ONLY)
+  # Same protocol and scorers on systems without the Unix CLI or x86 SIMD.
+  add_executable(pixvqa src/frame_worker_main.cpp src/frame_ipc.cpp src/frame_metrics.cpp
+                 src/psnr.cpp src/ssim_ref.cpp src/msssim.cpp src/thread_pool.cpp)
+  target_include_directories(pixvqa PRIVATE include)
+  target_link_libraries(pixvqa PRIVATE Threads::Threads)
+  target_compile_definitions(pixvqa PRIVATE PIXVQA_SCALAR_ONLY PIXVQA_BUILD_KIND="cpu-scalar")
+  install(TARGETS pixvqa RUNTIME DESTINATION bin)
+  if(Python3_Interpreter_FOUND)
+    add_executable(resource_probe tests/resource_probe.cpp)
+    target_include_directories(resource_probe PRIVATE src)
+    add_test(NAME installed_worker COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_frame_install.py
+             "$<TARGET_FILE:pixvqa>" "$<TARGET_FILE:resource_probe>")
+  endif()
+  return()
+endif()
 
 # CPU-only library. CUDA and FFmpeg builds use build_cuda.sh and build_decode.sh.
 add_library(pixvqa_core
@@ -31,10 +58,9 @@ endif()
 set_source_files_properties(src/ssim_simd.cpp PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma")
 set_source_files_properties(src/msssim_avx2.cpp PROPERTIES COMPILE_OPTIONS "-mavx2;-ffp-contract=off;-fno-fast-math")
 
-find_package(Threads REQUIRED)
 target_link_libraries(pixvqa_core PUBLIC Threads::Threads)
 
-add_executable(pixvqa src/main.cpp)
+add_executable(pixvqa src/main.cpp src/frame_ipc.cpp src/frame_metrics.cpp)
 target_link_libraries(pixvqa PRIVATE pixvqa_core)
 target_compile_definitions(pixvqa PRIVATE PIXVQA_BUILD_KIND="cpu")
 target_compile_options(pixvqa PRIVATE -O3 -Wall -Wextra)
@@ -43,5 +69,4 @@ add_executable(selftest src/selftest.cpp)
 target_link_libraries(selftest PRIVATE pixvqa_core)
 target_compile_options(selftest PRIVATE -O3 -Wall -Wextra)
 
-enable_testing()
 add_test(NAME selftest COMMAND selftest)

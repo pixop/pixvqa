@@ -1,8 +1,8 @@
 """Compute-device selection shared by the PixVQA learned-metric adapters.
 
-auto picks CUDA when this interpreter's PyTorch reports a CUDA device, else
-CPU. cuda never falls back: an unavailable device is an error. MPS is not
-selected; upstream CVVDP's own auto mode is never used.
+Hardware visibility and per-model qualification are separate. Existing file
+adapters accept auto, cpu and cuda. An adapter opting into the extended
+contract must supply its qualified devices explicitly.
 """
 
 from __future__ import annotations
@@ -17,18 +17,45 @@ class DeviceError(Exception):
     pass
 
 
-def resolve_device(requested: str, torch) -> str:
-    if requested not in DEVICE_CHOICES:
+def available_devices(torch) -> tuple[str, ...]:
+    """Report runtime visibility only. Do not import Torch or load a model."""
+    devices = ["cpu"]
+    backends = getattr(torch, "backends", None)
+    for name, backend in (("cuda", getattr(torch, "cuda", None)), ("mps", getattr(backends, "mps", None))):
+        if name == "cuda" and getattr(getattr(torch, "version", None), "hip", None):
+            continue  # ROCm exposes the CUDA API, but needs separate qualification.
+        probe = getattr(backend, "is_available", None)
+        try:
+            if probe and probe():
+                devices.append(name)
+        except (RuntimeError, OSError):
+            # A broken accelerator must not disable independent CPU inference.
+            continue
+    return tuple(devices)
+
+
+def resolve_device(requested: str, torch, *, qualified: tuple[str, ...] | None = None) -> str:
+    if qualified is None and requested not in DEVICE_CHOICES:
         raise DeviceError(f"unsupported device {requested!r}; use auto, cpu, or cuda")
-    if requested == "cpu":
+    if qualified is None:
+        qualified = ("cpu", "cuda")
+    if requested not in ("auto", "cpu", "gpu", "cuda", "mps"):
+        raise DeviceError(f"unknown device {requested!r}")
+    if requested == "cpu" and "cpu" in qualified:
         return "cpu"
-    available = torch.cuda.is_available()
-    if requested == "cuda" and not available:
+    visible = available_devices(torch)
+    candidates = {"auto": ("cuda", "mps", "cpu"), "gpu": ("cuda", "mps")}.get(requested, (requested,))
+    for device in candidates:
+        if device in qualified and device in visible:
+            return device
+    if requested == "cuda" and "cuda" in qualified:
         raise DeviceError(
-            f"CUDA was requested but PyTorch {torch.__version__} (CUDA build {torch.version.cuda}) "
+            f"CUDA was requested but PyTorch {getattr(torch, '__version__', 'unknown')} "
+            f"(CUDA build {getattr(getattr(torch, 'version', None), 'cuda', None)}) "
             "reports no CUDA device; not falling back to CPU"
         )
-    return "cuda" if available else "cpu"
+    raise DeviceError(f"{requested} is unavailable for this model "
+                      f"(qualified {','.join(qualified)}, visible {','.join(visible)})")
 
 
 def auto_notice(requested: str, effective: str) -> str | None:
@@ -44,9 +71,11 @@ def device_record(requested: str, effective: str, torch) -> dict:
     }
     if torch is None:
         return record
+    visible = available_devices(torch)
     record.update({
         "torch_version": torch.__version__, "torch_cuda_build": torch.version.cuda,
-        "cuda_available": torch.cuda.is_available(), "cpu_threads": torch.get_num_threads(),
+        "cuda_available": "cuda" in visible, "mps_available": "mps" in visible,
+        "cpu_threads": torch.get_num_threads(),
     })
     if effective == "cuda":
         props = torch.cuda.get_device_properties(0)

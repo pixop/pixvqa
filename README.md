@@ -78,6 +78,11 @@ See [Learned Metrics](docs/LEARNED_METRICS.md) for detailed requirements and set
 
 ## Use
 
+For applications that already have decoded frames, [the optional frame
+worker](docs/FRAME_IPC.md) scores SDR RGB24 pairs with native CPU PSNR,
+SSIM and MS-SSIM. Start it with `pixvqa --frame-ipc-worker` over private
+binary pipes. The worker accepts repeated requests and ordered streams.
+
 For compressed video (software-decoder or full build):
 
 ```bash
