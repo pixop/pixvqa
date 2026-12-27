@@ -22,11 +22,12 @@ for dir in hdr_vmaf_v1.1.8 hdr_vmaf_v1.1.8_hfr; do
     cp -a "$ROOT/model/$dir/"*.json "$PREFIX/share/pixvqa/model/$dir/"
   fi
 done
-# Ship the optional frame adapter without installing Torch or model assets.
+# Ship the optional frame adapters without installing Torch or model assets.
 py="$PREFIX/share/pixvqa/python"
-install -d "$py" "$py/pixvqa_video" "$py/pixvqa_cvqahdr" "$py/pixvqa_simplevqa"
+install -d "$py"
 install -m 644 "$ROOT/python/pixvqa_device.py" "$ROOT/python/pixvqa_frame.py" "$py/"
-for package in pixvqa_video pixvqa_cvqahdr pixvqa_simplevqa; do
+for package in pixvqa_video pixvqa_cvqahdr pixvqa_simplevqa pixvqa_cvvdp pixvqa_hdr_chipqa; do
+  install -d "$py/$package"
   install -m 644 "$ROOT/python/$package/"*.py "$py/$package/"
 done
 cp -a "$ROOT/README.md" "$ROOT/THIRD_PARTY_NOTICES.md" "$PREFIX/share/doc/pixvqa/"

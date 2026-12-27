@@ -113,6 +113,7 @@ test-cpu: build/cpu/pixvqa build/cpu/selftest build/cpu/test_rgb48
 	PIXVQA_BIN=build/cpu/pixvqa python3 tests/test_frame_sequence.py
 	PIXVQA_BIN=build/cpu/pixvqa python3 tests/test_frame_temporal.py
 	PIXVQA_BIN=build/cpu/pixvqa python3 tests/test_frame_simplevqa.py
+	PIXVQA_BIN=build/cpu/pixvqa python3 tests/test_frame_perceptual.py
 	python3 tests/test_frame_devices.py
 	PIXVQA_BIN=build/cpu/pixvqa python3 scripts/test_reference_rgb_gamut_clamp.py
 

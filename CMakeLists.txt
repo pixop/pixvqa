@@ -28,6 +28,8 @@ if(Python3_Interpreter_FOUND)
            ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_frame_ipc_cvqa.py)
   add_test(NAME frame_simplevqa COMMAND ${CMAKE_COMMAND} -E env "PIXVQA_BIN=$<TARGET_FILE:pixvqa>"
            ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_frame_simplevqa.py)
+  add_test(NAME frame_perceptual COMMAND ${CMAKE_COMMAND} -E env "PIXVQA_BIN=$<TARGET_FILE:pixvqa>"
+           ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_frame_perceptual.py)
   add_test(NAME frame_temporal COMMAND ${CMAKE_COMMAND} -E env "PIXVQA_BIN=$<TARGET_FILE:pixvqa>"
            "PIXVQA_FRAME_WORKER_ONLY=$<IF:$<BOOL:${PIXVQA_FRAME_WORKER_ONLY}>,ON,OFF>"
            ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_frame_temporal.py)
@@ -49,7 +51,8 @@ if(PIXVQA_FRAME_WORKER_ONLY)
   endif()
   install(TARGETS pixvqa RUNTIME DESTINATION bin)
   install(FILES python/pixvqa_device.py python/pixvqa_frame.py DESTINATION share/pixvqa/python)
-  install(DIRECTORY python/pixvqa_video python/pixvqa_cvqahdr python/pixvqa_simplevqa DESTINATION share/pixvqa/python
+  install(DIRECTORY python/pixvqa_video python/pixvqa_cvqahdr python/pixvqa_simplevqa
+                    python/pixvqa_cvvdp python/pixvqa_hdr_chipqa DESTINATION share/pixvqa/python
           FILES_MATCHING PATTERN "*.py" PATTERN "__pycache__" EXCLUDE)
   install(FILES licenses/PU21_BSD.txt DESTINATION share/licenses/pixvqa)
   if(Python3_Interpreter_FOUND)

@@ -3,9 +3,9 @@
 `pixvqa --frame-ipc-worker` keeps a single native worker alive for a local
 client such as video-compare. It reads private stdin and writes only protocol
 records to stdout. Diagnostics go to stderr. Run the program directly with
-that sole argument. Native jobs require no Python or GPU. CVQA-HDR-NR
-and SimpleVQA can each launch an optional local Python process. Jobs need
-no network listener or temporary video.
+that sole argument. Native jobs require no Python or GPU. Selected
+[optional metrics](LEARNED_METRICS.md) can launch local Python processes.
+Jobs need no network listener or temporary video.
 
 ## Scope
 
@@ -26,15 +26,18 @@ if geometry, color, levels, reference order or rendition changes.
 | `vmaf` | SDR, exact HD or UHD | SDR, PQ or validated HLG → PQ, exact HD or UHD |
 | `xpsnr` | SDR, even axes | Matching signal domains, even axes at high resolution |
 | `simplevqa` | SDR sequences, per side | SDR sequences, per side |
+| `cvvdp` | SDR pairs, at least 16 × 16 | Matching SDR or two HDR inputs, at least 16 × 16 |
+| `hdr-chipqa` | BT.709 sequences, per side | BT.709, PQ or experimental HLG sequences, per side |
 
 Native metrics run on CPU, including in CUDA builds. Use `auto`
-or `cpu` for native jobs. VMAF always runs on CPU. Other standalone native
+or `cpu` for native jobs. VMAF and HDR-ChipQA always run on CPU. Other standalone native
 metrics skip explicit accelerator requests. In a mixed job native metrics
 use CPU and the learned backend honors the device choice. The stream
 envelope carries native per-pair results without pooling. The 3.3 buffer
 and capture modes add per-metric sequence scores and QCS, including
 calibrated CVQA-HDR-NR samples on each side.
-The [3.4 extension](#fipc34-temporal-metrics) adds VMAF, XPSNR and pooled SimpleVQA.
+The [3.4 extension](#fipc34-temporal-metrics) adds VMAF, XPSNR, SimpleVQA,
+[ColorVideoVDP](#colorvideovdp) and [HDR-ChipQA](#hdr-chipqa).
 
 ### Sample-domain scores
 
@@ -198,7 +201,8 @@ startup, so restart the worker to change model files or paths.
   pairs. Transfer at most one pair before waiting for its acknowledgement.
 * The worker emits `READY` immediately. Require major 3 and
   minor 2 or later for CVQA, 3 for sequence pooling and 4 for VMAF,
-  XPSNR and SimpleVQA. The worker accepts 3.0–3.3 requests. Clients
+  XPSNR and SimpleVQA. Check `metrics` and `modes` for later capabilities.
+  The worker accepts 3.0–3.3 requests. Clients
   pinned to an earlier greeting need an update.
   Never guess a wire layout from a product version. Flush complete records,
   read exact payload lengths and handle partial pipe operations. Drain or
@@ -469,14 +473,15 @@ own native scale. Compare the models on matched inputs and intervals.
 The [3.4 fixture](../tests/fixtures/fipc34.golden) combines an immediate
 PSNR trace with delayed XPSNR. Check capabilities before sending the
 extension. An implementation without pinned libvmaf omits `vmaf` from
-`metrics` and `qcs`. The two learned adapters have separate configured,
+`metrics` and `qcs`. The Python adapters have separate configured,
 loaded and accepted states. A model listed in `models` still has to pass
 runtime validation. The presence of `simplevqa` in `qcs` advertises the
 optional [window extension](#simplevqa).
 
 * Include `deferred=on` on a 3.4 frame or sequence request using VMAF,
-  XPSNR or SimpleVQA. Omit the field for the earlier protocol layouts.
-  XPSNR and SimpleVQA require a sequence. For pooled-only SimpleVQA alone
+  XPSNR, SimpleVQA, ColorVideoVDP or HDR-ChipQA. Omit the field for earlier
+  layouts. XPSNR, SimpleVQA and HDR-ChipQA require a sequence.
+  For pooled-only SimpleVQA alone
   use `qcs=off ranges=none`. Only request SimpleVQA QCS when using the
   window extension.
 * During negotiation, a selected VMAF model produces one
@@ -489,28 +494,32 @@ optional [window extension](#simplevqa).
   job. `ACCEPT` adds `simple-sides=none|left|right|both` when requested.
   Its `nr-sides` and `cvqa-step` describe CVQA alone. Each accepted
   SimpleVQA side sends the negotiated union of crops on **every** pair,
-  even where CVQA skips a midpoint. A side with neither learned model
-  sends just the accepted native crop or zero bytes.
+  even where CVQA skips a midpoint. With no per-side model due, send
+  just the paired crop or zero bytes.
 * Continue sending one pair per `ACK`. Immediate metrics and scheduled
   CVQA scores still precede that acknowledgement. After `END`, read all
-  deferred native results in accepted metric order. Each such metric
+  deferred paired results in accepted metric order. Each such metric
   sends one `SCORE` or `ERROR` per original index in ascending order.
   Match these indices to retained timing records. A bad cadence or meter
   failure invalidates that metric's entire trace. The worker withholds
   delayed scores on cancellation.
-* Sequence jobs then return the usual native and CVQA `SUMMARY` records.
+* Sequence jobs then return paired and CVQA `SUMMARY` records.
   Without `simple-step`, expect one `POOLED id metric side samples value reason rss
   allocated reserved` per accepted SimpleVQA side, left before right.
   `samples` counts complete spatial intervals. A failed side has
   `value=none` and a reason. A successful one has `reason=none`.
   There is no per-frame SimpleVQA value, minimum, QCS or separate
-  `SUMMARY`. Finish with `DONE`.
+  `SUMMARY`. HDR-ChipQA results follow SimpleVQA. Finish with `DONE`.
 
 #### VMAF
 
 The file CLI and frame worker share [automatic selection](../src/vmaf_auto.hpp).
 The worker requires a positive rational rate and exact **scoring** geometry.
-Use the 3H model for 1920×1080 and 1.5H for 3840×2160. Only
+Defaults are 3H at 1920×1080 and 1.5H at 3840×2160. If `READY.modes`
+includes `vmaf-distance`, `BEGIN` can set `vmaf-distance=auto|1.5h|3h|5h`.
+3H works at both sizes. 5H requires 1080p and 1.5H requires 2160p. An
+unsupported combination skips VMAF. The 2160p 3H models permit scores
+up to 110. Only
 `fps-num > 30 × fps-den` selects HFR. The pinned CPU backend checks the
 model ID and SHA-256. It never substitutes another family, assumes a
 frame rate or resizes an input. An unavailable library or model is a
@@ -533,6 +542,54 @@ Each job owns a fresh `VmafMeter`. Push in chronological order and flush
 once. The sequence score is the libvmaf mean. The one-pair flush for
 `mode=frame` is a single-frame estimate. Motion features can change in
 a longer window. The default sequence QCS range is 70 to 100.
+
+#### ColorVideoVDP
+
+Check `READY.metrics` for `cvvdp`. The [Python adapter](../python/pixvqa_cvvdp/frame_ipc.py)
+loads the pinned ColorVideoVDP package in the configured `[cvvdp].python`
+or `[learned].python` interpreter. It checks the package version and VCS
+revision or the installer's `COLORVIDEOVDP_COMMIT` stamp. It accepts CPU,
+CUDA and auto selection. `PRELOAD metric=cvvdp` responds with `CVVDP` at
+`id=0 display=auto` or `SKIP`. Jobs receive `CVVDP id display device warm
+fallback revision rss allocated reserved` before `ACCEPT`.
+
+`BEGIN` can specify `cvvdp-display`. Default `auto` is resolved from the
+two comparison pictures.
+
+| Display | Eligibility |
+|---|---|
+| `standard_fhd` | Matching SDR, the SDR default |
+| `standard_4k` | Matching SDR, explicit selection |
+| `standard_hdr_hlg` | Default for two HLG inputs at 1,000 nits and gamma 1.2. Pass both native signals to the model's HLG display. |
+| `standard_hdr_pq` | All HDR pairs. Default for PQ, mixed HLG/PQ and custom HLG levels. Render each HLG input with its own peak and gamma and encode as PQ16. |
+
+A single pair uses the official image prediction. Video jobs use the
+comparison rate, replicate padding, a rolling temporal filter and one
+block of features per pair. The two float histories are limited to
+8 GiB. Unknown or irregular video cadence invalidates the video score.
+The `SUMMARY` value is the official video JOD. `SCORE` values use the
+[frame-wise JOD equivalent](../python/pixvqa_cvvdp/temporal.py) after
+band and channel pooling. They support QCS (default 0 to 10) and the
+minimum. Use the pooled score for the overall comparison.
+
+#### HDR-ChipQA
+
+Check `READY.metrics` for `hdr-chipqa`. Use `nr-sides` and send each
+accepted side's negotiated union on every pair. `LOADED` uses `scaler`
+in place of `profile` and `checkpoint` identifies the SVR. `ACCEPT`
+includes `chip-sides=none|left|right|both`. Expect one `POOLED` per
+accepted side after the other sequence results. `samples` counts input
+pictures. A single sequence regression has no trace, minimum or QCS.
+
+The [adapter](../python/pixvqa_hdr_chipqa/frame_ipc.py) starts a separate
+CPU extractor for each selected side and job. Use a pinned checkout and
+both `[hdr-chipqa]` interpreters from the [sample configuration](../config/learned_metrics.example.toml).
+It verifies the bundled scaler and SVR and sends only the 612 features
+to the isolated scikit-learn interpreter. The extractor needs at least
+five regularly spaced pictures and even dimensions of at least 52 × 52.
+It receives limited BT.709 or BT.2020 4:2:0 at 8 bits for RGB24 and 10
+bits for RGB48LE. HLG retains the source transfer and is experimental.
+Raw regression scores can fall outside 0–100.
 
 #### XPSNR
 
@@ -662,14 +719,22 @@ pinned FFmpeg reader and a fixture encoder supporting FFV1.
 ```sh
 export PIXVQA_BIN="$PWD/build/cpu/pixvqa"
 export VMAF_CLI="$PWD/deps/libvmaf-74f930d/bin/vmaf"
-python3 scripts/validate_sequence_vmaf.py --uhd
+python3 scripts/validate_sequence_vmaf.py --uhd --distances
+.venv/bin/python scripts/validate_sequence_perceptual.py --device cpu --chipqa
 python3 scripts/validate_sequence_simplevqa.py --device cpu --fps 24 \
   --repo /opt/models/SimpleVQA --checkpoint /opt/models/SimpleVQA/ckpts/UGC_BVQA_model.pth \
   --config "$PWD/config/learned_metrics.local.toml"
 ```
 
+Use the ColorVideoVDP interpreter for `validate_sequence_perceptual.py`.
+It compares the streamed JOD, trace and QCS with a single whole-clip
+prediction on CPU or CUDA. It covers HLG, PQ, both mixed orders, custom
+HLG levels and SDR. `--chipqa` adds comparisons with the file extractor
+and SVR on all three transfers.
+
 The VMAF test independently reconstructs limited YUV and compares all
-eight auto models with standalone PixVQA and libvmaf. It covers HLG/HLG,
+eight auto models with standalone PixVQA and libvmaf. `--distances`
+adds the eight alternate viewing models. It covers HLG/HLG,
 PQ/PQ and HLG/PQ in both sequence modes, including a labels-only negative
 control. At eight pairs per run the 32 sequence traces matched standalone
 PixVQA exactly on Linux x86-64. The CLI JSON comparisons allow 1e-5 for

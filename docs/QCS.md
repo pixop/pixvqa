@@ -40,6 +40,9 @@ valid observations at regular intervals for QCS. Native metrics use
 one score per frame pair. CVQA-HDR-NR uses the calibrated midpoint score
 of each complete interval, calculated separately for each side.
 
+[ColorVideoVDP](FRAME_IPC.md#colorvideovdp) uses the JOD-equivalent
+trace for QCS. HDR-ChipQA returns only a sequence score.
+
 [SimpleVQA](FRAME_IPC.md#simplevqa) uses individual predictions before
 averaging. With 32-frame windows, 64 frames are enough for QCS. The
 provisional bounds are 1–5. When all predictions fall within these

@@ -22,15 +22,15 @@ int round_ratio(int64_t n, int64_t d) {
 }  // namespace
 
 FrameMetrics::FrameMetrics(int width, int height, int requested_threads, const fipc::Picture& left,
-                           const fipc::Picture& right, const std::vector<std::string>& accepted)
+                           const fipc::Picture& right, const std::vector<std::string>& accepted, bool cvvdp_pq)
     : threads_(requested_threads ? requested_threads : std::min(logical_processors(), left.rgb_depth == 16 ? 8 : 4)),
-      sample_(left.rgb_depth == 8 || std::any_of(accepted.begin(), accepted.end(), [](const auto& m) {
-        return !fipc::pu21(m) && !fipc::deferred(m);
+      sample_(std::any_of(accepted.begin(), accepted.end(), [&](const auto& m) {
+        return m != "cvvdp" && (left.rgb_depth == 8 || (!fipc::pu21(m) && !fipc::deferred(m)));
       })),
       hdr_(left.hdr()) {
   if (width <= 0 || height <= 0 || accepted.empty() || left.rgb_depth != right.rgb_depth ||
       (left.rgb_depth != 8 && left.rgb_depth != 16) ||
-      (left.rgb_depth == 8 && (!sample_ || (width % 2) || (height % 2)))) {
+      (left.rgb_depth == 8 && sample_ && ((width % 2) || (height % 2)))) {
     throw std::invalid_argument("invalid comparison pixel layout");
   }
   format_ = {width, height, left.rgb_depth, left.rgb_depth == 16 ? ChromaFormat::YUV444 : ChromaFormat::YUV420};
@@ -42,12 +42,14 @@ FrameMetrics::FrameMetrics(int width, int height, int requested_threads, const f
   xpsnr10_ = wants("xpsnr") && left.rgb_depth == 16;
   vmaf10_ = wants("vmaf") && left.rgb_depth == 16;
   if (vmaf10_ && ((width % 2) || (height % 2))) throw std::invalid_argument("invalid VMAF geometry");
+  if (wants("cvvdp")) cvvdp_.resize(static_cast<size_t>(width) * height * (left.rgb_depth == 16 ? 12 : 6));
   auto setup = [&](Side& side, const fipc::Picture& p) {
     if (sample_) side.yuv.allocate(format_);
     if (xpsnr10_) side.xpsnr.allocate(temporal_format(width, height, p.rgb_depth, false));
     if (vmaf10_) side.vmaf.allocate(temporal_format(width, height, p.rgb_depth, true));
     side.hlg = p.transfer == "hlg";
-    if (pu_ || (vmaf10_ && side.hlg))
+    side.render_pq = cvvdp_pq && side.hlg;
+    if (pu_ || side.render_pq || (vmaf10_ && side.hlg))
       side.display.emplace(side.hlg ? HdrTransfer::Hlg : HdrTransfer::Pq, p.peak, p.gamma);
     if (pu_) side.pu.prepare(width, height, rgb, luminance);
   };
@@ -55,7 +57,37 @@ FrameMetrics::FrameMetrics(int width, int height, int requested_threads, const f
   setup(test_, right);
 }
 
-void FrameMetrics::convert(const uint8_t* rgb, size_t stride, Side& output, std::vector<uint8_t>* pq8) const {
+FrameMetrics::FrameMetrics(const fipc::Picture& p, int requested_threads)
+    : format_{p.nr.w, p.nr.h, p.rgb_depth, ChromaFormat::YUV420},
+      threads_(requested_threads ? requested_threads : std::min(logical_processors(), 4)),
+      sample_(p.rgb_depth == 8), hdr_(p.hdr()), vmaf10_(!sample_), xpsnr10_(false),
+      pu_(false), ssim_(false), msssim_(false) {
+  // Reuse the 4:2:0 converter without attaching a display transform.
+  // ChipQA's experimental HLG path consumes the original HLG codes.
+  if (sample_) ref_.yuv.allocate(format_);
+  else ref_.vmaf.allocate(temporal_format(p.nr.w, p.nr.h, p.rgb_depth, true));
+}
+
+void FrameMetrics::chipqa_planes(const uint8_t* src, size_t stride, std::vector<uint16_t>& planes) {
+  set_reference(src, stride, nullptr);
+  const auto& frame = reference(true);
+  planes.clear();
+  planes.reserve(static_cast<size_t>(format_.width) * format_.height * 3 / 2);
+  for (const auto* p : {&frame.y, &frame.u, &frame.v})
+    planes.insert(planes.end(), p->storage.begin(), p->storage.end());
+}
+
+void FrameMetrics::convert(const uint8_t* rgb, size_t stride, Side& output, std::vector<uint8_t>* pq8) {
+  uint8_t* render = nullptr;
+  if (!cvvdp_.empty()) {
+    const auto row = static_cast<size_t>(format_.width) * (format_.bit_depth == 8 ? 3 : 6);
+    auto* out = cvvdp_.data() + (&output == &ref_ ? 0 : cvvdp_.size() / 2);
+    if (output.render_pq) render = out;
+    else {
+      for (int y = 0; y < format_.height; ++y) std::copy_n(rgb + y * stride, row, out + y * row);
+      if (!sample_ && !pu_ && !vmaf10_ && !xpsnr10_) return;
+    }
+  }
   if (format_.bit_depth == 8) return convert24(rgb, stride, output.yuv);
   const auto read16 = [](const uint8_t* p) { return static_cast<uint16_t>(p[0] | (p[1] << 8)); };
   const int kr = hdr_ ? 2627 : 2126, kb = hdr_ ? 593 : 722, kg = 10000 - kr - kb;
@@ -89,10 +121,16 @@ void FrameMetrics::convert(const uint8_t* rgb, size_t stride, Side& output, std:
     HdrRgb48::Codes codes{r, g, b};
     if (output.display) {
       // Gain is already applied. PU21 consumes the original display light.
-      // Only HLG needs encoding for VMAF. Native PQ passes through unchanged.
+      // VMAF and the PQ display can share an HLG rendering. Native PQ passes through.
       const auto light = output.display->display(codes);
       if (pu_) outside |= output.pu.encode(i, light);
-      if (vmaf10_ && output.hlg) codes = HdrRgb48::encode_pq(light);
+      if ((vmaf10_ || render) && output.hlg) codes = HdrRgb48::encode_pq(light);
+      if (render) {
+        for (int c = 0; c < 3; ++c) {
+          render[i * 6 + c * 2] = static_cast<uint8_t>(codes[c]);
+          render[i * 6 + c * 2 + 1] = static_cast<uint8_t>(codes[c] >> 8);
+        }
+      }
       if (packed) {
         if (vmaf10_) {
           for (int c = 0; c < 3; ++c) packed[i * 3 + c] = static_cast<uint8_t>((codes[c] + 128) / 257);

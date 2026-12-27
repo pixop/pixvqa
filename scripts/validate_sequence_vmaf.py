@@ -2,7 +2,8 @@
 """Qualify FIPC/3.4 on identical YUV against PixVQA and its pinned libvmaf CLI.
 
 Requires NumPy and a CPU build with the pinned HDR dependencies. Use --uhd to
-include all four 2160p auto models. Synthetic RGB tiles keep memory bounded.
+include all four 2160p auto models and --distances for the eight alternates.
+Synthetic RGB tiles keep memory bounded.
 """
 import argparse
 import hashlib
@@ -78,7 +79,7 @@ def picture(index, side, depth):
     return (a//257).astype("uint8") if depth == 8 else a.astype("<u2")
 
 
-def standalone(directory, model, width, height, depth, fps, hdr, paths, count):
+def standalone(directory, model, width, height, depth, fps, hdr, paths, count, automatic):
     w, h = str(width), str(height)
     ref, dist = map(str, paths)
     sides = []
@@ -94,7 +95,7 @@ def standalone(directory, model, width, height, depth, fps, hdr, paths, count):
     reference = [f["metrics"]["vmaf"] for f in lib["frames"]]
     pooled = lib["pooled_metrics"]["vmaf"]["mean"]
     fmt = ["-s", f"{w}x{h}", "-f", f"420p:{depth}"]
-    pix = subprocess.run([str(BIN), "--metrics", "vmaf", "--model", "auto", "--device", "cpu",
+    pix = subprocess.run([str(BIN), "--metrics", "vmaf", "--model", "auto" if automatic else str(model), "--device", "cpu",
                           "--hdr-transfer", "pq" if hdr else "sdr", "--qcs", "--threads", "4",
                           "--fps", f"{fps[0]}/{fps[1]}", "-r", ref, *fmt, "-t", dist, *fmt],
                          capture_output=True, text=True, env={**os.environ, "PIXVQA_QCS_TRACE": "1"})
@@ -107,12 +108,15 @@ def standalone(directory, model, width, height, depth, fps, hdr, paths, count):
     return trace, mean, area, reference, pooled
 
 
-def check(worker, directory, height, fps, depth, hdr, count, peak):
+def check(worker, directory, height, fps, depth, hdr, count, peak, distance=None):
     width = height*16//9
     factor = height//216, width//320
     hfr = fps[0] > 30*fps[1]
     family = ("hdr_vmaf_v1.1.8" if hdr else "vmaf_v1.0.16") + ("_hfr" if hfr else "")
-    stem = family + ("_3d0h" if height == 1080 else "_1d5h_2160")
+    if height == 1080:
+        stem = family + ("_5d0h" if distance == "5h" else "_3d0h")
+    else:
+        stem = family + ("_3d0h_2160" if distance == "3h" else "_1d5h_2160")
     model = ROOT / "model" / (family if hdr else "") / (stem + ".json")
     digest = hashlib.sha256(model.read_bytes()).hexdigest()
     gamma = 1.2 + .42*math.log10(peak/1000)
@@ -129,7 +133,7 @@ def check(worker, directory, height, fps, depth, hdr, count, peak):
                 for plane in planes(effective, hdr):
                     np.tile(plane, factor).tofile(out)
     scores, mean, area, lib, pooled = standalone(directory, model, width, height, 8 if depth == 8 else 10,
-                                                 fps, hdr, paths, count)
+                                                 fps, hdr, paths, count, distance is None)
     assert np.ptp(scores) > 1, "degenerate test pattern"
     worst = 0
     variants = [("hlg", "hlg"), ("pq", "pq"), ("hlg", "pq")] if hdr else [("bt709", "bt709")]
@@ -142,7 +146,7 @@ def check(worker, directory, height, fps, depth, hdr, count, peak):
 
         for mode in ("buffer", "capture"):
             records = sequence(worker, width, height, count, source, mode=mode, fps=fps, depth=depth,
-                               origin=-1000000, transfers=pair, levels=(levels, levels),
+                               origin=-1000000, vmaf_distance=distance, transfers=pair, levels=(levels, levels),
                                metrics="vmaf,pu21-psnr" if hdr else "vmaf,psnr")
             assert records[-1]["status"] == "ok", records
             meta, = (r for r in records if r["op"] == "VMAF")
@@ -165,7 +169,7 @@ def check(worker, directory, height, fps, depth, hdr, count, peak):
         def mislabeled(i, side):
             return np.tile(picture(i, side, depth), (*factor, 1)).tobytes()
         wrong = sequence(worker, width, height, count, mislabeled, fps=fps, metrics="vmaf",
-                         transfers=("pq", "pq"), levels=(levels, levels))
+                         transfers=("pq", "pq"), vmaf_distance=distance, levels=(levels, levels))
         wrong = [float(r["value"]) for r in wrong if r["op"] == "SCORE"]
         assert max(abs(a-b) for a, b in zip(wrong, scores)) > .1
     print(f"PASS {stem} RGB{depth*3} {fps[0]}/{fps[1]} {count} pairs, {len(variants)*2} runs, "
@@ -176,6 +180,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--uhd", action="store_true", help="also qualify the 2160p model families")
     parser.add_argument("--frames", type=int, default=6)
+    parser.add_argument("--distances", action="store_true", help="also check alternate viewing distances")
     parser.add_argument("--hdr-only", action="store_true")
     args = parser.parse_args()
     if args.frames < 3:
@@ -187,6 +192,9 @@ def main():
                 cases += [((30000, 1001), 8, False, 1000), ((60000, 1001), 16, False, 1000)]
             for fps, depth, hdr, peak in cases:
                 check(worker, Path(temp), height, fps, depth, hdr, args.frames, peak)
+                if args.distances:
+                    check(worker, Path(temp), height, fps, depth, hdr, args.frames, peak,
+                          "5h" if height == 1080 else "3h")
 
 
 if __name__ == "__main__":

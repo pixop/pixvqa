@@ -172,8 +172,18 @@ def validate(report, ready, jobs):
                 check(str(model[name]), r[field], field)
             for field in ("fps-num", "fps-den"):
                 check(str(job[field.replace("-", "_")]), r[field], field)
+        elif op == "CVVDP":
+            model = report["models"]["cvvdp"]
+            for field in ("revision", "device", "fallback", "display"):
+                check(model[field], r[field], field)
         elif op == "LOADED":
             model = report["models"][r["metric"]]
+            if r["metric"] == "hdr-chipqa":
+                for field in ("revision", "device"):
+                    check(model[field], r[field], field)
+                check(model["svr_sha256"], r["checkpoint"], "SVR")
+                check(model["scaler_sha256"], r["scaler"], "scaler")
+                continue
             for field in ("revision", "device", "fallback"):
                 check(model[field], r[field], field)
             asset = "backbone" if r["metric"] == "simplevqa" else "profile"
@@ -204,8 +214,11 @@ def validate(report, ready, jobs):
             if op == "SKIP":
                 continue
             if op == "POOLED":
-                check(int(row["spatial_samples"]), int(r["samples"]), "spatial samples")
-                check(row["kind"], "pooled-only", "SimpleVQA kind")
+                if r["metric"] == "hdr-chipqa":
+                    check(count, int(r["samples"]), "HDR-ChipQA input frames")
+                else:
+                    check(int(row["spatial_samples"]), int(r["samples"]), "spatial samples")
+                check(row["kind"], "pooled-only", "pooled kind")
                 check((row["qcs"], row["minimum"]), (None, None), "pooled-only fields")
                 continue
             trace = traces[key(r)]

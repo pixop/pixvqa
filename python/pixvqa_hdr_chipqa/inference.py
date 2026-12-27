@@ -93,14 +93,18 @@ def features_to_npy(features_z: Path, features_npy: Path, feature_python: str) -
         raise InferenceError((proc.stderr or proc.stdout or "feature bridge failed")[-800:])
 
 
-def predict_from_npy(features_npy: Path, repo: Path, inference_python: str | None = None) -> tuple[float, dict]:
+def predict_from_npy(features_npy: Path | bytes, repo: Path, inference_python: str | None = None) -> tuple[float, dict]:
     repo = repo.expanduser().resolve()
     models = validate_repo(repo)
     py = resolve_python(inference_python, "PIXVQA_HDR_CHIPQA_INFERENCE_PYTHON")
+    # The frame worker sends only an in-memory .npy feature vector. The
+    # file adapter still uses its existing path in the repository.
+    payload = features_npy if isinstance(features_npy, bytes) else None
+    source = "io.BytesIO(sys.stdin.buffer.read())" if payload is not None else repr(str(features_npy))
     script = f"""
-import hashlib, json, numpy as np, joblib, os
+import hashlib, io, json, numpy as np, joblib, os, sys
 os.chdir({str(repo)!r})
-vec = np.load({str(features_npy)!r})
+vec = np.load({source}, allow_pickle=False)
 if vec.ndim != 1 or vec.shape[0] != {FEATURE_DIM}:
     raise SystemExit(f"feature dim {{vec.shape}} != {FEATURE_DIM}")
 sha = hashlib.sha256(vec.tobytes()).hexdigest()
@@ -110,9 +114,11 @@ svr = joblib.load({SVR_NAME!r})
 score = float(svr.predict(scaler.transform(X))[0])
 print(json.dumps({{"quality_score": score, "feature_sha256": sha, "feature_dim": int(vec.shape[0])}}))
 """
-    proc = subprocess.run([py, "-c", script], capture_output=True, text=True)
+    command = [py, "-I"] if payload is not None else [py]
+    proc = subprocess.run([*command, "-c", script], input=payload, capture_output=True)
     if proc.returncode != 0:
-        raise InferenceError((proc.stderr or proc.stdout or "inference failed")[-1200:])
+        message = proc.stderr or proc.stdout or b"inference failed"
+        raise InferenceError(message[-1200:].decode(errors="replace"))
     import json
 
     record = json.loads(proc.stdout.strip().splitlines()[-1])

@@ -50,9 +50,9 @@ def read_rgb(source, width, height):
     return data
 
 
-def run(serve, description, *, profile=False):
+def run(serve, description, *, profile=False, assets=("repository", "checkpoint")):
     parser = argparse.ArgumentParser(description=description)
-    for key in ("repository", "checkpoint", "device"):
+    for key in (*assets, "device"):
         parser.add_argument("--" + key, required=True)
     if profile:
         parser.add_argument("--profile", required=True)

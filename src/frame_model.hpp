@@ -9,13 +9,13 @@ namespace pixvqa {
 // A backend failure never changes native scorers or public pipe framing.
 class FrameModel {
  public:
+  enum class Kind { Cvqa, Simple, Cvvdp, Chipqa };
   bool configured() const { return setup_error_.empty(); }
   fipc::Record activate(const std::string& device, int threads);
   void idle();
   static std::vector<uint8_t> prepare(const uint8_t* src, size_t stride, const fipc::Picture& p, int threads);
 
  protected:
-  enum class Kind { Cvqa, Simple };
   explicit FrameModel(Kind kind);
   fipc::Record exchange(const std::string& line, const uint8_t* data = nullptr, size_t size = 0, bool ack = false,
                         std::vector<float>* logits = nullptr, uint64_t mos_height = 0);
@@ -29,7 +29,7 @@ class FrameModel {
   };
   Session cpu_, cuda_;
   Session* current_ = nullptr;
-  const bool simple_;
+  const Kind kind_;
   std::string setup_error_;
   std::vector<std::string> command_;
   int idle_seconds_ = 300;
@@ -52,6 +52,28 @@ class FrameSimple final : public FrameModel {
   fipc::Record append(const std::string& side, uint64_t index, const uint8_t* src, size_t stride,
                        const fipc::Picture& picture, int threads, const std::vector<uint8_t>* rendered);
   fipc::Record finish(const std::string& side, uint64_t count, std::vector<float>* logits);
+};
+
+class FrameCvvdp final : public FrameModel {
+ public:
+  FrameCvvdp() : FrameModel(Kind::Cvvdp) {}
+  fipc::Record start(const fipc::Record& begin, const std::string& display, int depth, int threads);
+  fipc::Record append(const std::vector<uint8_t>& pair) {
+    return exchange("PAIR\n", pair.data(), pair.size(), true);
+  }
+  fipc::Record finish(std::vector<float>& scores) {
+    return exchange("FINISH " + std::to_string(scores.size()) + "\n", nullptr, 0, false, &scores);
+  }
+};
+
+class FrameChipqa final : public FrameModel {
+ public:
+  FrameChipqa() : FrameModel(Kind::Chipqa) {}
+  fipc::Record start(const fipc::Picture& p, int threads);
+  fipc::Record append(const std::vector<uint16_t>& yuv) {
+    return exchange("YUV\n", reinterpret_cast<const uint8_t*>(yuv.data()), yuv.size() * sizeof(uint16_t), true);
+  }
+  fipc::Record finish(uint64_t count) { return exchange("FINISH " + std::to_string(count) + "\n"); }
 };
 
 }  // namespace pixvqa

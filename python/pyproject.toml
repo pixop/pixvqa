@@ -17,4 +17,4 @@ packages = [
     "pixvqa_hdr_chipqa",
     "pixvqa_learned_install",
 ]
-py-modules = ["pixvqa_device"]
+py-modules = ["pixvqa_device", "pixvqa_frame"]

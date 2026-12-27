@@ -17,7 +17,11 @@ inline VideoFormat temporal_format(int width, int height, int depth, bool vmaf) 
 class FrameMetrics {
  public:
   FrameMetrics(int width, int height, int requested_threads, const fipc::Picture& left,
-               const fipc::Picture& right, const std::vector<std::string>& accepted);
+               const fipc::Picture& right, const std::vector<std::string>& accepted, bool cvvdp_pq = false);
+  // One independent signal-domain YUV420 converter for HDR-ChipQA.
+  FrameMetrics(const fipc::Picture& picture, int requested_threads);
+  void chipqa_planes(const uint8_t* src, size_t stride, std::vector<uint16_t>& planes);
+  const std::vector<uint8_t>& cvvdp_pair() const { return cvvdp_; }
   void set_reference(const uint8_t* rgb, size_t stride, std::vector<uint8_t>* pq8) {
     similarity_.reset();
     convert(rgb, stride, ref_, pq8);
@@ -35,17 +39,18 @@ class FrameMetrics {
       const auto& wide = for_vmaf ? vmaf : xpsnr;
       return wide.y.storage.empty() ? yuv : wide;
     }
-    bool hlg = false;
+    bool hlg = false, render_pq = false;
     std::optional<HdrRgb48> display;
     Pu21Image pu;
   };
-  void convert(const uint8_t* rgb, size_t stride, Side& output, std::vector<uint8_t>* pq8) const;
+  void convert(const uint8_t* rgb, size_t stride, Side& output, std::vector<uint8_t>* pq8);
   void convert24(const uint8_t* rgb, size_t stride, Frame& output) const;
 
   VideoFormat format_;
   Side ref_, test_;
   int threads_;
   bool sample_, hdr_, vmaf10_, xpsnr10_, pu_, ssim_, msssim_;
+  std::vector<uint8_t> cvvdp_;
   std::optional<Pu21FrameScore> similarity_;
 };
 

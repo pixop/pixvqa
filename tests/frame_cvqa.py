@@ -40,7 +40,9 @@ class Worker:
     def __init__(self, config, **options):
         self.p = subprocess.Popen([BIN, "--frame-ipc-worker"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   env={**os.environ, "PIXVQA_LEARNED_CONFIG": str(config),
-                                       "PIXVQA_CVQAHDR_PYTHON": "", "PIXVQA_SIMPLEVQA_PYTHON": "", **options})
+                                       "PIXVQA_CVQAHDR_PYTHON": "", "PIXVQA_SIMPLEVQA_PYTHON": "",
+                                       "PIXVQA_CVVDP_PYTHON": "", "PIXVQA_HDR_CHIPQA_FEATURE_PYTHON": "",
+                                       "PIXVQA_HDR_CHIPQA_INFERENCE_PYTHON": "", **options})
         self.job = 0
 
     def __enter__(self):

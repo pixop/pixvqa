@@ -1,6 +1,7 @@
 #pragma once
 
 #include "frame_metrics.hpp"
+#include "frame_model.hpp"
 #include "pixvqa/cpu_dispatch.hpp"
 #include "pixvqa/xpsnr.hpp"
 #include "vmaf_auto.hpp"
@@ -12,7 +13,7 @@ namespace pixvqa {
 
 // One instance per accepted temporal metric, destroyed on END or CANCEL.
 // Keep only scores across pictures, apart from the meters' reference history.
-// Neither trace is publishable until the whole cadence has been checked.
+// No trace is publishable until the whole cadence has been checked.
 class FrameTemporal {
  public:
   std::string start(const std::string& name, const fipc::Record& begin, int width, int height,
@@ -33,7 +34,9 @@ class FrameTemporal {
       }
       if (!vmaf_geometry(width, height)) return "vmaf-needs-1080p-or-2160p";
 #ifdef PIXVQA_HAS_VMAF
-      const auto model = resolve_auto_vmaf_model(hdr, width, height, num, den);
+      const auto& distance = begin.fields.find("vmaf-distance");
+      const auto model = resolve_auto_vmaf_model(hdr, width, height, num, den,
+                                                 distance == begin.fields.end() ? "auto" : distance->second);
       if (!model.error.empty()) return model.error;
       const std::string color = hdr ? "limited:bt2020:pq:bt2020nc" : "";
       vmaf_.start(fmt, model.path, threads, color, color);
@@ -55,9 +58,29 @@ class FrameTemporal {
     }
   }
 
+  static std::vector<fipc::Field> cvvdp_metadata(const std::string& id, const std::string& display, const fipc::Record& info) {
+    std::vector<fipc::Field> fields = {{"id", id}, {"display", display}};
+    for (const auto* key : {"device", "fallback", "warm", "revision", "rss", "allocated", "reserved"})
+      fields.emplace_back(key, info.get(key));
+    return fields;
+  }
+
+  std::string start_cvvdp(FrameCvvdp& model, const fipc::Record& begin, const std::string& display, int depth, int threads) {
+    auto info = model.start(begin, display, depth, threads);
+    if (info.op == "ERROR") return info.get("reason");
+    cvvdp_ = &model;
+    metadata = cvvdp_metadata(begin.get("id"), display, info);
+    return {};
+  }
+
   void push(const FrameMetrics& frames) {
     if (!error.empty()) return;
     try {
+      if (cvvdp_) {
+        const auto reply = cvvdp_->append(frames.cvvdp_pair());
+        if (reply.op == "ERROR") error = reply.get("reason");
+        return;
+      }
       const auto& ref = frames.reference(is_vmaf_);
       const auto& dist = frames.test(is_vmaf_);
       if (!is_vmaf_) scores_.push_back(xpsnr_.push(ref, dist).avg);
@@ -73,7 +96,19 @@ class FrameTemporal {
     if (!cadence.empty()) error = cadence;
     if (!error.empty()) return;
     try {
-      if (!is_vmaf_) {
+      if (cvvdp_) {
+        std::vector<float> trace(count);
+        const auto result = cvvdp_->finish(trace);
+        if (result.op == "ERROR") {
+          error = result.get("reason");
+          return;
+        }
+        scores_.assign(trace.begin(), trace.end());
+        std::istringstream input(result.get("value"));
+        input.imbue(std::locale::classic());
+        input >> pooled;
+        fipc::require(input && input.eof() && pooled <= 10, "invalid ColorVideoVDP JOD");
+      } else if (!is_vmaf_) {
         const auto result = xpsnr_.summary();
         pooled = result.score.avg;
         if (scores_.size() != count || result.frames != static_cast<int>(count)) error = "incomplete-sequence";
@@ -106,14 +141,16 @@ class FrameTemporal {
 
  private:
   bool valid(double value) const {
+    if (cvvdp_) return std::isfinite(value) && value <= 10;
     return std::isfinite(value) || (!is_vmaf_ && std::isinf(value) && value > 0);
   }
 
   void fail(const std::exception& e) {
-    std::fprintf(stderr, "pixvqa: %s: %s\n", is_vmaf_ ? "vmaf" : "xpsnr", e.what());
+    std::fprintf(stderr, "pixvqa: %s: %s\n", cvvdp_ ? "cvvdp" : is_vmaf_ ? "vmaf" : "xpsnr", e.what());
     error = "evaluation-failed";
   }
 
+  FrameCvvdp* cvvdp_ = nullptr;
   bool is_vmaf_ = false;
   XpsnrMeter xpsnr_;
   std::vector<double> scores_;

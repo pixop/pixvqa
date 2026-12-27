@@ -109,8 +109,8 @@ class WorkerTests(unittest.TestCase):
         if path.name == "fipc34.golden":
             self.check_player_reports(requests, actual)
         actual[0] = re.sub(r"version=\S+ build=\S+", "version=fixture build=cpu", actual[0])
-        if ",vmaf" not in actual[0]:
-            expected[0] = expected[0].replace(",vmaf", "")
+        if ",vmaf," not in actual[0]:
+            expected[0] = expected[0].replace(",vmaf,", ",")
         if legacy:
             self.assertEqual(actual[1:], expected[1:])
         else:
