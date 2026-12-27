@@ -26,7 +26,7 @@ for line in iter(data.readline, b""):
     elif op == "START":
         assert count == 0
         if chip:
-            width, height, bits, color = args
+            width, height, bits, color, threads = args
             size = int(width)*int(height)*3
         else:
             display, width, height, depth, num, den = args
@@ -35,6 +35,22 @@ for line in iter(data.readline, b""):
         assert op == ("YUV" if chip else "PAIR")
         assert len(data.read(size)) == size
         count += 1
+        if chip and count == 1 and os.getenv("CHIP_BARRIER"):
+            # Neither worker acknowledges its frame until both have it.
+            import time
+            root = Path(os.environ["CHIP_BARRIER"])
+            (root / f"{os.getpid()}.ready").write_text(threads)
+            end = time.monotonic() + 5
+            while len(list(root.glob("*.ready"))) != 2:
+                assert time.monotonic() < end, "sides did not overlap"
+                time.sleep(.01)
+        if chip and count == 2 and os.getenv("CHIP_CRASH"):
+            try:
+                Path(os.environ["CHIP_CRASH"]).touch(exist_ok=False)
+            except FileExistsError:
+                pass
+            else:
+                sys.exit(1)
     elif op == "FINISH":
         assert count == int(args[0])
         if not chip:
@@ -101,6 +117,37 @@ repository = 'repo'
                 self.assertEqual((summary["worst-index"], summary["value"]), ("5", "6.25"))
                 self.assertAlmostEqual(float(summary["qcs"]), 100 * 2.5/6)
                 self.assertEqual(result[-1]["status"], "ok")
+
+    def test_chip_preload_partial_reuse_and_reset(self):
+        with Worker(self.config) as w:
+            self.assertIn("chipqa-preload", w.ready["modes"].split(","))
+            w.write(b"FIPC/3 PRELOAD id=0 metric=hdr-chipqa device=cpu threads=1 nr-sides=right\n")
+            self.assertEqual(w.read("LOADED")["warm"], "no")
+            for sides, threads, warm in [("right", 1, "yes"), ("both", 4, "no"), ("both", 1, "yes")]:
+                result = sequence(w, 64, 64, 7, image, mode="capture", metrics="hdr-chipqa", sides=sides, threads=threads)
+                self.assertEqual(records(result, "LOADED")[0]["warm"], warm)
+                self.assertEqual(result[-1]["status"], "ok")
+            result = sequence(w, 64, 64, 6, image, metrics="hdr-chipqa", cancel=3)
+            self.assertEqual(result[-1]["status"], "cancelled")
+            result = sequence(w, 64, 64, 5, image, metrics="hdr-chipqa")
+            self.assertEqual(records(result, "LOADED")[0]["warm"], "yes")
+            self.assertEqual([r["side"] for r in records(result, "POOLED")], ["left", "right"])
+
+    def test_chip_concurrent_sides_share_budget(self):
+        with Worker(self.config, CHIP_BARRIER=str(self.config.parent)) as w:
+            result = sequence(w, 64, 64, 5, image, metrics="hdr-chipqa", threads=5)
+            self.assertEqual(result[-1]["status"], "ok")
+            self.assertEqual(sorted(p.read_text() for p in self.config.parent.glob("*.ready")), ["2", "3"])
+
+    def test_chip_worker_death_is_local(self):
+        with Worker(self.config, CHIP_CRASH=str(self.config.parent / "crashed")) as w:
+            for status, warm in [("partial", "no"), ("ok", "no"), ("ok", "yes")]:
+                result = sequence(w, 64, 64, 5, image, metrics="pu21-psnr,hdr-chipqa")
+                self.assertEqual(result[-1]["status"], status)
+                self.assertEqual(records(result, "LOADED")[0]["warm"], warm)
+                self.assertEqual(len(records(result, "SCORE", "pu21-psnr")), 5)
+                scores = sorted(r["value"] for r in records(result, "POOLED"))
+                self.assertEqual(scores, ["117.5", "none" if status == "partial" else "117.5"])
 
     def test_displays(self):
         with Worker(self.config) as w:

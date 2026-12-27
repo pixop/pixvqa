@@ -581,11 +581,26 @@ includes `chip-sides=none|left|right|both`. Expect one `POOLED` per
 accepted side after the other sequence results. `samples` counts input
 pictures. A single sequence regression has no trace, minimum or QCS.
 
-The [adapter](../python/pixvqa_hdr_chipqa/frame_ipc.py) starts a separate
-CPU extractor for each selected side and job. Use a pinned checkout and
+The [adapter](../python/pixvqa_hdr_chipqa/frame_ipc.py) keeps a CPU extractor
+and an isolated regression process for each selected side. The default idle
+timeout is 300 seconds. Every job starts with empty frame history, including
+after a cancellation. `LOADED warm=yes` means all accepted sides were warm.
+
+If `READY.modes` includes `chipqa-preload`, the client can send
+`PRELOAD id=0 metric=hdr-chipqa device=cpu threads=0 nr-sides=both` before
+the first job. Use `left` or `right` to warm just one side. This also
+compiles the temporal kernel. Expect one `LOADED` or `SKIP` response.
+
+The two sides share a CPU budget of up to eight logical processors by
+default. `threads=1` runs them serially. Each extractor uses at most eight
+threads for independent whole-plane features. It assembles the features in
+model order and processes five-frame windows in time order. An incomplete
+tail contributes only to the spatial mean.
+
+Use a pinned checkout and
 both `[hdr-chipqa]` interpreters from the [sample configuration](../config/learned_metrics.example.toml).
-It verifies the bundled scaler and SVR and sends only the 612 features
-to the isolated scikit-learn interpreter. The extractor needs at least
+The worker verifies the bundled scaler and SVR and sends only the 612 features
+to the scikit-learn interpreter. The extractor needs at least
 five regularly spaced pictures and even dimensions of at least 52 × 52.
 It receives limited BT.709 or BT.2020 4:2:0 at 8 bits for RGB24 and 10
 bits for RGB48LE. HLG retains the source transfer and is experimental.
@@ -731,6 +746,14 @@ It compares the streamed JOD, trace and QCS with a single whole-clip
 prediction on CPU or CUDA. It covers HLG, PQ, both mixed orders, custom
 HLG levels and SDR. `--chipqa` adds comparisons with the file extractor
 and SVR on all three transfers.
+
+Run `scripts/validate_sequence_chipqa.py` with the HDR-ChipQA feature
+interpreter and `PIXVQA_LEARNED_CONFIG` set. It checks the bytes of all
+612 features against the upstream CLI on identical YUV. Buffer and capture
+scores must match upstream `testing.py` exactly. For timings with your own
+clips, add `--inputs reference-hlg.mkv test-pq.mkv --height 1080 --frames 6 --runs 4`.
+This decodes the first frames at 16:9 before timing, then alternates buffer
+and capture jobs in one worker. `--benchmark-only` skips the upstream run.
 
 The VMAF test independently reconstructs limited YUV and compares all
 eight auto models with standalone PixVQA and libvmaf. `--distances`

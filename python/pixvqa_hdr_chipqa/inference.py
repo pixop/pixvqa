@@ -4,7 +4,11 @@ from __future__ import annotations
 import hashlib
 import os
 import subprocess
+import sys
 from pathlib import Path
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from pixvqa_hdr_chipqa import (
     FEATURE_DIM,
@@ -144,3 +148,23 @@ def git_revision(repo: Path) -> str | None:
         text=True,
     )
     return proc.stdout.strip() if proc.returncode == 0 else None
+
+
+def _serve(repo: Path) -> None:
+    """Isolated scikit-learn process for one warm frame worker."""
+    import joblib
+    import numpy as np
+
+    validate_repo(repo)
+    scaler = joblib.load(repo / SCALER_NAME)
+    svr = joblib.load(repo / SVR_NAME)
+    print("READY", flush=True)
+    # Private host-local pipe. A request is exactly 612 native FP64 values.
+    size = FEATURE_DIM * 8
+    for data in iter(lambda: sys.stdin.buffer.read(size), b""):
+        vector = np.frombuffer(data, np.float64).reshape(1, FEATURE_DIM)
+        print(float(svr.predict(scaler.transform(vector))[0]), flush=True)
+
+
+if __name__ == "__main__":
+    _serve(Path(sys.argv[1]))

@@ -395,14 +395,14 @@ Record FrameChipqa::start(const fipc::Picture& p, int threads) {
   const auto info = activate("cpu", threads);
   if (info.op == "ERROR") return info;
   const auto line = "START " + to_string(p.nr.w) + " " + to_string(p.nr.h) +
-                    (p.rgb_depth == 16 ? " 10 " : " 8 ") + (p.hdr() ? "BT2020\n" : "BT709\n");
+                    (p.rgb_depth == 16 ? " 10 " : " 8 ") + (p.hdr() ? "BT2020 " : "BT709 ") + to_string(threads) + "\n";
   const auto reply = exchange(line, nullptr, 0, true);
   return reply.op == "OK" ? info : reply;
 }
 
 void FrameModel::idle() {
-  // Drop both rolling windows on cancellation as well as normal completion.
-  if ((kind_ == Kind::Simple || kind_ == Kind::Cvvdp) && current_) exchange("RESET\n", nullptr, 0, true);
+  // Drop per-job history on cancellation as well as normal completion.
+  if (kind_ != Kind::Cvqa && current_) exchange("RESET\n", nullptr, 0, true);
   if (current_) current_->pipe->deadline(idle_seconds_);
   current_ = nullptr;
 }

@@ -183,7 +183,13 @@ struct ModelPipe::Process {
 
 ModelPipe::ModelPipe(std::vector<std::string> args, int load_seconds) : process_(new Process) {
   args.push_back("--parent");
-  process_->start(args);
+  {
+    // Two HDR-ChipQA sessions may start together. Serialize creation of
+    // inheritable pipe ends so that neither child inherits its sibling's.
+    static std::mutex spawning;
+    std::lock_guard<std::mutex> lock(spawning);
+    process_->start(args);
+  }
   deadline(load_seconds);
   watchdog_ = std::thread([this] {
     std::unique_lock<std::mutex> lock(mutex_);

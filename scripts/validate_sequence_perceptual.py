@@ -122,7 +122,7 @@ def check_chipqa(worker, directory, config, transfer, depth):
         result, = (r for r in records if r["op"] == "POOLED")
         assert result["side"] == "right" and int(result["samples"]) == count
         assert all(r["op"] not in ("SUMMARY", "SCORE") for r in records)
-        assert math.isclose(float(result["value"]), expected, rel_tol=0, abs_tol=1e-8), (result, expected)
+        assert float(result["value"]) == expected, (result, expected)
     print(f"PASS HDR-ChipQA {transfer} {count} pairs score {expected:.8f}", flush=True)
 
 

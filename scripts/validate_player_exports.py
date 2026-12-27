@@ -181,6 +181,8 @@ def validate(report, ready, jobs):
             if r["metric"] == "hdr-chipqa":
                 for field in ("revision", "device"):
                     check(model[field], r[field], field)
+                if "warm" in model:
+                    check(str(model["warm"]).lower(), "true" if r["warm"] == "yes" else "false", "HDR-ChipQA reuse")
                 check(model["svr_sha256"], r["checkpoint"], "SVR")
                 check(model["scaler_sha256"], r["scaler"], "scaler")
                 continue
