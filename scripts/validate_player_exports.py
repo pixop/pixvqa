@@ -111,7 +111,9 @@ def validate(report, ready, jobs):
         check(len(report["timeline"]), count, "pair count")
     if done["status"] == "ok":
         short = job["coverage"] == "partial-eof" or any(
-            row["qcs_status"] == "unavailable" for row in report["summaries"])
+            row["qcs_status"] == "unavailable" and
+            not (row["metric"] == "simplevqa" and row["qcs_reason"] == "need-two-samples" and int(row["samples"]) == 1)
+            for row in report["summaries"])
         check(job["status"], "partial" if short else "complete", "status")
     elif done["status"] not in ("partial", "unavailable") or job["status"] not in ("partial", "unavailable"):
         raise ValueError(f"unexpected DONE/report status: {done['status']}/{job['status']}")
@@ -170,6 +172,23 @@ def validate(report, ready, jobs):
                 check((row["qcs"], row["minimum"]), (None, None), "pooled-only fields")
                 continue
             trace = traces[key(r)]
+            if r["metric"] == "simplevqa":
+                check(row["kind"], "window", "SimpleVQA kind")
+                check(row["pooling"], "mean-fp32", "SimpleVQA pooling")
+                check(int(job["simplevqa_window"]), 32, "SimpleVQA motion window")
+                sampling = job["simplevqa_sampling"]
+                if sampling not in ("fixed", "native"):
+                    raise ValueError(f"unknown SimpleVQA schedule {sampling}")
+                step = 32 if sampling == "fixed" else round(int(job["fps_num"])/int(job["fps_den"]))
+                check(int(job["simplevqa_step"]), step, "SimpleVQA step")
+                check(int(job["simplevqa_intervals"]), count//step, "SimpleVQA intervals")
+                check(int(job["simplevqa_tail_frames"]), count%step, "SimpleVQA tail")
+                check(int(row["spatial_samples"]), count//step, "SimpleVQA spatial count")
+                if trace:
+                    check([i for i, _ in trace], list(range(0, count//step*step, step)), "window starts")
+                    mean = math.fsum(v for _, v in trace)/len(trace)
+                    if not math.isclose(mean, float(row["value"]), abs_tol=2e-6):
+                        raise ValueError("inconsistent SimpleVQA mean")
             check(int(row["samples"]), len(trace), "trace length")
             for field in ("samples", "excluded", "minimum", "worst-index", "qcs", "lower", "upper"):
                 name = "qcs_" + field if field in ("upper", "lower") else field.replace("-", "_")

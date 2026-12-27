@@ -40,9 +40,11 @@ class FrameSequence {
       sum += psnr ? std::pow(10.0, -score / 10.0) : score;
     }
 
-    bool agrees_with_pool(double pooled) const {
+    bool agrees_with_pool(const std::string& value) const {
+      if (raw.empty()) return false;
+      const double pooled = real(value);
       // The adapter uses torch.mean in FP32. Check its result against
-      // the submitted quality1 trace, allowing for reduction order.
+      // the submitted FP32 predictions, allowing for reduction order.
       double total = 0, magnitude = 0;
       for (float v : raw) {
         total += v;
@@ -58,7 +60,8 @@ class FrameSequence {
     }
   };
 
-  FrameSequence(const fipc::Record& begin, const std::vector<std::string>& selection) {
+  FrameSequence(const fipc::Record& begin, const std::vector<std::string>& selection, FrameCvqa& cvqa)
+      : cvqa_(cvqa) {
     using fipc::require;
     const auto& qcs = begin.get("qcs");
     require(qcs == "on" || qcs == "off", "invalid qcs switch");
@@ -68,6 +71,13 @@ class FrameSequence {
     const auto interval = real(begin.get("cvqa-interval"));
     require(interval > 0, "invalid CVQA interval");
     schedule.step = rate_.interval(interval);
+    trace_simple = begin.fields.count("simple-step") != 0;
+    if (trace_simple) {
+      require(begin.fields.count("deferred") && std::find(selection.begin(), selection.end(), "simplevqa") != selection.end(),
+              "unexpected SimpleVQA schedule");
+      require(begin.get("simple-step") == "32" || begin.get("simple-step") == "native", "invalid SimpleVQA step");
+    }
+    simple = fipc::SimpleSchedule::make(rate_, trace_simple && begin.get("simple-step") == "32");
     if (!rate_.num) cadence_ = "unknown-cadence";
     const auto& ranges = begin.get("ranges");
     if (ranges == "none") return;
@@ -78,7 +88,7 @@ class FrameSequence {
       const auto item = ranges.substr(start, end - start);
       const auto lo = item.find(':'), hi = item.rfind(':');
       const auto name = item.substr(0, lo);
-      require(lo != hi && name != "simplevqa" && std::find(selection.begin(), selection.end(), name) != selection.end(),
+      require(lo != hi && (name != "simplevqa" || trace_simple) && std::find(selection.begin(), selection.end(), name) != selection.end(),
               "invalid QCS metric");
       const auto lower = real(item.substr(lo + 1, hi - lo - 1)), upper = real(item.substr(hi + 1));
       require(lower < upper && ranges_.emplace(name, fipc::Bounds{lower, upper}).second, "invalid QCS range");
@@ -89,13 +99,12 @@ class FrameSequence {
 
   const std::string& cadence() const { return cadence_; }
 
-  uint64_t simple_step() const { return rate_.interval(1); }
-
   std::string simple_error(uint64_t count) const {
-    if (!cadence_.empty()) return cadence_;
-    const auto step = simple_step();
-    if (!step || step > fipc::max_frames / 8) return "invalid-sampling-period";
-    if (count && count / step < 8) return "need-eight-spatial-samples";
+    // A fixed window needs ordered pairs only. Native steps need a clock.
+    if (!simple.fixed && !cadence_.empty()) return cadence_;
+    if (!simple.step || simple.step > fipc::max_frames / simple.minimum()) return "invalid-sampling-period";
+    if (count && count / simple.step < simple.minimum())
+      return simple.fixed ? "need-32-frames" : "need-eight-spatial-samples";
     return {};
   }
 
@@ -106,9 +115,10 @@ class FrameSequence {
     return {};
   }
 
-  void accept(const std::string& metric, const std::string& side = "pair") {
+  Metric& accept(const std::string& metric, const std::string& side = "pair") {
     const auto it = ranges_.find(metric);
     metrics.emplace_back(metric, side, it == ranges_.end() ? fipc::default_bounds(metric) : it->second);
+    return metrics.back();
   }
 
   void observe(uint64_t index, int64_t first, int64_t last, int64_t pts, uint64_t duration) {
@@ -120,29 +130,30 @@ class FrameSequence {
   }
 
   std::vector<fipc::Field> summary(const std::string& id, uint64_t frames, const Metric& m,
-                                   FrameCvqa& model, bool& partial) const {
-    const bool nr = m.side != "pair";
-    const uint64_t expected = nr ? frames / schedule.step : frames;
+                                   bool& partial) const {
+    const bool cvqa = m.name == "cvqa-hdr-nr";
+    const bool motion = m.name == "simplevqa";
+    const uint64_t expected = motion ? frames / simple.step : cvqa ? frames / schedule.step : frames;
     const uint64_t n = m.qcs.finite;
     fipc::require(n <= expected, "excess sequence scores");
     std::string reason = "none", value = "none", raw = "none";
-    if (nr) {
+    if (cvqa) {
       if (!cadence_.empty()) reason = cadence_;
       else if (expected < 2) reason = "need-two-complete-intervals";
       else if (n != expected || m.raw.size() != expected) reason = "incomplete-samples";
       else {
-        const auto pooled = model.pool(m.raw);
+        const auto pooled = cvqa_.pool(m.raw);
         if (pooled.op == "ERROR") reason = pooled.get("reason");
-        else if (!m.agrees_with_pool(real(pooled.get("raw")))) reason = "pool-mismatch";
+        else if (!m.agrees_with_pool(pooled.get("raw"))) reason = "pool-mismatch";
         else {
           value = pooled.get("value");
           raw = pooled.get("raw");
         }
       }
-    } else if (fipc::deferred(m.name)) {
+    } else if (motion || fipc::deferred(m.name)) {
       if (!m.failure.empty()) reason = m.failure;
       else {
-        fipc::require(n == frames && !m.pool.empty(), "incomplete deferred scores");
+        fipc::require(n == expected && !m.pool.empty(), "incomplete deferred scores");
         value = m.pool;
       }
     } else if (n) {
@@ -163,6 +174,8 @@ class FrameSequence {
 
   std::vector<Metric> metrics;
   fipc::Schedule schedule;
+  fipc::SimpleSchedule simple;
+  bool trace_simple = false;
 
  private:
   static double real(const std::string& text) {
@@ -174,6 +187,7 @@ class FrameSequence {
     return value;
   }
 
+  FrameCvqa& cvqa_;
   bool enabled_ = false;
   std::map<std::string, fipc::Bounds> ranges_;
   fipc::Rate rate_;

@@ -285,19 +285,47 @@ void push_simple(FrameSimple& model, Input& input, const std::vector<uint8_t>& p
   if (reply.op == "ERROR") input.failure = reply.get("reason");
 }
 
-void finish_simple(const std::string& id, const FrameSequence& sequence, FrameSimple& model,
+void finish_simple(const std::string& id, FrameSequence& sequence, FrameSimple& model,
                    const Input& input, uint64_t count, bool& partial) {
   if (!input.simple) return;
   std::string reason = input.failure.empty() ? sequence.simple_error(count) : input.failure;
+  const auto windows = count / sequence.simple.step;
   Record result;
+  std::vector<float> logits;
   if (reason.empty()) {
-    result = model.finish(input.side, count);
+    if (sequence.trace_simple) logits.resize(windows);
+    result = model.finish(input.side, count, sequence.trace_simple ? &logits : nullptr);
     if (result.op == "ERROR") reason = result.get("reason");
   }
   if (!reason.empty()) partial = true;
   const auto field = [&](const char* key) { return reason.empty() ? result.get(key) : "0"; };
+  if (sequence.trace_simple) {
+    auto& metric = sequence.accept(simple, input.side);
+    if (reason.empty()) {
+      metric.raw = std::move(logits);
+      if (!metric.agrees_with_pool(result.get("value"))) reason = "pool-mismatch";
+    }
+    if (reason.empty()) metric.pool = result.get("value");
+    else metric.failure = reason;
+    for (uint64_t i = 0; i < windows; ++i) {
+      const auto index = i * sequence.simple.step;
+      std::vector<fipc::Field> row{{"id", id}, {"index", to_string(index)}, {"metric", simple}, {"side", input.side}};
+      if (reason.empty()) {
+        metric.add(index, metric.raw[i]);
+        row.emplace_back("value", fipc::decimal(metric.raw[i]));
+        send("SCORE", row);
+      } else {
+        row.emplace_back("reason", reason);
+        send("ERROR", row);
+      }
+    }
+    auto summary = sequence.summary(id, count, metric, partial);
+    for (const auto* key : {"rss", "allocated", "reserved"}) summary.emplace_back(key, field(key));
+    send("SUMMARY", summary);
+    return;
+  }
   send("POOLED", {{"id", id}, {"metric", simple}, {"side", input.side},
-                  {"samples", to_string(count / sequence.simple_step())},
+                  {"samples", to_string(windows)},
                   {"value", reason.empty() ? result.get("value") : "none"},
                   {"reason", reason.empty() ? "none" : reason},
                   {"rss", field("rss")}, {"allocated", field("allocated")}, {"reserved", field("reserved")}});
@@ -343,6 +371,7 @@ void serve_job(const Record& begin, FrameCvqa& model, FrameSimple& spatial) {
             "invalid deferred mode");
   }
   if (temporal) {
+    envelope.fields.erase("simple-step");
     require(independent && (begin.get("mode") == "buffer" || begin.get("mode") == "capture"), "invalid sequence mode");
     for (const auto* key : {"qcs", "ranges", "tick-us", "cvqa-interval"})
       require(envelope.fields.erase(key) == 1, "incomplete sequence settings");
@@ -373,7 +402,7 @@ void serve_job(const Record& begin, FrameCvqa& model, FrameSimple& spatial) {
 
   const auto selection = fipc::list(begin.get("metrics"));
   std::optional<FrameSequence> job;
-  if (temporal) job.emplace(begin, selection);
+  if (temporal) job.emplace(begin, selection, model);
   auto* sequence = job ? &*job : nullptr;
   const bool want_simple = sequence && begin.fields.count("deferred") &&
                            std::find(selection.begin(), selection.end(), simple) != selection.end();
@@ -408,7 +437,7 @@ void serve_job(const Record& begin, FrameCvqa& model, FrameSimple& spatial) {
     }
   }
   const bool streaming = want_simple && negotiate_model(begin, simple, pair.depth, left, right, partial, sequence, [&] {
-    return spatial.start(begin.get("device"), threads, sequence->simple_step());
+    return spatial.start(begin.get("device"), threads, sequence->simple.step, sequence->simple.fixed);
   });
   if (sequence) {
     for (const auto& metric : native) sequence->accept(metric);
@@ -437,6 +466,7 @@ void serve_job(const Record& begin, FrameCvqa& model, FrameSimple& spatial) {
                                  {"nr-sides", sides}, {"left-region", left.region.str()}, {"right-region", right.region.str()}};
     if (sequence) plan.emplace_back("cvqa-step", nr ? to_string(sequence->schedule.step) : "0");
     if (want_simple) {
+      if (sequence->trace_simple) plan.emplace_back("simple-step", streaming ? to_string(sequence->simple.step) : "0");
       plan.emplace_back("simple-sides", left.simple ? (right.simple ? "both" : "left") : (right.simple ? "right" : "none"));
     }
     send("ACCEPT", plan);
@@ -481,7 +511,7 @@ void serve_job(const Record& begin, FrameCvqa& model, FrameSimple& spatial) {
       }
       if (sequence) {
         for (const auto& metric : sequence->metrics)
-          send("SUMMARY", sequence->summary(id, next, metric, model, partial));
+          send("SUMMARY", sequence->summary(id, next, metric, partial));
         if (streaming) {
           finish_simple(id, *sequence, spatial, left, next, partial);
           finish_simple(id, *sequence, spatial, right, next, partial);
@@ -552,7 +582,7 @@ void serve_job(const Record& begin, FrameCvqa& model, FrameSimple& spatial) {
       left.prepare(rgb, threads);
       right.prepare(test_pixels, threads);
     }
-    if (streaming && sequence->cadence().empty()) {
+    if (streaming && (sequence->simple.fixed || sequence->cadence().empty())) {
       push_simple(spatial, left, rgb, threads, next, sample);
       push_simple(spatial, right, test_pixels, threads, next, sample);
     }
@@ -592,7 +622,7 @@ int run_frame_worker(const char* version, const char* build) {
                    {"modes", "frame,stream,buffer,capture"}, {"max-side", to_string(fipc::max_dimension)},
                    {"max-bytes", to_string(fipc::max_frame_bytes)}, {"max-frames", to_string(fipc::max_frames)},
                    {"devices", "cpu"}, {"metrics", eligible + ",simplevqa"},
-                   {"models", configured.empty() ? "none" : fipc::join(configured)}, {"loaded", "none"}, {"qcs", eligible},
+                   {"models", configured.empty() ? "none" : fipc::join(configured)}, {"loaded", "none"}, {"qcs", eligible + ",simplevqa"},
                    {"transfer", "sdr,pq,hlg"}, {"alignment", "2"}, {"min-psnr", "2"}, {"min-ssim", "22"}, {"min-msssim", "22"},
                    {"max-pixels", to_string(fipc::max_pixels)}, {"alignment48", "1"}, {"min48-psnr", "1"},
                    {"min48-ssim", "11"}, {"min48-msssim", "11"}});

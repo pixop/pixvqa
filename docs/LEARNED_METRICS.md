@@ -12,6 +12,10 @@ PixVQA supports four optional Python-based video quality metrics. They are **not
 Pixop has developed an in-house CompressedVQA-HDR-NR to MOS (1–5) mapping function, which is applied automatically for supported inputs.
 
 For complete format details, see [Metrics & Formats](METRICS_AND_FORMATS.md).
+The examples on this page use file inputs. For prepared SDR pictures, the
+[frame worker](FRAME_IPC.md#simplevqa) can return a SimpleVQA estimate
+from 32 frames and QCS from 64. Use the same input conversion, starting
+frame and sampling mode when comparing encodes.
 
 **Learned NR production defaults (2026-11-10):** SimpleVQA and CVQA-HDR-NR
 decode video exclusively through a bounded-memory FFmpeg BGR24 pipe;

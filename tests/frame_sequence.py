@@ -9,7 +9,7 @@ from test_frame_ipc import end
 
 def begin_sequence(job, width, height, count, *, mode="buffer", fps=(30, 1),
                    tick=1, interval=1, qcs="on", ranges="none", transfers=("hlg", "pq"),
-                   metrics=METRIC, **options):
+                   metrics=METRIC, simple_step=None, **options):
     selected = set(metrics.split(","))
     if not selected.intersection({METRIC, "simplevqa"}):
         options["sides"] = "none"
@@ -20,6 +20,8 @@ def begin_sequence(job, width, height, count, *, mode="buffer", fps=(30, 1),
                         f"fps-num={fps[0]} fps-den={fps[1]} fps-confidence={confidence}")
     if selected.intersection({"vmaf", "xpsnr", "simplevqa"}):
         data += " deferred=on"
+    if simple_step is not None:
+        data += f" simple-step={simple_step}"
     return f"{data} qcs={qcs} ranges={ranges} tick-us={tick} cvqa-interval={interval}\n".encode()
 
 
@@ -89,7 +91,10 @@ def sequence(worker, width, height, frames, source, *, mode="buffer", fps=(30, 1
         records.append(item)
         if item["op"] == "DONE":
             return records
-        assert item["op"] in ("SUMMARY", "POOLED"), item
+        if item["op"] in ("SCORE", "ERROR"):
+            assert item["metric"] == "simplevqa" and options.get("simple_step") is not None, item
+        else:
+            assert item["op"] in ("SUMMARY", "POOLED"), item
 
 
 def qcs(scores, lower, upper):

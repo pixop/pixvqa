@@ -438,13 +438,14 @@ PSNR trace with delayed XPSNR. Check capabilities before sending the
 extension. An implementation without pinned libvmaf omits `vmaf` from
 `metrics` and `qcs`. The two learned adapters have separate configured,
 loaded and accepted states. A model listed in `models` still has to pass
-runtime validation. `simplevqa` never appears in `qcs`.
+runtime validation. The presence of `simplevqa` in `qcs` advertises the
+optional [window extension](#simplevqa).
 
 * Include `deferred=on` on a 3.4 frame or sequence request using VMAF,
   XPSNR or SimpleVQA. Omit the field for the earlier protocol layouts.
-  XPSNR and SimpleVQA require a sequence. For SimpleVQA alone use
-  `qcs=off ranges=none`. For mixed jobs specify QCS ranges only for
-  eligible metrics.
+  XPSNR and SimpleVQA require a sequence. For pooled-only SimpleVQA alone
+  use `qcs=off ranges=none`. Only request SimpleVQA QCS when using the
+  window extension.
 * During negotiation, a selected VMAF model produces one
   `VMAF id model sha256 libvmaf commit zimg fps-num fps-den depth chroma
   color-ref color-dist` record before `ACCEPT`. Match all metadata to
@@ -465,7 +466,7 @@ runtime validation. `simplevqa` never appears in `qcs`.
   failure invalidates that metric's entire trace. The worker withholds
   delayed scores on cancellation.
 * Sequence jobs then return the usual native and CVQA `SUMMARY` records.
-  Finally expect one `POOLED id metric side samples value reason rss
+  Without `simple-step`, expect one `POOLED id metric side samples value reason rss
   allocated reserved` per accepted SimpleVQA side, left before right.
   `samples` counts complete spatial intervals. A failed side has
   `value=none` and a reason. A successful one has `reason=none`.
@@ -529,19 +530,49 @@ including `SLOWFAST_8x8_R50.pyth` under the selected interpreter's
 Use `cpu`, `cuda` or `auto`. MPS remains unqualified.
 
 The [stream adapter](../python/pixvqa_simplevqa/stream.py) consumes
-prepared SDR RGB8 directly. Every rounded-fps interval starts with one
-448×448 spatial sample and a 32-picture SlowFast window. Below 32 fps
-windows overlap. The final windows may consume a partial interval and
-repeat the last real picture. Only complete intervals contribute spatial
-samples. Require at least eight per side. For a 30000/1001 fps rate that
-is 240 pairs or 8.008 seconds. A known short buffer skips before loading.
-A short capture returns `need-eight-spatial-samples` at the end.
+prepared SDR RGB8 directly. A prediction combines the 448×448 spatial
+input at a window start with a 32-picture SlowFast motion window.
 
-Each side keeps one rolling motion window and only pending spatial inputs.
-Regression uses batches of at most eight samples. The worker retains one
-FP32 logit per complete interval to reproduce the adapter's final mean.
-No temporary clip, second decode or full video tensor is needed. A reset
-discards history after completion or cancellation.
+Workers listing `simplevqa` in the `READY qcs` list support the optional
+`simple-step` field for sequence requests with `deferred=on` and
+`simplevqa` selected. The field requests individual regression outputs
+even with `qcs=off`. Omitting the field preserves the original 3.4
+request and response, including the eight-interval minimum and `POOLED`.
+
+| Request | Window schedule |
+|---|---|
+| `simple-step=32` | Frames 0–31, 32–63 and so on. Requires at least 32 pairs. Discard incomplete tails. Frame count alone determines eligibility. |
+| `simple-step=native` | One start per rounded-fps interval, with the original eight complete intervals required. Windows overlap below 32 fps. Above 32 fps the gap before the next start goes unused. The last window consumes any available tail, then repeats the last real picture if necessary. |
+
+In either trace mode, `ACCEPT` also carries the resolved `simple-step`
+in frames (zero if neither side was accepted). After the other summaries,
+each accepted side in left-to-right order sends one
+`SCORE id index metric side value` per complete interval, then a standard
+`SUMMARY` extended with `rss allocated reserved`. Index is the zero-based
+start. The number of records is the integer quotient of frame count and
+step. Value is the FP32 regression prediction directly before averaging.
+The summary uses the model's FP32 mean, `raw=none` and the earliest
+minimum. A failed side reports `ERROR id index metric side reason` for
+each scheduled prediction and an unavailable summary. A known short
+buffer skips before loading. A short capture returns `need-32-frames`
+or `need-eight-spatial-samples` at the end.
+
+Use `ranges=simplevqa:lower:upper` to override the default 1–5 QCS
+bounds. At least two valid windows and a regular comparison clock are
+required. Each prediction contributes its normalized, clamped value.
+With a single window the mean remains valid and the reason for the
+missing QCS is `need-two-samples`. The 1–5 interval is a working
+choice for comparison. Each metric has its own bounds and scale.
+
+Fixed windows regress individually to keep predictions independent of
+the buffer length. The native path retains batches of up to eight, so
+device-specific inference kernels can produce small numerical differences
+even at 32 fps. Both paths retain one rolling motion window per side,
+pending spatial features and one FP32 output per prediction. The private
+backend sends up to 64 values per bounded record. The coordinator checks
+the entire trace against the FP32 pool before reporting it. A reset
+discards history after completion or cancellation. The file CLI keeps
+its original pooled-video behavior.
 
 ## Building and checking
 
@@ -613,6 +644,36 @@ rounding. The SimpleVQA test compares spatial and both SlowFast input
 tensor hashes before comparing pooled scores. Runs at 12, 24 and 60 fps
 covered overlapping windows and partial tails. The largest observed
 absolute difference from the file adapter was below 8.35e-6 on CPU and CUDA.
+
+To compare sampling strategies on real, limited-range BT.709 CFR
+clips with declared frame counts, use the same configured frame worker
+and FFmpeg tools on PATH. Supply at least eight rounded seconds. The
+optional short runs are independent 32-frame and 64-frame jobs.
+
+```sh
+PIXVQA_BIN="$PWD/build/cpu/pixvqa" python3 scripts/compare_simplevqa_sampling.py \
+  --config "$PWD/config/learned_metrics.local.toml" --short clip24.mp4 clip60.mp4
+```
+
+The driver uses RGB24 with the player's default bicubic scaling, full
+horizontal chroma interpolation and accurate rounding. It checks decoded
+RGB hashes, prediction indices, means, minima, QCS and prefix stability.
+Each JSON line contains the two prediction series and the fixed-minus-native
+score difference. For a file-adapter comparison use the same decoded
+inputs and cadence. Different regression batch sizes, particularly a
+short final batch on CUDA, can give numerical differences even when the
+spatial and motion data agree.
+
+In a 1080p SDR check on CUDA, nine scenes provided 29 scene/rate
+combinations at 24, 25, 30, 32, 50 and 60 fps, each encoded with x264
+at CRF 16, 24, 26 and 35. Across the 116 ten-second encodes, the mean
+absolute difference between schedules was 0.025 SimpleVQA points
+(maximum 0.100). Comparing the first 32 or 64 frames with
+the ten-second native score gave larger mean absolute differences of
+0.285 and 0.163, respectively. All 116 short runs at each
+length reproduced the corresponding fixed predictions exactly. These
+figures describe sampling sensitivity on this material. The clips
+had no human quality ratings.
 
 ## Checking video-compare reports
 

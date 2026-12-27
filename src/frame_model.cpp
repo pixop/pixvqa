@@ -110,6 +110,32 @@ void memory(const Record& response) {
   require(response.integer("allocated") <= response.integer("reserved"), "invalid device memory");
 }
 
+// The private backend returns bounded batches, then the original pooled
+// VALUE. Require a contiguous trace of exactly the precomputed length.
+Record read_logits(ModelPipe& pipe, std::vector<float>& logits) {
+  size_t next = 0;
+  for (;;) {
+    auto record = fipc::parse(pipe.line());
+    if (record.op == "ERROR") return record;
+    if (record.op != "LOGITS") {
+      require(next == logits.size(), "incomplete SimpleVQA trace");
+      return record;
+    }
+    record.check("LOGITS", {"offset", "values"});
+    require(record.integer("offset") == next, "unexpected SimpleVQA batch");
+    std::istringstream input(record.get("values"));
+    input.imbue(std::locale::classic());
+    for (size_t i = 0;; ++i) {
+      require(i < 64 && next < logits.size(), "excess SimpleVQA predictions");
+      auto& value = logits[next++];
+      input >> std::noskipws >> value;
+      require(input && std::isfinite(value), "invalid SimpleVQA prediction");
+      if (input.eof()) break;
+      require(input.get() == ',', "invalid SimpleVQA separator");
+    }
+  }
+}
+
 Record validate(Record reply, bool simple, const std::string& requested, bool ack = false) {
   if (reply.op == "ERROR") {
     reply.check("ERROR", {"reason"});
@@ -260,14 +286,15 @@ Record FrameModel::send_rgb(const std::string& prefix, const uint8_t* src, size_
   }
 }
 
-Record FrameModel::exchange(const std::string& line, const uint8_t* data, size_t size, bool ack) {
+Record FrameModel::exchange(const std::string& line, const uint8_t* data, size_t size, bool ack,
+                            std::vector<float>* logits) {
   if (!current_) return error("backend-exited");
   auto& pipe = *current_->pipe;
   try {
     pipe.deadline(45);
     pipe.write(reinterpret_cast<const uint8_t*>(line.data()), line.size());
     if (size) pipe.write(data, size);
-    auto result = validate(fipc::parse(pipe.line()), simple_, {}, ack);
+    auto result = validate(logits ? read_logits(pipe, *logits) : fipc::parse(pipe.line()), simple_, {}, ack);
     require(pipe.deadline(0), "model timed out");
     if (result.op == "VALUE") {
       for (const auto* key : {"rss", "allocated", "reserved"}) current_->info.fields[key] = result.get(key);
@@ -282,10 +309,10 @@ Record FrameModel::exchange(const std::string& line, const uint8_t* data, size_t
   }
 }
 
-Record FrameSimple::start(const std::string& device, int threads, uint64_t step) {
+Record FrameSimple::start(const std::string& device, int threads, uint64_t step, bool fixed) {
   const auto info = activate(device, threads);
   if (info.op == "ERROR") return info;
-  const auto started = exchange("START " + to_string(step) + "\n", nullptr, 0, true);
+  const auto started = exchange("START " + to_string(step) + (fixed ? " fixed\n" : "\n"), nullptr, 0, true);
   return started.op == "OK" ? info : started;
 }
 
@@ -294,8 +321,9 @@ Record FrameSimple::append(const std::string& side, uint64_t index, const uint8_
   return send_rgb("RGB " + side + " " + to_string(index) + " ", src, stride, p, threads, rendered);
 }
 
-Record FrameSimple::finish(const std::string& side, uint64_t count) {
-  return exchange("FINISH " + side + " " + to_string(count) + "\n");
+Record FrameSimple::finish(const std::string& side, uint64_t count, std::vector<float>* logits) {
+  return exchange((logits ? "TRACE " : "FINISH ") + side + " " + to_string(count) + "\n",
+                  nullptr, 0, false, logits);
 }
 
 void FrameModel::idle() {

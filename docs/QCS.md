@@ -27,6 +27,7 @@ Each frame contributes equally (constant-frame-rate assumption). QCS describes t
 | PU21-SSIM / PU21-MS-SSIM | [0.8, 1.0] |
 | `cvvdp` (per-frame JOD-equivalent) | [0, 10] |
 | `cvqa-hdr-nr` (sampled frames) | [0, 10] |
+| `simplevqa` (frame worker with window predictions) | [1, 5] |
 
 The [0, 10] interval applies only to QCS threshold integration. It does not clamp or rescale the reported CVVDP JOD or NR `quality_score`, and pooled values outside [0, 10] are reported unchanged.
 
@@ -37,15 +38,26 @@ VMAF uses one interval for every SDR and HDR model. PU21-PSNR uses the PSNR inte
 The [FIPC/3.4 worker](FRAME_IPC.md#fipc33-sequences) reports QCS for
 regular sequences with at least two valid observations. Native scores use
 comparison pairs. VMAF and XPSNR use their delayed per-pair traces after
-the entire clock has been checked. SimpleVQA returns only a pooled value
-and never emits QCS, including in mixed jobs. CVQA-HDR-NR uses complete-interval midpoint scores,
-calibrated separately for each side. The pooled CVQA result applies
+the entire clock has been checked. CVQA-HDR-NR uses midpoint scores for
+complete intervals, calibrated separately for each side. The pooled CVQA result applies
 calibration after averaging raw model outputs, so it cannot substitute for
 the sampled scores in QCS. A single-frame request never produces QCS.
 
+[SimpleVQA in the frame worker](FRAME_IPC.md#simplevqa) uses each
+regression prediction before the final FP32 mean. With `simple-step=32`,
+32–63 frames yield one score. Two complete windows (64 frames) allow QCS.
+With `simple-step=native`, eight rounded-fps intervals are required.
+Both modes give equal weight to each scored window on a side.
+
+The 1–5 bounds are provisional. When all predictions lie inside them,
+QCS is 25 times the mean prediction minus 25, up to FP32 rounding.
+Reordering windows preserves QCS. Check the minimum and start index
+to locate dips. A narrower interval such as `ranges=simplevqa:3:4`
+clips each window's contribution separately without changing its score.
+
 ## Usage
 
-Enable QCS with `--qcs`. Override a default interval with `--qcs-range metric=lower:upper`. `--qcs-range` requires `--qcs`. Several intervals may be comma-separated in one option, and the option may be repeated. The two forms can be combined. Naming one metric again with a different interval is an error; the same interval is unchanged. Every selected native metric receives a QCS value, whether that metric runs on the CPU or the GPU. `cvvdp` receives one from its per-frame JOD-equivalent sequence and `cvqa-hdr-nr` from its sampled frames.
+For the file CLI, enable QCS with `--qcs`. Override a default interval with `--qcs-range metric=lower:upper`. `--qcs-range` requires `--qcs`. Several intervals may be comma-separated in one option, and the option may be repeated. The two forms can be combined. Naming one metric again with a different interval is an error; the same interval is unchanged. Every selected native metric receives a QCS value, whether that metric runs on the CPU or the GPU. `cvvdp` receives one from its per-frame JOD-equivalent sequence and `cvqa-hdr-nr` from its sampled frames.
 ```bash
 pixvqa --metrics psnr,vmaf \
   --hdr-transfer sdr --model model/vmaf_v1.0.16_3d0h.json \

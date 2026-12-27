@@ -9,7 +9,7 @@ import time
 import unittest
 
 from frame_cvqa import ROOT, Worker, mock_config
-from frame_sequence import begin_sequence, sequence
+from frame_sequence import begin_sequence, qcs, sequence
 
 sys.path.insert(0, str(ROOT / "python"))
 from pixvqa_simplevqa.stream import Timeline
@@ -56,6 +56,7 @@ while line := source.readline():
     if op == b"START":
         assert not data
         step = int(fields[0])
+        assert not fields[1:] or (step == 32 and fields[1:] == [b"fixed"])
     elif op == b"RESET":
         data.clear()
     elif op == b"RGB":
@@ -67,11 +68,22 @@ while line := source.readline():
         entries = data.setdefault(side, [])
         assert int(index) == len(entries)
         entries.append(rgb[0])
-    elif op == b"FINISH":
+    elif op in (b"FINISH", b"TRACE"):
         side, count = fields
         frames = data.pop(side)
         assert len(frames) == int(count)
-        print(f"FIPC/3 VALUE value={sum(frames[::step])} " + mem, flush=True)
+        if op == b"TRACE":
+            values = [1 + (v % 8)/2 for v in frames[:len(frames)//step*step:step]]
+            for offset in range(0, len(values), 64):
+                batch = values[offset:offset+64]
+                fields = ",".join(map(str, batch))
+                if os.environ.get("BAD_TRACE") == "nonfinite": fields = "nan"
+                if os.environ.get("BAD_TRACE") == "offset": offset += 1
+                print(f"FIPC/3 LOGITS offset={offset} values={fields}", flush=True)
+            result = sum(values) / len(values) + (1 if os.environ.get("BAD_TRACE") == "mean" else 0)
+        else:
+            result = sum(frames[::step])
+        print(f"FIPC/3 VALUE value={result} " + mem, flush=True)
         continue
     else:
         raise ValueError(op)
@@ -150,9 +162,88 @@ class Simple(unittest.TestCase):
                     self.assertEqual(model.windows, [[min(count-1, i*step+j) for j in range(32)]
                                                      for i in range(samples)])
 
+    def test_short_windows(self):
+        for count in (1, 31, 32, 63, 64, 65, 257):
+            model = FakeModel()
+            timeline = Timeline(32, model, fixed=True)
+            for i in range(count):
+                timeline.push(i, i)
+            if count < 32:
+                with self.assertRaises(ValueError):
+                    timeline.finish(count)
+                continue
+            n = count // 32
+            self.assertEqual(len(timeline.logits), n)
+            self.assertEqual(timeline.finish(count), (n-1)*16)
+            self.assertEqual(list(timeline.logits), list(range(0, n*32, 32)))
+            self.assertEqual(model.windows, [list(range(i, i+32)) for i in range(0, n*32, 32)])
+
+    def test_step_and_qcs(self):
+        opts = dict(self.opts, qcs="on", simple_step=32)
+        with Worker(self.config) as w:
+            for mode in ("buffer", "capture"):
+                short = sequence(w, 12, 12, 31, image, mode=mode, **opts)
+                self.assertEqual([s["reason"] for s in short if s["op"] in ("SKIP", "SUMMARY")],
+                                 ["need-32-frames"]*2)
+                for fps in (24, 30, 50, 60):
+                    for n in (32, 64, 81):
+                        r = sequence(w, 12, 12, n, image, mode=mode, **dict(opts, fps=(fps, 1)))
+                        self.assertEqual(r[-1]["status"], "ok")
+                        self.assertEqual(r[1]["simple-step"], "32")
+                        for side, base in (("left", 1.5), ("right", 3)):
+                            rows = [s for s in r if s.get("side") == side]
+                            self.assertEqual([int(s["index"]) for s in rows[:-1]], list(range(0, n//32*32, 32)))
+                            self.assertEqual([float(s["value"]) for s in rows], [base]*(1+n//32))
+                            self.assertEqual(rows[-1]["worst-index"], "0")
+                            if n < 64:
+                                self.assertEqual(rows[-1]["qcs-reason"], "need-two-samples")
+                                self.assertEqual(rows[-1]["qcs"], "none")
+                            else:
+                                self.assertEqual(float(rows[-1]["qcs"]), qcs([base, base], 1, 5))
+            r = sequence(w, 12, 12, 64, image, sides="left", **dict(opts, qcs="off"))
+            self.assertEqual(r[-2]["qcs-reason"], "disabled")
+            self.assertEqual(r[-2]["samples"], "2")
+            r = sequence(w, 12, 12, 64, image, sides="right", ranges="simplevqa:2:4", **opts)
+            self.assertEqual(float(r[-2]["qcs"]), 50)
+            r = sequence(w, 12, 12, 64, image, sides="right", **dict(opts, fps=(0, 1)))
+            self.assertEqual(r[-2]["qcs-reason"], "unknown-cadence")
+            self.assertEqual(r[-2]["samples"], "2")
+
+    def test_native_32_has_its_own_minimum(self):
+        with Worker(self.config) as w:
+            opts = dict(self.opts, fps=(32, 1), sides="right")
+            short = sequence(w, 12, 12, 32, image, simple_step="native", **opts)
+            self.assertEqual(short[0]["reason"], "need-eight-spatial-samples")
+            fixed = sequence(w, 12, 12, 32, image, simple_step=32, **opts)
+            self.assertEqual(fixed[-2]["samples"], "1")
+            native = sequence(w, 12, 12, 256, image, simple_step="native", **opts)
+            self.assertEqual(native[-2]["samples"], "8")
+            self.assertEqual(native[-2]["value"], fixed[-2]["value"])
+
+    def test_native_trace_and_failures(self):
+        with Worker(self.config) as w:
+            r = sequence(w, 12, 12, 25*9+1, image, **dict(self.opts, fps=(25, 1), simple_step="native", qcs="on"))
+            self.assertEqual(r[1]["simple-step"], "25")
+            left = [s for s in r if s.get("side") == "left"]
+            values = [1 + ((i + 1) % 8)/2 for i in range(0, 25*9, 25)]
+            self.assertEqual([float(s["value"]) for s in left[:-1]], values)
+            self.assertEqual(float(left[-1]["value"]), sum(values)/len(values))
+            self.assertAlmostEqual(float(left[-1]["qcs"]), qcs(values, 1, 5))
+            self.assertEqual(left[-1]["worst-index"], "175")
+            # More than one private logit record per side.
+            r = sequence(w, 12, 12, 67, image, **dict(self.opts, fps=(1, 1), simple_step="native"))
+            self.assertEqual(r[-2]["samples"], "67")
+        for fault in ("nonfinite", "offset", "mean"):
+            with Worker(self.config, BAD_TRACE=fault) as w:
+                r = sequence(w, 12, 12, 64, image, sides="left", simple_step=32, **self.opts)
+                self.assertEqual(r[-1]["status"], "partial")
+                self.assertEqual(r[-2]["value"], "none")
+                self.assertEqual(r[-2]["excluded"], "2")
+                self.assertFalse(any(s["op"] == "SCORE" for s in r))
+
     def test_scheduling_and_cancel(self):
         with Worker(self.config) as w:
-            self.assertNotIn("simplevqa", w.ready["qcs"])
+            self.assertIn("simplevqa", w.ready["qcs"].split(","))
             r = sequence(w, 12, 12, 191, image, **self.opts)
             self.assertEqual(r[-1]["status"], "unavailable")
             self.assertEqual([s["reason"] for s in r[:-1]], ["need-eight-spatial-samples"]*2)
@@ -202,6 +293,14 @@ class Simple(unittest.TestCase):
             self.assertEqual(r[-1]["status"], "partial")
             self.assertEqual(r[-3]["reason"], "out-of-memory")
             self.assertEqual(r[-2]["reason"], "none")
+            trace = sequence(w, 12, 12, 64, image, **dict(self.opts, simple_step=32, qcs="on"))
+            self.assertEqual(trace[-1]["status"], "partial")
+            left = [s for s in trace if s.get("side") == "left"]
+            self.assertEqual([s["op"] for s in left], ["ERROR", "ERROR", "SUMMARY"])
+            self.assertEqual(left[-1]["reason"], "out-of-memory")
+            right = [s for s in trace if s.get("side") == "right"]
+            self.assertEqual([s["op"] for s in right], ["SCORE", "SCORE", "SUMMARY"])
+            self.assertEqual(float(right[-1]["qcs"]), qcs([3, 3], 1, 5))
             pts = [round(i*2000000/49) + (1000 if i == 150 else 0) for i in range(192)]
             r = sequence(w, 12, 12, 192, image, timestamps=pts, sides="right", **self.opts)
             self.assertEqual(r[-2]["reason"], "irregular-cadence")

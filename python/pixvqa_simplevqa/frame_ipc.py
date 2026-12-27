@@ -31,8 +31,10 @@ def serve(args, source, reply):
             raise ValueError("invalid input header")
         op, *fields = line.split()
         if op == b"START":
-            step, = fields
-            sides = {side: Timeline(int(step), model) for side in (b"left", b"right")}
+            step, *mode = fields
+            if mode and mode != [b"fixed"]:
+                raise ValueError("invalid SimpleVQA mode")
+            sides = {side: Timeline(int(step), model, fixed=bool(mode)) for side in (b"left", b"right")}
             reply("OK")
         elif op == b"RESET":
             sides.clear()
@@ -49,13 +51,24 @@ def serve(args, source, reply):
                 reply("ERROR", reason=failure(exc, "simplevqa"))
             finally:
                 del data
-        elif op == b"FINISH":
+        elif op in (b"FINISH", b"TRACE"):
             side, count = fields
+            timeline = sides.pop(side)
             try:
-                score = sides.pop(side).finish(int(count))
-                reply("VALUE", value=score, **memory(model.device))
+                score = timeline.finish(int(count))
+                stats = memory(model.device)
+                if op == b"TRACE":
+                    # Stay well below the 4096-byte control-record limit,
+                    # including long captures. All values come from the
+                    # same FP32 regression outputs used for torch.mean.
+                    for offset in range(0, len(timeline.logits), 64):
+                        batch = timeline.logits[offset:offset+64]
+                        reply("LOGITS", offset=offset, values=",".join(map(str, batch)))
+                reply("VALUE", value=score, **stats)
             except Exception as exc:
                 reply("ERROR", reason=failure(exc, "simplevqa"))
+            finally:
+                del timeline
         else:
             raise ValueError("unknown SimpleVQA command")
 

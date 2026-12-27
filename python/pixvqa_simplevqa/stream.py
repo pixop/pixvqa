@@ -16,9 +16,12 @@ BATCH = 8
 class Timeline:
     """Retain one motion window, pending spatial transforms and FP32 logits."""
 
-    def __init__(self, step, model):
+    def __init__(self, step, model, *, fixed=False):
         if not 1 <= step <= 125000:
             raise ValueError("invalid SimpleVQA step")
+        if fixed and step != WINDOW:
+            raise ValueError("fixed sampling requires a full motion window")
+        self.fixed = fixed
         self.step = step
         self.model = model
         self.count = self.windows = 0
@@ -47,7 +50,10 @@ class Timeline:
         frames.extend([frames[-1]] * (WINDOW - len(frames)))
         self.batch.append((self.spatial.popleft(), self.model.features(frames)))
         self.windows += 1
-        if len(self.batch) == BATCH:
+        # A local prediction must be reproducible when the buffer grows.
+        # CUDA convolution kernels can change with the regression batch
+        # size. Use one sample per call for fixed windows, even at 32 fps.
+        if self.fixed or len(self.batch) == BATCH:
             self._regress()
 
     def _regress(self):
@@ -57,7 +63,7 @@ class Timeline:
 
     def finish(self, count):
         n = count // self.step
-        if self.count != count or n < 8:
+        if self.count != count or n < (1 if self.fixed else 8):
             raise ValueError("insufficient SimpleVQA samples")
         while self.windows < n:
             # Final motion clips can overlap a partial spatial interval.
@@ -67,7 +73,7 @@ class Timeline:
                 raise ValueError("missing SimpleVQA motion frames")
             self._window(list(self.motion)[-remaining:])
         self._regress()
-        if len(self.logits) != n:
+        if len(self.logits) != n or not all(map(math.isfinite, self.logits)):
             raise ValueError("incomplete SimpleVQA regression")
         score = self.model.pool(self.logits)
         if not math.isfinite(score):
