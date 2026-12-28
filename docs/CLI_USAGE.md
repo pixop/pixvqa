@@ -27,6 +27,20 @@ Use `./bin/pixvqa` from the repository (or `pixvqa` if it is on your `PATH`). Ch
 
 For raw XPSNR and automatic VMAF selection, specify `--fps` when rate is not available from compressed metadata. Raw YUV has no embedded color metadata: supply `--hdr-transfer` for HDR and for VMAF auto-selection.
 
+### No-reference CAMBI
+
+CAMBI is a performance-optimized implementation of Netflix's banding detector for SDR and HDR-PQ. Evaluate a single video using `-t`; no reference (`-r`) or frame-rate argument is required. By default, PixVQA automatically selects the transfer function from available video metadata.
+
+```bash
+./bin/pixvqa --metrics cambi -t samples/dist_hevc.mp4
+```
+
+Select `--cambi-eotf auto|sdr|pq` (default `auto`). SDR uses BT.1886; untagged/raw video defaults to SDR unless PQ is declared explicitly. Explicit SDR/PQ overrides of known tags produce a warning. Conflicting or unsupported transfer/range metadata, HLG, full-range input and 8-bit PQ are rejected; missing range metadata is assumed limited. CAMBI operates on native luma without tone mapping or range conversion. The minimum frame size is 216×216.
+
+CAMBI is higher-is-worse; CAMBI-Q is its negative (higher-is-better). Frame scores and pooled mean, min/max and percentiles are reported separately from VMAF. CAMBI also reports harmonic mean; CAMBI-Q does not. SDR includes provisional severity labels (0–4); PQ severity is N/A. CAMBI does not contribute to QCS.
+
+CPU is the default; CUDA is available for supported YUV420 inputs with `--device gpu`. Select `--decode gpu` for NVDEC on supported compressed formats. Use `--window-frames N` for windows plus the normal clip summary on finite files, or bounded live reporting on a standalone raw FIFO.
+
 ### VMAF Models
 
 **PixVQA automatically selects the bundled VMAF JSON model** (default `--model auto`); you do not normally need `--model`. This is PixVQA's model-resolution layer; libvmaf itself still loads a specific model file. The choice uses:
@@ -45,6 +59,20 @@ Auto-selection does not support HLG, other resolutions, ambiguous transfer, or u
 ./bin/pixvqa --metrics vmaf --model model/vmaf_v1.0.16_3d0h.json \
   -r reference.yuv -t distorted.yuv -s 1920x1080 -f 420p:8
 ```
+
+### Window reporting
+
+Use `--window-frames N` (1–3000) to report non-overlapping windows of N evaluated source frames, starting at frame 0. The last window is marked partial if shorter than N. Omitting the option preserves each metric's normal reporting. `-v 0` suppresses frame lines but not requested windows.
+
+```bash
+./bin/pixvqa --metrics psnr,ssim,vmaf -r reference.mp4 -t distorted.mp4 --window-frames 50 --qcs
+./bin/pixvqa --metrics cambi -t distorted.mp4 --window-frames 50
+```
+
+- Native metrics report the arithmetic mean, min/max and p50/p95/p99 of the primary frame scores; QCS is included for eligible metrics when requested. These means do not replace the canonical clip pools (e.g. pooled-MSE PSNR). Perfect infinite scores are reported as `inf` in windows.
+- PSNR, XPSNR, SSIM, MS-SSIM and PU21 windows are emitted as frames are scored. VMAF and mixed CAMBI windows are emitted after scoring, without resetting the metric context. Standalone CAMBI on regular files preserves the exact clip-wide summary and adds windows after scoring. On a raw FIFO it emits frame/window scores before EOF with bounded memory; at EOF it emits any partial window and a total frame count, not clip-wide statistics.
+- CVVDP windows pool its per-frame JOD-equivalent values. CompressedVQA-HDR windows group the existing samples by their source-frame indices, independently of the model's sampling interval and inference chunks. Empty windows report `samples:0 mean:N/A`; no scores are interpolated. These learned windows are reported after the full evaluation, not new clip predictions or MOS estimates. The original clip score remains unchanged. If CVVDP temporal features cannot be exported or derived after scoring, the valid clip score is retained and window/QCS reporting is marked unavailable with a reason. A single learned metric with the window option uses the text report rather than its usual standalone JSON line.
+- SimpleVQA and HDR-ChipQA report one pooled clip score only; window reporting explicitly indicates `status:unavailable reason:pooled-only` rather than inventing temporal scores.
 
 ### Optional Learned Metrics
 
@@ -84,11 +112,11 @@ A metric *group* selects several metrics in one command and sets the correspondi
 
 | Group | Included metrics | Color interpretation |
 |---|---|---|
-| `sdr` | PSNR, XPSNR, SSIM, MS-SSIM, VMAF, CVQA-HDR NR | SDR |
+| `sdr` | PSNR, XPSNR, SSIM, MS-SSIM, VMAF, CAMBI, CVQA-HDR NR | SDR |
 | `pq` | SDR group's metrics + PU21-PSNR, PU21-SSIM, PU21-MS-SSIM | PQ / BT.2020, limited range |
 | `hlg` | PSNR, XPSNR, SSIM, MS-SSIM, PU21-PSNR, PU21-SSIM, PU21-MS-SSIM | HLG / BT.2020, limited range |
 
-**CVVDP and HDR-ChipQA are not part of the `sdr`, `pq`, or `hlg` groups** because they can require significant GPU VRAM or system RAM. Select them explicitly if needed. SimpleVQA can be added to `sdr`, but not to PQ/HLG groups.
+**CVVDP and HDR-ChipQA are not part of the `sdr`, `pq`, or `hlg` groups** because they can require significant GPU VRAM or system RAM. Select them explicitly if needed. SimpleVQA can be added to `sdr`, but not to PQ/HLG groups. CAMBI is included in `sdr` (BT.1886) and `pq` (PQ), but not in `hlg` or the legacy `all` group. Conflicting CAMBI EOTF settings or transfer metadata are rejected for these groups. Use `--metrics cambi` to evaluate banding on its own.
 
 **Note:** The legacy `all` selection is broader than these groups: it includes CVVDP but excludes HDR-ChipQA. To control resource use, prefer a specific group or an explicit metric list.
 
@@ -100,7 +128,8 @@ Groups interpret samples; they do not convert video pixel values. With `--qcs`, 
 
 | Metric | Raw YUV | Compressed video | `--frames` |
 |---|---|---|---|
-| Native metrics | Planar 8/10-bit 4:2:0, 4:2:2, 4:4:4 | With FFmpeg build | Yes |
+| Native full-reference metrics | Planar 8/10-bit 4:2:0, 4:2:2, 4:4:4 | With FFmpeg build | Yes |
+| `cambi` | Limited-range SDR 8/10-bit or PQ 10-bit planar 4:2:0, 4:2:2, 4:4:4 | SDR/PQ with FFmpeg build | Yes |
 | `cvvdp` | 10-bit 4:2:0 with declared format/rate | Yes, including mixed pairs | Yes |
 | `cvqa-hdr-nr` | No | SDR or HDR10 only | Yes |
 | `simplevqa` | No | Compressed SDR only (PQ/HLG rejected) | Yes |
@@ -121,16 +150,18 @@ Common options are listed below. For less frequently used backend, HDR, and comp
 
 | Option | Purpose / default |
 |---|---|
-| `--metrics LIST` | Required; comma-separated metrics (`psnr,xpsnr,ssim,msssim,vmaf,pu21-psnr,pu21-ssim,pu21-msssim,cvvdp,cvqa-hdr-nr,simplevqa,hdr-chipqa`) or `all,sdr,pq,hlg`. Repeatable. |
+| `--metrics LIST` | Required; comma-separated metrics (`psnr,xpsnr,ssim,msssim,vmaf,cambi,pu21-psnr,pu21-ssim,pu21-msssim,cvvdp,cvqa-hdr-nr,simplevqa,hdr-chipqa`) or `all,sdr,pq,hlg`. Repeatable. |
 | `-r PATH`, `-t PATH` | Reference (full-reference metrics) and required distorted video. |
 | `--input auto\|raw\|compressed` | Input-type override for subsequent inputs; default `auto`. |
 | `-s WxH`, `-f 420p\|422p\|444p[:8\|:10]` | Raw-video size and planar format; omitted bit depth means 10. |
 | `--fps N\|N/D` | Override frame rate; required when the input cannot supply a reliable constant rate for XPSNR/VMAF auto-selection. |
 | `-n N`, `--frames N` | Maximum evaluated frames across selected metrics; default: common available duration. |
-| `-v 0..9` | Verbosity; `0` summary, `1` per-frame plus summary (default `1`). |
+| `-v 0..9` | Verbosity; `0` summary and requested windows, `1` per-frame plus summary (default `1`). |
 | `--threads auto\|N` | Native-metric worker threads; default `auto`. |
 | `--decode auto\|cpu\|gpu` | Native decoder; default `auto`. GPU requires NVDEC. |
-| `--device auto\|cpu\|gpu` | Metric device preference; default `auto`; VMAF uses CPU libvmaf. |
+| `--device auto\|cpu\|gpu` | Metric device preference; default `auto`; VMAF uses CPU libvmaf; CAMBI defaults to CPU and supports explicit CUDA. |
+| `--cambi-eotf auto\|sdr\|pq` | CAMBI transfer; default `auto` (metadata, otherwise SDR). |
+| `--window-frames N` | Non-overlapping reporting windows of 1–3000 frames. Omitted: each metric’s usual output. |
 | `--model PATH\|auto` | VMAF model; default `auto`. Explicit model overrides selection. |
 | `--hdr-transfer auto\|pq\|hlg\|sdr\|linear` | Transfer interpretation; default `auto`. |
 | `--hdr-primaries`, `--hdr-matrix`, `--hdr-range` | Color interpretation overrides; values in `--help-hdr`. |

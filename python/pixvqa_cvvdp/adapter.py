@@ -736,23 +736,41 @@ def execute(prepared: dict, interpretation: str, display: str, nframes: int, dev
             shutil.rmtree(features_dir, ignore_errors=True)
 
 
-def _finalize_record(record, prepared, display, device, nframes, out, features_dir):
-    if features_dir is not None:
-        from pixvqa_cvvdp.temporal import features_path, frame_sequence
+def mark_temporal_unavailable(record: dict, reason: str, detail: str) -> None:
+    """Temporal reporting is optional after successful clip scoring."""
+    record.pop("temporal", None)
+    record["temporal_status"] = reason
+    record["temporal_error"] = detail
+    print(f"pixvqa-cvvdp: warning: {reason}: {detail}", file=sys.stderr)
 
-        features = features_path(features_dir, prepared["test_path"])
-        if not features.is_file():
-            out.write_text(json.dumps(record, indent=2), encoding="utf-8")
-            raise AdapterError(f"CVVDP wrote no features file {features}; see {out}")
+
+def _finalize_record(record, prepared, display, device, nframes, out, features_dir):
+    if features_dir is not None and "temporal_status" not in record:
         try:
-            t_temporal = time.perf_counter()
-            record["temporal"] = frame_sequence(features, display, device, record["jod"])
-            record["performance"]["temporal_pooling_seconds"] = time.perf_counter() - t_temporal
+            from pixvqa_cvvdp.temporal import features_path, frame_sequence
+
+            features = features_path(features_dir, prepared["test_path"])
+            if not features.is_file():
+                mark_temporal_unavailable(record, "missing-features", f"no features file {features}")
+            else:
+                t_temporal = time.perf_counter()
+                record["temporal"] = frame_sequence(features, display, device, record["jod"])
+                record["performance"]["temporal_pooling_seconds"] = time.perf_counter() - t_temporal
         except Exception as exc:
-            out.write_text(json.dumps(record, indent=2), encoding="utf-8")
-            raise AdapterError(f"could not derive the CVVDP frame sequence: {exc}") from exc
+            mark_temporal_unavailable(record, "temporal-derivation-failed", str(exc))
     out.write_text(json.dumps(record, indent=2), encoding="utf-8")
     return record
+
+
+def _feature_export_failed(proc: subprocess.CompletedProcess) -> bool:
+    # The pinned CLI writes the predicted scalar before invoking this optional
+    # exporter. Only an uncaught exception in that call stack permits a retry.
+    # Never infer success just from a CSV or the text "Writing feature map".
+    if proc.returncode <= 0 or "Traceback (most recent call last):" not in proc.stderr:
+        return False
+    trace = proc.stderr.rsplit("Traceback (most recent call last):", 1)[1]
+    return re.search(r'^\s*File ".*", line \d+, in write_features_to_json\s*$',
+                     trace, re.MULTILINE) is not None
 
 
 def execute_command(prepared: dict, cmd: list, csv_path: Path, out: Path, interpretation: str,
@@ -763,8 +781,31 @@ def execute_command(prepared: dict, cmd: list, csv_path: Path, out: Path, interp
         torch = None
     binary = prepared["binary"]
     t0 = time.perf_counter()
+    temporal_attempt = None
     try:
+        # A previous invocation must never satisfy this invocation's result.
+        csv_path.unlink(missing_ok=True)
         proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        if features_dir is not None and "--features" in cmd and _feature_export_failed(proc):
+            temporal_attempt = {
+                "command": cmd, "exit_code": proc.returncode,
+                "stdout": proc.stdout, "stderr": proc.stderr,
+            }
+            # The first CSV may be buffered or incomplete. Obtain a fresh full-
+            # precision clip result with identical scoring options, no exporter.
+            retry_cmd = list(cmd)
+            retry_cmd.remove("--features")
+            i = retry_cmd.index("--output-dir")
+            del retry_cmd[i:i+2]
+            csv_path.unlink(missing_ok=True)
+            fd, retry_path = tempfile.mkstemp(prefix=f"{csv_path.stem}-clip-",
+                                             suffix=".csv", dir=csv_path.parent)
+            os.close(fd)
+            csv_path = Path(retry_path)
+            csv_path.unlink()
+            retry_cmd[retry_cmd.index("--result") + 1] = str(csv_path)
+            cmd = retry_cmd
+            proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     except OSError as exc:
         raise AdapterError(f"could not execute cvvdp ({binary}): {exc}") from exc
     elapsed = time.perf_counter() - t0
@@ -795,6 +836,8 @@ def execute_command(prepared: dict, cmd: list, csv_path: Path, out: Path, interp
     }
     if prepared["raw_record"] is not None:
         record["raw_yuv"] = prepared["raw_record"]
+    if temporal_attempt is not None:
+        record["temporal_export_attempt"] = temporal_attempt
     if proc.returncode != 0:
         out.write_text(json.dumps(record, indent=2), encoding="utf-8")
         raise AdapterError(f"cvvdp exited {proc.returncode}; see {out}")
@@ -814,19 +857,7 @@ def execute_command(prepared: dict, cmd: list, csv_path: Path, out: Path, interp
             record["result_csv_text"] = None
         out.write_text(json.dumps(record, indent=2), encoding="utf-8")
         raise
-    if features_dir is not None:
-        from pixvqa_cvvdp.temporal import features_path, frame_sequence
-
-        features = features_path(features_dir, prepared["test_path"])
-        if not features.is_file():
-            out.write_text(json.dumps(record, indent=2), encoding="utf-8")
-            raise AdapterError(f"cvvdp wrote no --features file {features}; see {out}")
-        try:
-            t_temporal = time.perf_counter()
-            record["temporal"] = frame_sequence(features, display, device, record["jod"])
-            record["performance"]["temporal_pooling_seconds"] = time.perf_counter() - t_temporal
-        except Exception as exc:
-            out.write_text(json.dumps(record, indent=2), encoding="utf-8")
-            raise AdapterError(f"could not derive the CVVDP frame sequence: {exc}") from exc
-    out.write_text(json.dumps(record, indent=2), encoding="utf-8")
-    return record
+    if temporal_attempt is not None:
+        mark_temporal_unavailable(record, "temporal-export-failed",
+                                  "official CLI feature export failed; clip-only retry succeeded")
+    return _finalize_record(record, prepared, display, device, nframes, out, features_dir)

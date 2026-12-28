@@ -136,7 +136,9 @@ if value("--protocol") == "lines":
                   "pixvqa-value display " + value("--display"),
                   "pixvqa-value interpretation " + value("--interpretation"),
                   "pixvqa-value device " + value("--device")]
-        if "--temporal" in args:
+        if "--temporal" in args and os.environ.get("MOCK_CVVDP_TEMPORAL_STATUS"):
+            lines += ["pixvqa-value temporal_status " + os.environ["MOCK_CVVDP_TEMPORAL_STATUS"]]
+        elif "--temporal" in args:
             lines += ["pixvqa-value temporal_frames %d" % len(frames),
                       "pixvqa-value pooled_parity " + os.environ.get("MOCK_CVVDP_PARITY", "1"),
                       "pixvqa-value temporal_basis per-frame-jod-equivalent"]
@@ -159,6 +161,7 @@ if value("--protocol") == "lines":
                   "pixvqa-value opencv_frame_count 120", "pixvqa-value opencv_fps 59.94005994005994",
                   "pixvqa-value rounded_fps 60",
                   "pixvqa-value sampling_density_hz 0.999000999000999",
+                  "pixvqa-value decoded_frame_count " + os.environ.get("MOCK_NR_DECODED", "120" if "--verify-decoded-frames" in args else "unknown"),
                   "pixvqa-value padded_samples " + padded,
                   "pixvqa-value pooled_parity " + os.environ.get("MOCK_NR_PARITY", "1")]
         for i, (frame, t, raw, cal) in enumerate(samples):

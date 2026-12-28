@@ -1,5 +1,6 @@
 #include "pixvqa/yuv_io.hpp"
 
+#include <algorithm>
 #include <cerrno>
 #include <charconv>
 #include <cstring>
@@ -92,6 +93,35 @@ bool YuvReader::read_frame(Frame& out) {
   std::memcpy(out.y.ptr(), src, ny * 2);
   std::memcpy(out.u.ptr(), src + ny, nu * 2);
   std::memcpy(out.v.ptr(), src + ny + nu, nv * 2);
+  return true;
+}
+
+bool YuvReader::read_luma(void* dst, size_t stride_bytes) {
+  if (!fp_) throw std::runtime_error("YuvReader not open");
+  const size_t bytes_per = fmt_.bit_depth > 8 ? 2 : 1;
+  const size_t row_bytes = static_cast<size_t>(fmt_.width) * bytes_per;
+  if (!dst || stride_bytes < row_bytes)
+    throw std::runtime_error("invalid native luma buffer");
+  auto* p = static_cast<uint8_t*>(dst);
+  if (stride_bytes == row_bytes) {
+    if (!read_full_or_eof(fp_, p, row_bytes * fmt_.height)) return false;
+  } else {
+    for (int y = 0; y < fmt_.height; ++y) {
+      if (!read_full_or_eof(fp_, p + static_cast<size_t>(y)*stride_bytes, row_bytes)) {
+        if (y == 0) return false;
+        throw std::runtime_error("short YUV frame read (truncated luma)");
+      }
+    }
+  }
+  // Read (rather than seek) every chroma byte to preserve partial-frame
+  // validation, even for streams or files that change size while reading.
+  size_t remaining = (fmt_.plane_samples('u') + fmt_.plane_samples('v')) * bytes_per;
+  while (remaining) {
+    const size_t count = std::min(remaining, static_cast<size_t>(64 << 10));
+    if (!read_full_or_eof(fp_, scratch_.data(), count))
+      throw std::runtime_error("short YUV frame read (truncated chroma)");
+    remaining -= count;
+  }
   return true;
 }
 

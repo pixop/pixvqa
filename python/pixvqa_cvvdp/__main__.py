@@ -39,6 +39,8 @@ def protocol_lines(record: dict, output_json) -> list[str]:
         f"pixvqa-value device_requested {record.get('device_requested', record['device'])}",
     ]
     temporal = record.get("temporal")
+    if "temporal_status" in record:
+        lines.append(f"pixvqa-value temporal_status {record['temporal_status']}")
     if temporal is not None:
         lines += [
             f"pixvqa-value temporal_frames {temporal['frame_count']}",
@@ -116,6 +118,8 @@ def main(argv=None) -> int:
         "output_json": output_json,
         "runtime": record["runtime"],
     }
+    if "temporal_status" in record:
+        payload["temporal_status"] = record["temporal_status"]
     if "raw_yuv" in record:
         payload["raw_yuv"] = {
             "width": record["raw_yuv"]["width"], "height": record["raw_yuv"]["height"],

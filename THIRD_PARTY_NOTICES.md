@@ -44,6 +44,10 @@ not a tagged release. The previous tag is v3.2.1, commit
 is BSD-2-Clause-Patent: `third_party/netflix-vmaf/LICENSE` and
 `third_party/netflix-vmaf/NOTICE`.
 
+The experimental CUDA CAMBI port and reciprocal lookup table are derived from
+that pinned libvmaf CAMBI source. Netflix copyright 2016–2020 and
+BSD+Patent license apply to the derived portions; upstream is unchanged.
+
 HDR picture conversion links zimg 3.0.6, commit
 `f819b14e8f39d1282400b0d9543e8ef73c1b2bbd` (https://github.com/sekrit-twc/zimg).
 zimg's own COPYING file identifies the WTFPL.

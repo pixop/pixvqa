@@ -78,6 +78,8 @@ add_library(pixvqa_core
   src/ref_rgb_gamut_clamp.cpp
   src/pu21.cpp
   src/metric_resolve.cpp
+  src/cambi_report.cpp
+  src/cambi_live.cpp
 )
 
 target_include_directories(pixvqa_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -93,6 +95,7 @@ target_link_libraries(pixvqa_core PUBLIC Threads::Threads)
 add_executable(pixvqa src/main.cpp src/frame_ipc.cpp src/frame_metrics.cpp src/frame_model.cpp src/model_pipe.cpp)
 target_link_libraries(pixvqa PRIVATE pixvqa_core)
 if(PIXVQA_VMAF)
+  target_sources(pixvqa PRIVATE src/cambi.cpp)
   pixvqa_enable_vmaf(pixvqa)
 endif()
 target_compile_definitions(pixvqa PRIVATE PIXVQA_BUILD_KIND="cpu")

@@ -102,6 +102,8 @@ def scored(text: str) -> bool:
         return True
     if re.search(r"\[ VMAF [a-z]+:-?\d", text):
         return True
+    if re.search(r"\[ CAMBI(?::| mean:|-Q:)[0-9+-]", text):
+        return True
     if re.search(r"Total frames:[1-9]", text):
         return True
     return False
