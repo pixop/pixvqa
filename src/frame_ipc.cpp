@@ -281,7 +281,7 @@ void loaded(const std::string& id, const Record& info, const std::string& metric
 void preload(const Record& request, FrameModel& model) {
   request.check("PRELOAD", {"id", "metric", "device", "threads"});
   const auto& metric = request.get("metric");
-  require(request.get("id") == "0" && (metric == cvqa || metric == simple || metric == "cvvdp"), "invalid preload");
+  require(request.get("id") == "0", "invalid preload");
   const auto info = model.activate(parse_device(request.get("device")), static_cast<int>(request.integer("threads", 256)));
   if (info.op == "ERROR") {
     send("SKIP", {{"id", "0"}, {"metric", metric}, {"reason", info.get("reason")}});
@@ -444,7 +444,7 @@ void CambiScores::score(const std::string& id, uint64_t index, const Input& inpu
     send("ERROR", row);
   } else {
     row.emplace_back("source", p.transfer);
-    row.emplace_back("effective", fipc::cambi_eotf(p));
+    row.emplace_back("effective", fipc::contract(cambi).effective(p));
     send("SCORE", row);
   }
 }
@@ -669,7 +669,7 @@ void CvqaSamples::estimate(const std::string& id, uint64_t position, FrameCvqa& 
   if (stats) stats->sample(position, result);
   send("SCORE", {{"id", id}, {"index", index}, {"metric", cvqa}, {"side", input.side},
                  {"kind", stats ? "sample" : "single-frame"},
-                 {"source", p.transfer}, {"effective", fipc::effective_transfer(p)},
+                 {"source", p.transfer}, {"effective", fipc::contract(cvqa).effective(p)},
                  {"raw", result.get("raw")}, {"value", result.get("value")},
                  {"rss", result.get("rss")}, {"allocated", result.get("allocated")}, {"reserved", result.get("reserved")}});
 }
@@ -766,7 +766,7 @@ void serve_job(const Record& begin, FrameCvqa& model, FrameSimple& spatial, Fram
   }
 
   std::optional<FrameMetrics> scorer;
-  if (!native.empty()) scorer.emplace(job.roi.w, job.roi.h, threads, job.left, job.right, native, display == "standard_hdr_pq");
+  if (!native.empty()) scorer.emplace(job.roi.w, job.roi.h, threads, job.left, job.right, native, fipc::cvvdp_renders_pq(display));
   // One reusable buffer for native-only streams. Read both NR payloads
   // before inference so that a slow model cannot stall the sender mid-write.
   auto& lhs = left.input;
@@ -977,10 +977,12 @@ int run_frame_worker(const char* version, const char* build) {
       }
       if (request.op == "PRELOAD") {
         require(previous_id == 0, "preload after job");
-        if (request.get("metric") == simple) preload(request, spatial);
-        else if (request.get("metric") == "cvvdp") preload(request, perceptual);
-        else if (request.get("metric") == chip) preload_chip(request, chips);
-        else preload(request, model);
+        const auto& metric = request.get("metric");
+        if (metric == cvqa) preload(request, model);
+        else if (metric == simple) preload(request, spatial);
+        else if (metric == "cvvdp") preload(request, perceptual);
+        else if (metric == chip) preload_chip(request, chips);
+        else require(false, "invalid preload");
         continue;
       }
       require(request.op == "BEGIN", "expected BEGIN or QUIT");

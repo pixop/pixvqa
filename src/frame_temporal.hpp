@@ -39,7 +39,7 @@ class FrameTemporal {
       const auto model = resolve_auto_vmaf_model(hdr, width, height, num, den,
                                                  distance == begin.fields.end() ? "auto" : distance->second);
       if (!model.error.empty()) return model.error;
-      const std::string color = hdr ? "limited:bt2020:pq:bt2020nc" : "";
+      const std::string color = hdr ? vmaf_hdr_color : "";
       vmaf_.start(fmt, model.path, threads, color, color);
       const auto& m = vmaf_.meta();
       if (m.model_id != model.id) return "invalid-vmaf-model";

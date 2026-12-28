@@ -1,4 +1,5 @@
 #include "frame_sequence.hpp"
+#include "pixvqa/metric_inputs.hpp"
 
 static void test_metric_contracts() {
   using fipc::contract;
@@ -12,9 +13,30 @@ static void test_metric_contracts() {
       require(key == "psnr" || key == "ssim" || key == "msssim", "unknown READY geometry profile");
     }
     require(metric.label && *metric.label, "missing display name");
+    if (metric.preload.minor) {
+      require(metric.side.asset || metric.signal == fipc::MetricContract::DisplayRgb, "missing preload reply");
+      require(!metric.preload.per_side || metric.independent(), "paired model requested individual sides");
+    }
     require((metric.reply == fipc::MetricContract::Clamped) == fipc::pu21(metric.name), "wrong clamp layout");
     require(!metric.accepts(NAN) && !metric.accepts(INFINITY), "nonfinite numeric score");
   }
+  fipc::Picture picture;
+  picture.transfer = "hlg";
+  require(contract("psnr").effective(picture) == "hlg" && contract("xpsnr").effective(picture) == "hlg", "source transfer");
+  require(contract("vmaf").effective(picture) == "pq" && contract("cambi").effective(picture) == "pq" &&
+          contract("cvqa-hdr-nr").effective(picture) == "pq", "HLG rendering");
+  require(contract("cvvdp").effective(picture, "standard_hdr_hlg") == "hlg" &&
+          contract("cvvdp").effective(picture, "standard_hdr_pq") == "pq", "display transfer");
+  require(contract("hdr-chipqa").effective(picture) == "hlg" &&
+          picture.transfer == contract("hdr-chipqa").side.experimental_transfer, "experimental HLG");
+  require(contract("vmaf").frame_estimate && contract("cvqa-hdr-nr").frame_estimate &&
+          !contract("cvvdp").frame_estimate && !contract("cambi").frame_estimate, "single-frame semantics");
+  const auto* unit = contract("cvvdp").unit();
+  require(unit && std::string(unit) == "JOD" && !contract("vmaf").unit(), "score units");
+  require(pixvqa::vmaf_geometry(1920, 1080) && pixvqa::vmaf_geometry(3840, 2160) &&
+          !pixvqa::vmaf_geometry(1920, 1079), "scoring dimensions");
+
+  require(pixvqa::depth_8_or_10(8) == 8 && pixvqa::depth_8_or_10(16) == 10, "wire depth conversion");
   const auto frames = fipc::sampling(contract("hdr-chipqa"), {}, {});
   const auto windows = fipc::sampling(contract("simplevqa"), {}, {true, 32});
   const auto samples = fipc::sampling(contract("cvqa-hdr-nr"), {30}, {});

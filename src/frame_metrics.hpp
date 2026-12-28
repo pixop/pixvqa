@@ -2,6 +2,7 @@
 
 #include "pixvqa/cambi.hpp"
 #include "pixvqa/fipc_frame.hpp"
+#include "pixvqa/metric_inputs.hpp"
 #include "pixvqa/pu21.hpp"
 
 #include <optional>
@@ -13,7 +14,7 @@ namespace pixvqa {
 enum class TemporalInput { Signal, Display420 };
 
 inline VideoFormat temporal_format(int width, int height, int depth, TemporalInput input) {
-  return {width, height, depth == 16 ? 10 : depth,
+  return {width, height, depth_8_or_10(depth),
           input == TemporalInput::Display420 || depth == 8 ? ChromaFormat::YUV420 : ChromaFormat::YUV444};
 }
 

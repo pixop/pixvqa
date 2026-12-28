@@ -121,7 +121,7 @@ std::string FrameCambi::start(const fipc::Picture& p, int threads, bool shared) 
       luma_.y.allocate(p.nr.w, p.nr.h);
       if (p.transfer == "hlg") display_.emplace(HdrTransfer::Hlg, p.peak, p.gamma);
     }
-    const VideoFormat format{p.nr.w, p.nr.h, wide_ ? 10 : 8, ChromaFormat::YUV444};
+    const VideoFormat format{p.nr.w, p.nr.h, depth_8_or_10(p.rgb_depth), ChromaFormat::YUV444};
     meter_.start(format, 0, CambiMode::Streaming, false, hdr_ ? CambiEotf::Pq : CambiEotf::Bt1886);
     const auto& m = meter_.meta();
     metadata = {{"libvmaf", m.libvmaf_version}, {"commit", m.libvmaf_commit}, {"zimg", m.zimg_version},

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "pixvqa/metric_inputs.hpp"
 #include "resources.hpp"
 #ifdef PIXVQA_HAS_VMAF
 #include "pixvqa/vmaf.hpp"
@@ -13,10 +14,6 @@ namespace pixvqa {
 struct AutoVmafModel {
   std::string id, relative, path, error;
 };
-
-inline bool vmaf_geometry(int w, int h) {
-  return (w == 1920 && h == 1080) || (w == 3840 && h == 2160);
-}
 
 // Both callers resolve input metadata first. PQ here describes actual PQ
 // samples. An HLG stream qualifies only after the frame worker transforms it.

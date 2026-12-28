@@ -1,20 +1,12 @@
 #pragma once
 
+#include "pixvqa/metric_inputs.hpp"
 #include "pixvqa/types.hpp"
 
 #include <cstdint>
 #include <vector>
 
 namespace pixvqa {
-
-// Integer frame rate used by FFmpeg's xpsnr filter: trunc(num/den) toward zero.
-// Order is 1 when that integer is < 32, otherwise 2.
-inline int xpsnr_integer_rate(int num, int den) {
-  if (den == 0) return 0;
-  return num / den;
-}
-
-inline int xpsnr_temporal_order(int integer_rate) { return integer_rate < 32 ? 1 : 2; }
 
 // Block size in luma samples. Matches FFmpeg n8.1.3:
 //   b = max(1, 4 * (int)(32 * sqrt(w*h / (3840*2160)) + 0.5))

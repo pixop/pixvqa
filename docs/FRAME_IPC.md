@@ -118,8 +118,13 @@ See [input conversion](#input-conversion) for the scoring domains and
 
 [Metric contracts](../include/pixvqa/fipc_sequence.hpp) describe each
 metric's input, reply layout, sampling, model fields, pooling and score
-domain. Use `READY` to check availability. QCS bounds normalize scores
-for consistency analysis and do not limit valid scores.
+domain. They also identify frame estimates, experimental transfers and
+preload requirements. Use `READY` to check availability. QCS bounds
+normalize scores for consistency analysis and do not limit valid scores.
+
+The [input rules](../include/pixvqa/metric_inputs.hpp) cover VMAF geometry
+and color, conversion depth and XPSNR temporal order. These headers are
+for C++ clients. They add no fields to FIPC/3.4.
 
 Check sample indices and counts against the submitted timeline. A failed
 deferred or windowed trace contains no successful samples. A failed CVQA
