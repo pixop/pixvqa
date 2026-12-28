@@ -16,7 +16,7 @@ import sys
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from pixvqa_frame import failure, memory, read_rgb, run
+from pixvqa_frame import FrameError, failure, memory, read_rgb, run
 
 
 class Scorer:
@@ -26,10 +26,10 @@ class Scorer:
 
         try:
             self.assets = adapter.inspect_assets(repository, checkpoint, profile, pinned=True)
-        except adapter.AssetError:
-            raise
+        except adapter.AssetError as exc:
+            raise FrameError(exc.reason, str(exc)) from exc
         except adapter.AdapterError as exc:
-            raise adapter.AssetError("asset-verification-failed", str(exc)) from exc
+            raise FrameError("asset-verification-failed", str(exc)) from exc
         adapter.configure_deterministic_inference(required=True)
         import torch
         import cv2

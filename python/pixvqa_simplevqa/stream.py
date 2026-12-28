@@ -98,11 +98,14 @@ def image_transforms():
 class Model:
     def __init__(self, repository, checkpoint, requested, threads):
         from pixvqa_device import resolve_frame_device
-        from pixvqa_frame import failure
+        from pixvqa_frame import FrameError, failure
         import torch
 
         torch.set_num_threads(threads or min(8, os.cpu_count() or 1))
-        self.demo, self.motion, self.regressor = adapter.frame_models(repository, checkpoint)
+        try:
+            self.demo, self.motion, self.regressor = adapter.frame_models(repository, checkpoint)
+        except adapter.FrameAssetError as exc:
+            raise FrameError(exc.reason, str(exc)) from exc
         self.spatial_transform, self.motion_transform = image_transforms()
         selected = resolve_frame_device(requested, torch)
         self.fallback = "none"

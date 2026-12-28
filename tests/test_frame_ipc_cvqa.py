@@ -14,6 +14,7 @@ from test_frame_ipc import QUIT, begin, end, header
 
 sys.path.insert(0, str(ROOT / 'python'))
 from pixvqa_cvqahdr import adapter, frame_ipc
+from pixvqa_frame import FrameError
 
 
 class FrameModelTests(unittest.TestCase):
@@ -184,6 +185,33 @@ class FrameModelTests(unittest.TestCase):
             self.assertEqual(frame_ipc.failure(NotImplementedError()), "unsupported-operator")
             self.assertEqual(frame_ipc.failure(RuntimeError("operator torchvision::nms does not exist")),
                              "unsupported-operator")
+
+    def test_only_bounded_model_codes_reach_the_pipe(self):
+        with mock.patch("sys.stderr"):
+            foreign = RuntimeError("opaque")
+            foreign.reason = "not-a-pixvqa-code"
+            self.assertEqual(frame_ipc.failure(foreign), "inference-failed")
+            for code in ("", "none", "a" * 81, "bad field", "bad\nline", "måling", None):
+                self.assertEqual(frame_ipc.failure(FrameError(code, "details")), "inference-failed")
+            self.assertEqual(frame_ipc.failure(FrameError("checkpoint-mismatch", "details")), "checkpoint-mismatch")
+
+        # UnicodeDecodeError.reason is free-form prose, including spaces.
+        script = self.root / "pixvqa_cvqahdr" / "frame_ipc.py"
+        script.write_text(f"""import sys
+sys.path.insert(0, {str(ROOT / 'python')!r})
+from pixvqa_frame import run, failure
+
+def serve(args, source, reply):
+    try:
+        bytes([255]).decode("utf-8")
+    except UnicodeDecodeError as exc:
+        reply("ERROR", reason=failure(exc))
+
+run(serve, "test", profile=True)
+""", encoding="utf-8")
+        with Worker(self.config) as worker:
+            self.assertEqual(worker.preload()["reason"], "inference-failed")
+            self.assertEqual(self.run_sdr(worker, metrics="psnr,"+METRIC)[-1]["status"], "partial")
 
     def test_assets_rejected_before_model_import(self):
         def inspect():

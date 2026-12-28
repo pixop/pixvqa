@@ -3,30 +3,54 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 import threading
 import time
 
 
+class FrameError(RuntimeError):
+    """A model failure with a public reason code and a private diagnostic."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+def _runtime_failure(exc: RuntimeError) -> str:
+    # Some PyTorch builds report missing kernels or allocator failures only
+    # as RuntimeError. The text is diagnostic input, never a wire value.
+    message = str(exc).lower()
+    if "out of memory" in message or "can't allocate memory" in message:
+        return "out-of-memory"
+    if ("deterministic implementation" in message or "not implemented for" in message
+            or ("operator " in message and "does not exist" in message)):
+        return "unsupported-operator"
+    return "inference-failed"
+
+
 def failure(exc: Exception, metric="cvqa-hdr-nr") -> str:
-    """Only stable, bounded tokens cross the control pipe."""
+    """Only PixVQA exceptions can supply a reason. Keep library details on stderr."""
+    from pixvqa_device import DeviceError
+
     print(f"pixvqa {metric}: {exc}", file=sys.stderr, flush=True)
-    # The file adapter wraps failed upstream imports in PreflightError.
+    if isinstance(exc, FrameError):
+        if isinstance(exc.code, str) and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,79}", exc.code) and exc.code != "none":
+            return exc.code
+        return "inference-failed"
     if isinstance(exc, ImportError) or isinstance(exc.__cause__, ImportError):
         return "missing-runtime"
-    from pixvqa_device import DeviceError
     if isinstance(exc, DeviceError):
         return "unsupported-device"
-    if (isinstance(exc, MemoryError) or type(exc).__name__ == "OutOfMemoryError"
-            or "out of memory" in str(exc).lower() or "can't allocate memory" in str(exc).lower()):
+    if isinstance(exc, MemoryError) or type(exc).__name__ == "OutOfMemoryError":
         return "out-of-memory"
-    message = str(exc).lower()
-    if (isinstance(exc, NotImplementedError) or "deterministic implementation" in message
-            or "not implemented for" in message or ("operator " in message and "does not exist" in message)):
+    if isinstance(exc, NotImplementedError):
         return "unsupported-operator"
     if isinstance(exc, FileNotFoundError):
         return "missing-model-files"
-    return getattr(exc, "reason", "inference-failed")
+    if isinstance(exc, RuntimeError):
+        return _runtime_failure(exc)
+    return "inference-failed"
 
 
 def memory(device):
