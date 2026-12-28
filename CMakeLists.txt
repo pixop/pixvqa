@@ -86,7 +86,6 @@ add_library(pixvqa_core
   src/pu21.cpp
   src/metric_resolve.cpp
   src/cambi_report.cpp
-  src/cambi_live.cpp
 )
 
 target_include_directories(pixvqa_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -100,6 +99,7 @@ target_link_libraries(pixvqa_core PUBLIC Threads::Threads)
 add_executable(pixvqa src/main.cpp ${FRAME_SOURCES})
 target_link_libraries(pixvqa PRIVATE pixvqa_core)
 if(PIXVQA_VMAF)
+  target_sources(pixvqa PRIVATE src/cambi_live.cpp)
   pixvqa_enable_vmaf(pixvqa)
 endif()
 target_compile_definitions(pixvqa PRIVATE PIXVQA_BUILD_KIND="cpu")
