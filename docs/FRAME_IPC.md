@@ -231,6 +231,16 @@ is absent. `models=cvqa-hdr-nr` means the paths appear installed. The initial
 `loaded=none` is a snapshot before Python starts. `devices=cpu` describes
 native scoring. Do not infer the learned device from a native build name.
 
+On Apple Silicon, the frame adapters for CVQA-HDR-NR, SimpleVQA and
+ColorVideoVDP accept experimental `device=mps` in both `PRELOAD` and
+`BEGIN`. Use a native macOS PyTorch environment and leave
+`PYTORCH_ENABLE_MPS_FALLBACK` unset or set it to `0` before launch.
+An explicit request requires a successful MPS inference probe. It never
+retries on CPU. Check the learned model record for `device=mps fallback=none`.
+`auto` still prefers CUDA then CPU, and `gpu` still requires CUDA.
+Host preprocessing, reporting and native metrics remain on CPU. The CUDA
+memory fields stay zero on MPS. File adapters are unchanged.
+
 1. Optionally send `PRELOAD id=0 metric=cvqa-hdr-nr device=auto threads=0`
    before the first job. Exactly one `LOADED` or `SKIP id metric reason`
    follows. This exchange has no frame, `ACK` or `DONE`.
@@ -490,7 +500,7 @@ Check `READY.metrics` for `cvvdp`. The [Python adapter](../python/pixvqa_cvvdp/f
 loads the pinned ColorVideoVDP package in the configured `[cvvdp].python`
 or `[learned].python` interpreter. It checks the package version and VCS
 revision or the installer's `COLORVIDEOVDP_COMMIT` stamp. It accepts CPU,
-CUDA and auto selection. `PRELOAD metric=cvvdp` responds with `CVVDP` at
+CUDA, auto and explicit experimental MPS selection. `PRELOAD metric=cvvdp` responds with `CVVDP` at
 `id=0 display=auto` or `SKIP`. Jobs receive `CVVDP id display device warm
 fallback revision rss allocated reserved` before `ACCEPT`.
 
@@ -573,7 +583,7 @@ checkpoint = "/opt/models/SimpleVQA/ckpts/UGC_BVQA_model.pth"
 the [pinned sources and weights](../python/pixvqa_simplevqa/__init__.py),
 including `SLOWFAST_8x8_R50.pyth` under the selected interpreter's
 `torch.hub.get_dir()/checkpoints`. No download takes place during inference.
-Use `cpu`, `cuda` or `auto`. MPS remains unqualified.
+Use `cpu`, `cuda`, `auto` or explicit experimental `mps`.
 
 The [stream adapter](../python/pixvqa_simplevqa/stream.py) consumes
 prepared SDR RGB8 directly. A prediction combines the 448×448 spatial
@@ -755,8 +765,8 @@ startup, so restart the worker to change model files or paths.
 * The native executable hosts the coordinator in every build. The optional
   Python process checks device visibility and performs real inference before
   reporting success. `cpu` forces CPU, `auto` prefers CUDA and reports any
-  fallback, and `cuda` or `gpu` require a qualified accelerator. MPS remains
-  unqualified and gets `unsupported-device`. A CUDA build of the native
+  fallback, and `cuda` or `gpu` require CUDA. Select experimental MPS
+  explicitly with `mps`. A CUDA build of the native
   executable is unnecessary. The same interpreter can run in a CPU-only
   environment with CPU PyTorch.
 * A persistent model is reused across jobs. A private pipe deadline bounds

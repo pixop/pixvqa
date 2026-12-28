@@ -7,6 +7,7 @@ contract must supply its qualified devices explicitly.
 
 from __future__ import annotations
 
+import os
 import platform
 import sys
 
@@ -56,6 +57,15 @@ def resolve_device(requested: str, torch, *, qualified: tuple[str, ...] | None =
         )
     raise DeviceError(f"{requested} is unavailable for this model "
                       f"(qualified {','.join(qualified)}, visible {','.join(visible)})")
+
+
+def resolve_frame_device(requested: str, torch) -> str:
+    """Experimental MPS is opt-in. Keep auto and gpu on their CUDA policy."""
+    if requested == "mps":
+        if os.environ.get("PYTORCH_ENABLE_MPS_FALLBACK", "0") != "0":
+            raise DeviceError("disable PYTORCH_ENABLE_MPS_FALLBACK for explicit MPS inference")
+        return resolve_device(requested, torch, qualified=("mps",))
+    return resolve_device(requested, torch, qualified=("cpu", "cuda"))
 
 
 def auto_notice(requested: str, effective: str) -> str | None:

@@ -119,9 +119,25 @@ class FrameModelTests(unittest.TestCase):
             self.assertEqual(too_wide[0]["reason"], "extreme-aspect-ratio")
             self.assertEqual(too_wide[-1]["status"], "unavailable")
 
+    def test_mps_session_does_not_replace_cpu_or_change_auto(self):
+        with Worker(self.config, TEST_BACKEND="accelerators") as worker:
+            for requested, effective, warm in (("mps", "mps", "no"), ("auto", "cpu", "no"),
+                                               ("mps", "mps", "yes"), ("cpu", "cpu", "yes"),
+                                               ("gpu", "cuda", "no"), ("cuda", "cuda", "yes"),
+                                               ("auto", "cuda", "yes")):
+                info = worker.preload(requested)
+                self.assertEqual((info["device"], info["warm"]), (effective, warm))
+            info = self.run_sdr(worker, device="mps")[0]
+            self.assertEqual((info["device"], info["warm"], info["fallback"]), ("mps", "yes", "none"))
+
+    def test_mps_requires_explicit_request_and_no_fallback(self):
+        for mode, requested in (("wrong-mps", "auto"), ("wrong-mps", "gpu"), ("mps-fallback", "mps")):
+            with Worker(self.config, TEST_BACKEND=mode) as worker:
+                self.assertEqual(worker.preload(requested)["reason"], "backend-start-failed")
+
     def test_setup_errors_and_no_implicit_gpu_fallback(self):
         for config, device, reason in (("none", "auto", "cvqa-not-configured"),
-                                       (self.config, "mps", "unsupported-device"),
+                                       (self.config, "mps", "backend-start-failed"),
                                        (self.config, "cuda", "backend-start-failed")):
             with Worker(config) as worker:
                 result = self.run_sdr(worker, metrics="psnr,"+METRIC, device=device)

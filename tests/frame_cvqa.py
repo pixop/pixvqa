@@ -142,7 +142,15 @@ if mode == "fail":
     print("FIPC/3 ERROR reason=checkpoint-mismatch", flush=True)
     sys.exit(1)
 mem = "rss=4096 allocated=0 reserved=0"
-print("FIPC/3 LOADED device=cpu fallback=no-accelerator revision=" + "a"*40 +
+requested = sys.argv[sys.argv.index("--device") + 1]
+backend = "cpu fallback=no-accelerator"
+if mode == "accelerators" and requested in ("mps", "cuda", "gpu"):
+    backend = ("mps" if requested == "mps" else "cuda") + " fallback=none"
+elif mode == "wrong-mps":
+    backend = "mps fallback=none"
+elif mode == "mps-fallback":
+    backend = "mps fallback=no-accelerator"
+print("FIPC/3 LOADED device=" + backend + " revision=" + "a"*40 +
       " checkpoint=" + "b"*64 + " profile=" + "c"*64 + " " + mem, flush=True)
 source = sys.stdin.buffer
 for i in range(1000):

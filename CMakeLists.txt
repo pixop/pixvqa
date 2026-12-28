@@ -23,7 +23,8 @@ target_include_directories(test_rgb48 PRIVATE include)
 add_test(NAME rgb48 COMMAND test_rgb48 ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/hlg_pq.tsv)
 if(Python3_Interpreter_FOUND)
   add_test(NAME hlg_reference COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/hlg_reference.py)
-  foreach(test IN ITEMS frame_ipc frame_ipc_cvqa frame_simplevqa frame_perceptual frame_temporal frame_sequence frame_cambi)
+  foreach(test IN ITEMS frame_ipc frame_ipc_cvqa frame_devices frame_simplevqa frame_perceptual
+                        frame_temporal frame_sequence frame_cambi)
     add_test(NAME ${test} COMMAND ${CMAKE_COMMAND} -E env "PIXVQA_BIN=$<TARGET_FILE:pixvqa>"
              "PIXVQA_FRAME_WORKER_ONLY=$<IF:$<BOOL:${PIXVQA_FRAME_WORKER_ONLY}>,ON,OFF>"
              ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_${test}.py)

@@ -27,7 +27,7 @@ class FrameModel {
     std::unique_ptr<ModelPipe> pipe;
     fipc::Record info;
   };
-  Session cpu_, cuda_;
+  Session cpu_, cuda_, mps_;
   Session* current_ = nullptr;
   const Kind kind_;
   std::string setup_error_;

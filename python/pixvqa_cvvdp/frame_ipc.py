@@ -60,7 +60,7 @@ class Stream:
 
     def _video(self, rgb):
         # Keep the upstream filter state across calls, even when the final
-        # count is unknown. Use its one-frame CPU block size on both devices.
+        # count is unknown. Use its one-frame CPU block size on all devices.
         from pycvvdp.lpyr_dec import log_contrast_pyr, weber_contrast_pyr
 
         m = self.metric
@@ -80,6 +80,8 @@ class Stream:
         color = "logLMS_DKLd65" if m.contrast == "log" else "DKLd65"
         block = m.read_block_of_frames(source, 4, self.history, 1, color, index, 1)
         features, _ = m.process_block_of_frames(block, source.get_video_size(), 2, m.lpyr, False)
+        if features.device.type != m.device.type:
+            raise RuntimeError("ColorVideoVDP feature device mismatch")
         self.blocks.append(features.detach().cpu())
 
     def append(self, data):
@@ -122,7 +124,7 @@ class Stream:
 
 def load(requested, threads):
     from pixvqa_cvvdp.adapter import runtime_metadata
-    from pixvqa_device import resolve_device
+    from pixvqa_device import resolve_frame_device
     import pycvvdp
     import torch
 
@@ -134,7 +136,7 @@ def load(requested, threads):
     if package["version"] != PINNED_VERSION or revision != PINNED_COMMIT:
         raise RuntimeError("ColorVideoVDP version or revision does not match PixVQA")
     torch.set_num_threads(threads or min(os.cpu_count() or 1, 4))
-    selected = resolve_device(requested, torch, qualified=("cpu", "cuda"))
+    selected = resolve_frame_device(requested, torch)
     fallback = "no-accelerator" if selected == "cpu" and requested == "auto" else "none"
 
     def probe(name):

@@ -175,6 +175,14 @@ Record read_logits(ModelPipe& pipe, std::vector<float>& logits) {
   }
 }
 
+// MPS is opt-in. Neither auto nor the CUDA alias gpu may bind an MPS session.
+bool matches_device(const std::string& requested, const Record& info) {
+  const auto& device = info.get("device");
+  if (device == "mps") return requested == "mps" && info.get("fallback") == "none";
+  if (device == "cuda") return requested == "auto" || requested == "gpu" || requested == "cuda";
+  return device == "cpu" && (requested == "auto" || requested == "cpu");
+}
+
 Record validate(Record reply, Kind kind, const std::string& requested, bool ack = false, uint64_t mos_height = 0) {
   if (reply.op == "ERROR") {
     reply.check("ERROR", {"reason"});
@@ -183,11 +191,8 @@ Record validate(Record reply, Kind kind, const std::string& requested, bool ack 
     const auto* asset = kind == Kind::Simple ? "backbone" : kind == Kind::Chipqa ? "scaler" : "profile";
     if (kind == Kind::Cvvdp) reply.check("LOADED", {"device", "fallback", "revision", "rss", "allocated", "reserved"});
     else reply.check("LOADED", {"device", "fallback", "revision", "checkpoint", asset, "rss", "allocated", "reserved"});
-    const auto& device = reply.get("device");
     require(reply.get("fallback").size() <= 80, "invalid fallback reason");
-    require((device == "cpu" || device == "cuda") &&
-            (requested == "auto" || requested == device || (requested == "gpu" && device == "cuda")),
-            "unexpected learned device");
+    require(matches_device(requested, reply), "unexpected learned device");
     for (const auto* key : {"revision", "checkpoint", asset}) {
       if (kind == Kind::Cvvdp && std::string(key) != "revision") continue;
       const auto& hash = reply.get(key);
@@ -273,15 +278,14 @@ FrameModel::FrameModel(Kind kind) : kind_(kind) {
 
 Record FrameModel::activate(const std::string& requested, int threads) {
   current_ = nullptr;
-  if (requested != "cpu" && requested != "cuda" && requested != "gpu" && requested != "auto")
+  if (requested != "cpu" && requested != "cuda" && requested != "mps" && requested != "gpu" && requested != "auto")
     return error("unsupported-device");
   if (!configured()) return error(setup_error_);
 
-  for (auto* candidate : {&cuda_, &cpu_}) {
-    if (!candidate->pipe) continue;
-    const auto& device = candidate->info.get("device");
-    if (requested != device && !(requested == "gpu" && device == "cuda") &&
-        !(requested == "auto" && (device == "cuda" || candidate->info.get("fallback") != "none"))) continue;
+  for (auto* candidate : {&cuda_, &cpu_, &mps_}) {
+    if (!candidate->pipe || !matches_device(requested, candidate->info)) continue;
+    // A forced CPU load may not have probed CUDA yet.
+    if (requested == "auto" && candidate == &cpu_ && candidate->info.get("fallback") == "none") continue;
     if (candidate->pipe->deadline(0)) {
       current_ = candidate;
       auto reply = current_->info;
@@ -300,7 +304,8 @@ Record FrameModel::activate(const std::string& requested, int threads) {
     if (info.op == "ERROR") return info;
     if (!pipe->deadline(0)) return error("load-timeout");
     info.fields["warm"] = "no";
-    current_ = info.get("device") == "cuda" ? &cuda_ : &cpu_;
+    const auto& device = info.get("device");
+    current_ = device == "mps" ? &mps_ : device == "cuda" ? &cuda_ : &cpu_;
     *current_ = {std::move(pipe), info};
     if (requested != "auto") info.fields["fallback"] = "none";
     return info;

@@ -1,11 +1,13 @@
 """No Torch install or hardware required for policy tests."""
+import os
 from pathlib import Path
 import sys
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
-from pixvqa_device import DeviceError, available_devices, device_record, resolve_device
+from pixvqa_device import DeviceError, available_devices, device_record, resolve_device, resolve_frame_device
 
 
 def runtime(cuda=False, mps=False):
@@ -17,6 +19,22 @@ def runtime(cuda=False, mps=False):
 
 
 class DeviceTests(unittest.TestCase):
+    @patch.dict(os.environ, PYTORCH_ENABLE_MPS_FALLBACK="0")
+    def test_mps_is_explicit_only_for_frame_models(self):
+        mac = runtime(mps=True)
+        self.assertEqual(resolve_frame_device("mps", mac), "mps")
+        self.assertEqual(resolve_frame_device("auto", mac), "cpu")
+        self.assertEqual(resolve_frame_device("auto", runtime(cuda=True, mps=True)), "cuda")
+        with self.assertRaises(DeviceError):
+            resolve_frame_device("gpu", mac)
+        with self.assertRaises(DeviceError):
+            resolve_frame_device("mps", runtime(cuda=True))
+        with self.assertRaises(DeviceError):
+            resolve_device("mps", mac)  # file adapter
+        with patch.dict(os.environ, PYTORCH_ENABLE_MPS_FALLBACK="1"):
+            with self.assertRaises(DeviceError):
+                resolve_frame_device("mps", mac)
+
     def test_explicit_accelerators_never_choose_cpu(self):
         for req in ("cuda", "gpu", "mps"):
             with self.assertRaises(DeviceError):

@@ -22,7 +22,7 @@ from pixvqa_frame import failure, memory, read_rgb, run
 class Scorer:
     def __init__(self, repository, checkpoint, profile, requested, threads):
         from pixvqa_cvqahdr import adapter
-        from pixvqa_device import resolve_device
+        from pixvqa_device import resolve_frame_device
 
         try:
             self.assets = adapter.inspect_assets(repository, checkpoint, profile, pinned=True)
@@ -40,13 +40,11 @@ class Scorer:
         module, official = adapter.import_official(repository)
         self.logistic = official.logistic_func
         self.transform = adapter.FrameTransform()
-        # MPS needs cross-device qualification on real hardware before opt-in.
-        qualified = ("cpu", "cuda")
-        selected = resolve_device(requested, torch, qualified=qualified)
+        selected = resolve_frame_device(requested, torch)
         # Cache the reason an automatic request could reuse this CPU model,
         # even if the first request forced CPU. Explicit jobs omit it on FIPC.
         self.fallback = "none"
-        if selected == "cpu" and (requested == "auto" or resolve_device("auto", torch, qualified=qualified) == "cpu"):
+        if selected == "cpu" and (requested == "auto" or resolve_frame_device("auto", torch) == "cpu"):
             self.fallback = "no-accelerator"
 
         def probe(name):
@@ -88,7 +86,9 @@ class Scorer:
         # Always [batch=1, time=1, C, H, W]. This also keeps single-sided
         # and paired requests on exactly the same FP32 kernels.
         batch = tensor[None, None].to(self.device)
-        _, raw, samples, parity = forward_with_samples(self.model, batch, torch)
+        outputs, raw, samples, parity = forward_with_samples(self.model, batch, torch)
+        if outputs[0].device != batch.device:
+            raise RuntimeError("CVQA output device mismatch")
         if not parity or samples != [raw]:
             raise RuntimeError("single-frame quality1 disagrees with model pooling")
         value, = calibrate(samples, self.calibration, self.logistic)

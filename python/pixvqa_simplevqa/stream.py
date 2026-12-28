@@ -97,17 +97,16 @@ def image_transforms():
 
 class Model:
     def __init__(self, repository, checkpoint, requested, threads):
-        from pixvqa_device import resolve_device
+        from pixvqa_device import resolve_frame_device
         from pixvqa_frame import failure
         import torch
 
         torch.set_num_threads(threads or min(8, os.cpu_count() or 1))
         self.demo, self.motion, self.regressor = adapter.frame_models(repository, checkpoint)
         self.spatial_transform, self.motion_transform = image_transforms()
-        qualified = ("cpu", "cuda")
-        selected = resolve_device(requested, torch, qualified=qualified)
+        selected = resolve_frame_device(requested, torch)
         self.fallback = "none"
-        if selected == "cpu" and resolve_device("auto", torch, qualified=qualified) == "cpu":
+        if selected == "cpu" and resolve_frame_device("auto", torch) == "cpu":
             self.fallback = "no-accelerator"
         try:
             self._probe(selected)
@@ -142,6 +141,8 @@ class Model:
             clip = torch.stack(frames).unsqueeze(0).permute(0, 2, 1, 3, 4)
             pathways = self.demo.pack_pathway_output(clip, self.device)
             slow, fast = self.motion(pathways)
+            if slow.device.type != self.device.type or fast.device.type != self.device.type:
+                raise RuntimeError("SlowFast output device mismatch")
             return torch.cat([slow.squeeze(), fast.squeeze()]).cpu()
 
     def regress(self, batch):
@@ -159,6 +160,8 @@ class Model:
             finally:
                 hook.remove()
             tensor, = logits
+            if tensor.device.type != self.device.type:
+                raise RuntimeError("SimpleVQA output device mismatch")
             if tensor.shape != (len(batch), 1) or tensor.dtype != torch.float32:
                 raise RuntimeError("unexpected SimpleVQA regression shape or precision")
             return tensor.flatten().cpu().tolist()
