@@ -536,9 +536,10 @@ def cli_cases(s: Suite) -> None:
         else:
             ok("simplevqa-unnecessary-reference-ignored")
 
-    proc = s.run(["--metrics", "simplevqa", "--qcs", "-t", str(s.dist_mp4), *s.sv()])
-    if expect("svqa-qcs", proc, 2, needles=["--qcs has no QCS-eligible metrics"]):
-        ok("simplevqa-alone-qcs-rejected")
+    for selection in ("simplevqa", "simplevqa,cambi"):
+        proc = s.run(["--metrics", selection, "--qcs", "-t", str(s.dist_mp4), *s.sv()])
+        if expect(f"{selection}-qcs", proc, 2, needles=["--qcs has no QCS-eligible metrics"]):
+            ok(f"{selection}-qcs-rejected")
 
     proc = s.run(["--metrics", "simplevqa,cvvdp", "--qcs", "-r", str(s.a_mp4),
                   "-t", str(s.b_mp4), *s.sv(), *s.cvvdp()], PIXVQA_QCS_TRACE="1")

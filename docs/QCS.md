@@ -50,7 +50,16 @@ bounds, QCS as a percentage equals 25 times the mean prediction minus 25.
 
 ## Usage
 
-For the file CLI, enable QCS with `--qcs`. Override a default interval with `--qcs-range metric=lower:upper`. `--qcs-range` requires `--qcs`. Several intervals may be comma-separated in one option, and the option may be repeated. The two forms can be combined. Naming one metric again with a different interval is an error; the same interval is unchanged. Every selected native metric receives a QCS value, whether that metric runs on the CPU or the GPU. `cvvdp` receives one from its per-frame JOD-equivalent sequence and `cvqa-hdr-nr` from its sampled frames.
+For the file CLI, enable QCS with `--qcs`. Native full-reference metrics
+support QCS on CPU and GPU. ColorVideoVDP uses per-frame JOD-equivalent
+scores and CVQA-HDR-NR uses sampled frames. The file CLI skips CAMBI,
+SimpleVQA and HDR-ChipQA when computing QCS. Include at least one
+eligible metric in the selection.
+
+Override a default interval with `--qcs-range metric=lower:upper` and
+`--qcs`. Use the same names as in `--metrics` and choose a lower bound
+below the upper bound. Each metric can have only one distinct interval.
+
 ```bash
 pixvqa --metrics psnr,vmaf \
   --hdr-transfer sdr --model model/vmaf_v1.0.16_3d0h.json \
@@ -58,9 +67,10 @@ pixvqa --metrics psnr,vmaf \
   -r samples/ref_hevc.mp4 \
   -t samples/dist_hevc.mp4
 ```
-Repeating the option is equivalent: `--qcs-range psnr=40:55 --qcs-range vmaf=30:100`.
 
-QCS is computed independently for each **QCS-eligible** selected metric. The name in `--qcs-range` is the `--metrics` name, and the bounds must satisfy lower < upper. Identical PSNR is printed `999.99`, identical XPSNR is printed `inf`, and identical PU21-PSNR is printed `999.99`. All three still count in QCS. `simplevqa` and `hdr-chipqa` are pooled-video NR metrics and emit no QCS line; they may run together with eligible metrics (including metric groups) while `--qcs` applies to the rest. `--qcs` alone with only `simplevqa` or only `hdr-chipqa` selected is rejected at setup.
+You can also repeat the option as `--qcs-range psnr=40:55 --qcs-range vmaf=30:100`.
+Identical frames give PSNR and PU21-PSNR of `999.99` and XPSNR of `inf`.
+All three count towards QCS.
 
 ## Reference Implementation
 

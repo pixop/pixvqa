@@ -13,6 +13,7 @@ if(PIXVQA_VMAF)
   include(cmake/PinnedVmaf.cmake)
 endif()
 
+set(FRAME_SOURCES src/frame_ipc.cpp src/frame_metrics.cpp src/frame_model.cpp src/model_pipe.cpp)
 find_package(Threads REQUIRED)
 find_package(Python3 QUIET COMPONENTS Interpreter)
 enable_testing()
@@ -21,26 +22,16 @@ target_include_directories(test_rgb48 PRIVATE include)
 add_test(NAME rgb48 COMMAND test_rgb48 ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/hlg_pq.tsv)
 if(Python3_Interpreter_FOUND)
   add_test(NAME hlg_reference COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/hlg_reference.py)
-  add_test(NAME frame_ipc COMMAND ${CMAKE_COMMAND} -E env "PIXVQA_BIN=$<TARGET_FILE:pixvqa>"
-           "PIXVQA_FRAME_WORKER_ONLY=$<IF:$<BOOL:${PIXVQA_FRAME_WORKER_ONLY}>,ON,OFF>"
-           ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_frame_ipc.py)
-  add_test(NAME frame_ipc_cvqa COMMAND ${CMAKE_COMMAND} -E env "PIXVQA_BIN=$<TARGET_FILE:pixvqa>"
-           ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_frame_ipc_cvqa.py)
-  add_test(NAME frame_simplevqa COMMAND ${CMAKE_COMMAND} -E env "PIXVQA_BIN=$<TARGET_FILE:pixvqa>"
-           ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_frame_simplevqa.py)
-  add_test(NAME frame_perceptual COMMAND ${CMAKE_COMMAND} -E env "PIXVQA_BIN=$<TARGET_FILE:pixvqa>"
-           ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_frame_perceptual.py)
-  add_test(NAME frame_temporal COMMAND ${CMAKE_COMMAND} -E env "PIXVQA_BIN=$<TARGET_FILE:pixvqa>"
-           "PIXVQA_FRAME_WORKER_ONLY=$<IF:$<BOOL:${PIXVQA_FRAME_WORKER_ONLY}>,ON,OFF>"
-           ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_frame_temporal.py)
-  add_test(NAME frame_sequence COMMAND ${CMAKE_COMMAND} -E env "PIXVQA_BIN=$<TARGET_FILE:pixvqa>"
-           "PIXVQA_FRAME_WORKER_ONLY=$<IF:$<BOOL:${PIXVQA_FRAME_WORKER_ONLY}>,ON,OFF>"
-           ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_frame_sequence.py)
+  foreach(test IN ITEMS frame_ipc frame_ipc_cvqa frame_simplevqa frame_perceptual frame_temporal frame_sequence)
+    add_test(NAME ${test} COMMAND ${CMAKE_COMMAND} -E env "PIXVQA_BIN=$<TARGET_FILE:pixvqa>"
+             "PIXVQA_FRAME_WORKER_ONLY=$<IF:$<BOOL:${PIXVQA_FRAME_WORKER_ONLY}>,ON,OFF>"
+             ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_${test}.py)
+  endforeach()
 endif()
 
 if(PIXVQA_FRAME_WORKER_ONLY)
   # Same protocol and scorers on systems without the Unix CLI or x86 SIMD.
-  add_executable(pixvqa src/frame_worker_main.cpp src/frame_ipc.cpp src/frame_metrics.cpp src/frame_model.cpp src/model_pipe.cpp
+  add_executable(pixvqa src/frame_worker_main.cpp ${FRAME_SOURCES}
                  src/hdr.cpp src/pu21.cpp src/xpsnr.cpp
                  src/psnr.cpp src/ssim_ref.cpp src/msssim.cpp src/thread_pool.cpp)
   target_include_directories(pixvqa PRIVATE include)
@@ -92,7 +83,7 @@ set_source_files_properties(src/msssim_avx2.cpp PROPERTIES COMPILE_OPTIONS "-mav
 
 target_link_libraries(pixvqa_core PUBLIC Threads::Threads)
 
-add_executable(pixvqa src/main.cpp src/frame_ipc.cpp src/frame_metrics.cpp src/frame_model.cpp src/model_pipe.cpp)
+add_executable(pixvqa src/main.cpp ${FRAME_SOURCES})
 target_link_libraries(pixvqa PRIVATE pixvqa_core)
 if(PIXVQA_VMAF)
   target_sources(pixvqa PRIVATE src/cambi.cpp)

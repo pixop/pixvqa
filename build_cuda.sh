@@ -29,15 +29,13 @@ CXX="${CXX:-$GCC13/bin/g++}"
 NVCC="${NVCC:-$CUDA_HOME/bin/nvcc}"
 CXXFLAGS="-O3 -Wall -Wextra -std=c++17 -Iinclude -pthread -march=native -DPIXVQA_HAS_CUDA=1"
 LINK_LIBS=""
-srcs=(src/yuv_io.cpp src/psnr.cpp src/ssim_ref.cpp src/msssim.cpp
-      src/thread_pool.cpp src/xpsnr.cpp src/hdr.cpp src/ref_rgb_gamut_clamp.cpp src/pu21.cpp src/metric_resolve.cpp
-      src/cambi_report.cpp src/cambi_live.cpp src/cambi_cuda_params.cpp)
-srcs+=(src/frame_ipc.cpp src/frame_metrics.cpp src/frame_model.cpp src/model_pipe.cpp)
+# shellcheck source=scripts/native_sources.sh
+source "$ROOT/scripts/native_sources.sh"
+srcs=("${PIXVQA_SHARED_SRCS[@]}" src/metric_resolve.cpp src/cambi_cuda_params.cpp)
 if [[ "$PIXVQA_HAS_VMAF" == "1" ]]; then
   echo "libvmaf: enabled (CPU VMAF; no CUDA VMAF)"
   CXXFLAGS+=" -DPIXVQA_HAS_VMAF=1 $PIXVQA_VMAF_CFLAGS"
   LINK_LIBS="$PIXVQA_VMAF_LIBS"
-  srcs+=(src/vmaf.cpp src/cambi.cpp)
 else
   echo "libvmaf: disabled (optional). Run: bash scripts/build_libvmaf.sh"
 fi

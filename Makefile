@@ -59,9 +59,11 @@ install:
 	test -x "$(ROOT)/build/$$VARIANT/pixvqa" || (echo "Missing build/$$VARIANT/pixvqa; run make $$VARIANT first" >&2; exit 1); \
 	PREFIX="$(PREFIX)" PIXVQA_BIN="$(ROOT)/build/$$VARIANT/pixvqa" bash scripts/install.sh
 
+CONFIG_DEPS := config-force scripts/make_config.sh scripts/deps_layout.sh scripts/libvmaf_flags.sh scripts/native_sources.sh Makefile
+
 # --- cpu ---
 
-build/cpu/config.mk: config-force scripts/make_config.sh scripts/deps_layout.sh scripts/libvmaf_flags.sh Makefile
+build/cpu/config.mk: $(CONFIG_DEPS)
 	@mkdir -p $(@D)
 	@scripts/make_config.sh cpu > $@.tmp || { rm -f $@.tmp; exit 1; }
 	@if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv -f $@.tmp $@; fi
@@ -119,7 +121,7 @@ test-cpu: build/cpu/pixvqa build/cpu/selftest build/cpu/test_rgb48
 
 # --- swdec ---
 
-build/swdec/config.mk: config-force scripts/make_config.sh scripts/deps_layout.sh scripts/libvmaf_flags.sh Makefile
+build/swdec/config.mk: $(CONFIG_DEPS)
 	@mkdir -p $(@D)
 	@scripts/make_config.sh swdec > $@.tmp || { rm -f $@.tmp; exit 1; }
 	@if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv -f $@.tmp $@; fi
@@ -154,7 +156,7 @@ build/swdec/pixvqa: build/swdec/config.mk build/swdec/main.o $(SWDEC_LIB_OBJS) $
 
 # --- cuda (objects reused by full) ---
 
-build/cuda/config.mk: config-force scripts/make_config.sh scripts/deps_layout.sh scripts/libvmaf_flags.sh Makefile
+build/cuda/config.mk: $(CONFIG_DEPS)
 	@mkdir -p $(@D)
 	@scripts/make_config.sh cuda > $@.tmp || { rm -f $@.tmp; exit 1; }
 	@if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv -f $@.tmp $@; fi
@@ -176,7 +178,6 @@ build/cuda/gcc13_host.stamp: build/cuda/config.mk
 
 CUDA_SIMD_OBJ := build/cuda/ssim_simd.o build/cuda/msssim_avx2.o
 CUDA_NV_OBJ := build/cuda/cuda_metrics.o build/cuda/cuda_pu21.o build/cuda/cuda_cambi.o
-FULL_CUDA_EXTRA_OBJS := build/cuda/hdr.o build/cuda/ref_rgb_gamut_clamp.o build/cuda/pu21.o build/cuda/ssim_ref.o build/cuda/msssim.o
 
 build/cuda/%.o: $(ROOT)/src/%.cpp build/cuda/config.mk | build/cuda
 	$(CUDA_CXX) $(CUDA_CXXFLAGS) $(DEPFLAGS) -c $< -o $@
@@ -227,7 +228,7 @@ build/cuda/pixvqa: build/cuda/config.mk build/cuda/main.o $(CUDA_LIB_OBJS) $(CUD
 
 # --- full ---
 
-build/full/config.mk: config-force scripts/make_config.sh scripts/deps_layout.sh scripts/libvmaf_flags.sh Makefile
+build/full/config.mk: $(CONFIG_DEPS)
 	@mkdir -p $(@D)
 	@scripts/make_config.sh full > $@.tmp || { rm -f $@.tmp; exit 1; }
 	@if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv -f $@.tmp $@; fi
@@ -248,11 +249,9 @@ build/full/metric_resolve.o: $(ROOT)/src/metric_resolve.cpp build/full/config.mk
 
 -include build/full/main.d build/full/decode.d build/full/metric_resolve.d
 
-FULL_LINK_OBJS = build/full/main.o build/full/decode.o build/full/metric_resolve.o build/cuda/frame_ipc.o build/cuda/frame_metrics.o build/cuda/frame_model.o build/cuda/model_pipe.o \
-	build/cuda/yuv_io.o build/cuda/psnr.o build/cuda/thread_pool.o build/cuda/xpsnr.o \
-	build/cuda/cambi_cuda_params.o build/cuda/cambi_report.o build/cuda/cambi_live.o \
-	$(FULL_CUDA_EXTRA_OBJS) $(CUDA_SIMD_OBJ) $(CUDA_NV_OBJ) \
-	$(filter build/cuda/vmaf.o build/cuda/cambi.o,$(CUDA_LIB_OBJS))
+# Only the decoder, entry point and metric resolver need the full FFmpeg flags.
+FULL_LINK_OBJS = build/full/main.o build/full/decode.o build/full/metric_resolve.o \
+	$(filter-out build/cuda/metric_resolve.o,$(CUDA_LIB_OBJS)) $(CUDA_SIMD_OBJ) $(CUDA_NV_OBJ)
 
 full: build/full/pixvqa
 

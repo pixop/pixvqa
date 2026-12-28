@@ -1072,9 +1072,13 @@ bool native_selected(const Options& opt) {
   return native_fr_selected(opt) || opt.enable_cambi;
 }
 
-bool qcs_eligible_selected(const Options& opt, const CvvdpOptions& cvvdp,
-                           const CvqaHdrNrOptions& cvqahdr) {
-  return native_fr_selected(opt) || cvvdp.selected || cvqahdr.selected;
+bool validate_qcs_selection(const Options& opt, const CvvdpOptions& cvvdp,
+                            const CvqaHdrNrOptions& cvqahdr) {
+  if (!opt.enable_qcs || native_fr_selected(opt) || cvvdp.selected || cvqahdr.selected) return true;
+  std::fprintf(stderr,
+               "pixvqa: --qcs has no QCS-eligible metrics selected "
+               "(file mode excludes CAMBI, SimpleVQA and HDR-ChipQA)\n");
+  return false;
 }
 
 std::vector<const MetricCaps*> selected_metric_caps(const Options& opt, const CvvdpOptions& cvvdp,
@@ -1445,6 +1449,7 @@ int validate_cambi_metadata(const HdrSide& hdr, const Options& opt) {
   return 0;
 }
 
+#ifdef PIXVQA_HAS_VMAF
 int validate_cambi_transfer(Options& opt, const SideSpec& test) {
   const auto full_cs = [](const std::string& cs) {
     return !cs.empty() && cs.back() == 'f';
@@ -1507,6 +1512,7 @@ int validate_cambi_transfer(Options& opt, const SideSpec& test) {
   }
   return 0;
 }
+#endif
 
 bool assign_hdr_chipqa_value(std::string& field, const char* flag, const std::string& value) {
   if (!field.empty() && field != value) {
@@ -4378,12 +4384,7 @@ int run_cli(int argc, char** argv) {
       std::fprintf(stderr, "pixvqa: --qcs-range requires --qcs\n");
       return 2;
     }
-    if (opt.enable_qcs && !qcs_eligible_selected(opt, cvvdp, cvqahdr)) {
-      std::fprintf(stderr,
-                   "pixvqa: --qcs has no QCS-eligible metrics selected "
-                   "(simplevqa and hdr-chipqa report only pooled scores, see docs/QCS.md)\n");
-      return 2;
-    }
+    if (!validate_qcs_selection(opt, cvvdp, cvqahdr)) return 2;
     if (opt.test_path.empty()) {
       std::fprintf(stderr, "pixvqa: -t <distorted> is required\n");
       return 2;
@@ -4537,12 +4538,7 @@ int run_cli(int argc, char** argv) {
                  "pu21-psnr, pu21-ssim, pu21-msssim, learned metrics)\n");
     return 2;
   }
-  if (opt.enable_qcs && !qcs_eligible_selected(opt, cvvdp, cvqahdr)) {
-    std::fprintf(stderr,
-                 "pixvqa: --qcs has no QCS-eligible metrics selected "
-                 "(cambi and pooled-only learned metrics do not contribute; see docs/QCS.md)\n");
-    return 2;
-  }
+  if (!validate_qcs_selection(opt, cvvdp, cvqahdr)) return 2;
   if (opt.enable_cambi) {
 #ifndef PIXVQA_HAS_VMAF
     std::fprintf(stderr,
