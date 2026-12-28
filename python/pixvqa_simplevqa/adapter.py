@@ -63,9 +63,8 @@ _CPU_OVERLAY_NEW_BLOCK = """    model = UGC_BVQA_model.resnet50(pretrained=False
     model = model.to(device=device)"""
 # The official demo leaves SlowFast in training mode while calling eval() only
 # on the spatial regressor. Disable stochastic/training-time behavior in both.
-# Opt-in reproducibility probe. Staged upstream files run in their own Python
-# interpreter and therefore must configure CUDA determinism inside that process.
-# The setting is deliberately not on by default pending GPU/backend validation.
+# The staged file adapter and the frame worker run in separate interpreters.
+# Both need the same deterministic FP32 policy before their first forward pass.
 _SIMPLEVQA_DETERMINISM_HELPER = '''
 def _pixvqa_deterministic_inference():
     import os as _os
@@ -79,6 +78,16 @@ def _pixvqa_deterministic_inference():
     _random.seed(0)
     _numpy.random.seed(0)
     torch.manual_seed(0)
+    # Deterministic convolutions may still use TF32. Its lower precision
+    # changes the pooled score when a stream splits a long regression batch.
+    if torch.version.cuda is not None:
+        conv = getattr(torch.backends.cudnn, "conv", None)
+        if hasattr(conv, "fp32_precision") and hasattr(torch.backends.cuda.matmul, "fp32_precision"):
+            torch.backends.cuda.matmul.fp32_precision = "ieee"
+            conv.fp32_precision = "ieee"
+        else:
+            torch.backends.cuda.matmul.allow_tf32 = False
+            torch.backends.cudnn.allow_tf32 = False
     torch.backends.cudnn.benchmark = False
     torch.backends.cudnn.deterministic = True
     torch.use_deterministic_algorithms(True)
