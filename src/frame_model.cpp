@@ -178,14 +178,6 @@ const char* device_name(FrameDevice device) {
   throw std::invalid_argument("unsupported device");
 }
 
-// MPS is opt-in. Neither auto nor the CUDA alias gpu may bind an MPS session.
-bool matches_device(FrameDevice requested, const Record& info) {
-  const auto& device = info.get("device");
-  if (device == "mps") return requested == FrameDevice::Mps && info.get("fallback") == "none";
-  if (device == "cuda") return requested == FrameDevice::Auto || requested == FrameDevice::Cuda;
-  return device == "cpu" && (requested == FrameDevice::Auto || requested == FrameDevice::Cpu);
-}
-
 bool backend_error(const Record& reply) {
   if (reply.op != "ERROR") return false;
   reply.check("ERROR", {"reason"});
@@ -195,17 +187,10 @@ bool backend_error(const Record& reply) {
 
 Record validate_load(Record reply, Kind kind, FrameDevice requested) {
   if (backend_error(reply)) return reply;
-  const auto* asset = kind == Kind::Simple ? "backbone" : kind == Kind::Chipqa ? "scaler" : "profile";
-  if (kind == Kind::Cvvdp) reply.check("LOADED", {"device", "fallback", "revision", "rss", "allocated", "reserved"});
+  const auto* asset = fipc::model_asset(model_name(kind));
+  if (!asset) reply.check("LOADED", {"device", "fallback", "revision", "rss", "allocated", "reserved"});
   else reply.check("LOADED", {"device", "fallback", "revision", "checkpoint", asset, "rss", "allocated", "reserved"});
-  require(reply.get("fallback").size() <= 80, "invalid fallback reason");
-  require(matches_device(requested, reply), "unexpected learned device");
-  for (const auto* key : {"revision", "checkpoint", asset}) {
-    if (kind == Kind::Cvvdp && std::string(key) != "revision") continue;
-    const auto& hash = reply.get(key);
-    require(hash.size() == (std::string(key) == "revision" ? 40 : 64) &&
-            hash.find_first_not_of("0123456789abcdef") == std::string::npos, "invalid model identifier");
-  }
+  fipc::check_model(reply, model_name(kind), device_name(requested));
   memory(reply);
   return reply;
 }
@@ -231,9 +216,7 @@ Record validate_value(Record reply, Kind kind, uint64_t mos_height = 0) {
     double estimate;
     input >> std::noskipws >> estimate;
     // Preserve a valid CVQA pool if the optional calibration is damaged.
-    if (!(input && input.eof() && estimate >= 1 && estimate <= 5 &&
-          reply.get("mos-method") == fipc::cvqa_mos_method(mos_height) &&
-          reply.get("mos-version") != "none" && reply.get("mos-version").size() <= 96)) {
+    if (!(input && input.eof() && fipc::valid_mos(reply, mos_height, estimate))) {
       for (const auto* key : {"estimated-mos", "mos-method", "mos-version"}) reply.fields.erase(key);
     }
   }
@@ -310,7 +293,7 @@ Record FrameModel::activate(FrameDevice requested, int threads) {
   if (!configured()) return error(setup_error_);
 
   for (auto* candidate : {&cuda_, &cpu_, &mps_}) {
-    if (!candidate->pipe || !matches_device(requested, candidate->info)) continue;
+    if (!candidate->pipe || !fipc::matches_device(device_name(requested), candidate->info)) continue;
     if (requested == FrameDevice::Auto && !candidate->auto_reuse) continue;
     if (!candidate->pipe->deadline(0)) continue;
     const bool changed = candidate->threads != threads;

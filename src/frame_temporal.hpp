@@ -3,6 +3,7 @@
 #include "frame_metrics.hpp"
 #include "frame_model.hpp"
 #include "pixvqa/cpu_dispatch.hpp"
+#include "pixvqa/fipc_sequence.hpp"
 #include "pixvqa/xpsnr.hpp"
 #include "vmaf_auto.hpp"
 
@@ -108,7 +109,8 @@ class FrameTemporal {
         std::istringstream input(result.get("value"));
         input.imbue(std::locale::classic());
         input >> pooled;
-        fipc::require(input && input.eof() && pooled <= 10, "invalid ColorVideoVDP JOD");
+        fipc::require(input && input.eof(), "invalid ColorVideoVDP JOD");
+        if (count == 1 && pooled != scores_.front()) error = "pool-mismatch";
       } else if (!is_vmaf_) {
         const auto result = xpsnr_.summary();
         pooled = result.score.avg;
@@ -144,8 +146,14 @@ class FrameTemporal {
   TemporalInput input() const { return is_vmaf_ ? TemporalInput::Display420 : TemporalInput::Signal; }
 
   bool valid(double value) const {
-    if (cvvdp_) return std::isfinite(value) && value <= 10;
-    return std::isfinite(value) || (!is_vmaf_ && std::isinf(value) && value > 0);
+    if (cvvdp_) return fipc::contract("cvvdp").accepts(value);
+#ifdef PIXVQA_HAS_VMAF
+    if (is_vmaf_) {
+      const auto& m = vmaf_.meta();
+      return std::isfinite(value) && (!m.score_clip_known || (value >= m.score_clip_lo && value <= m.score_clip_hi));
+    }
+#endif
+    return std::isfinite(value) || value == std::numeric_limits<double>::infinity();
   }
 
   void fail(const std::exception& e) {

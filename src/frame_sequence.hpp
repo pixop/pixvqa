@@ -30,24 +30,24 @@ class FrameSequence {
     std::string name, side;
     Pool pool;
     QcsAccum qcs;
-    bool psnr = false;
+    bool psnr = false, lower_is_better = false;
     double sum = 0, minimum = 0, maximum = 0;
     uint64_t samples = 0, worst = 0;
     std::vector<float> raw;
 
     Metric(const std::string& metric, const std::string& role, fipc::Bounds bounds)
         : name(metric), side(role), qcs{bounds.first, bounds.second},
-          psnr(name == "psnr" || name == "pu21-psnr") {}
+          psnr(name == "psnr" || name == "pu21-psnr"), lower_is_better(fipc::contract(name).lower_is_better()) {}
 
     void add(uint64_t index, double score) {
       if (std::isnan(score)) return;
       // Banding increases with CAMBI. Preserve the true numerical minimum
       // and the first worst frame, even when they are different samples.
-      if (!samples || (name == "cambi" ? score > maximum : score < minimum)) worst = index;
+      if (!samples || (lower_is_better ? score > maximum : score < minimum)) worst = index;
       if (!samples || score < minimum) minimum = score;
       if (!samples || score > maximum) maximum = score;
       ++samples;
-      if (name != "cambi") qcs.add(score);
+      if (qcs.lower < qcs.upper) qcs.add(score);
       // One geometry and peak for the entire job. Pool normalized MSE
       // before converting back to dB. A perfect frame contributes zero.
       sum += psnr ? std::pow(10.0, -score / 10.0) : score;
@@ -171,15 +171,15 @@ class FrameSequence {
     } else {
       reason = "no-valid-samples";
     }
-    const bool banding = m.name == "cambi";
-    const std::string why = banding ? "not-applicable" : !enabled_ ? "disabled" : reason != "none" ? reason :
+    const bool applicable = fipc::supports_qcs(m.name, trace_simple);
+    const std::string why = !applicable ? "not-applicable" : !enabled_ ? "disabled" : reason != "none" ? reason :
                             !cadence_.empty() ? cadence_ : n < 2 ? "need-two-samples" : "none";
     std::vector<fipc::Field> fields{
         {"id", id}, {"metric", m.name}, {"side", m.side}, {"samples", std::to_string(n)},
         {"excluded", std::to_string(expected - n)}, {"value", value}, {"raw", m.pool.raw}, {"reason", reason},
         {"minimum", n ? fipc::decimal(m.minimum) : "none"}, {"worst-index", n ? std::to_string(m.worst) : "none"},
         {"qcs", why == "none" ? fipc::decimal(m.qcs.percent()) : "none"}, {"qcs-reason", why},
-        {"lower", banding ? "none" : fipc::decimal(m.qcs.lower)}, {"upper", banding ? "none" : fipc::decimal(m.qcs.upper)}};
+        {"lower", applicable ? fipc::decimal(m.qcs.lower) : "none"}, {"upper", applicable ? fipc::decimal(m.qcs.upper) : "none"}};
     fields.insert(fields.end(), m.pool.metadata.begin(), m.pool.metadata.end());
     return {std::move(fields), reason != "none"};
   }

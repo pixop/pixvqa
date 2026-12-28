@@ -266,6 +266,12 @@ repository = 'repo'
             self.assertEqual(len(records(result, "SKIP")), 3)
             self.assertEqual(len(records(result, "SCORE", "pu21-psnr")), 5)
             self.assertEqual(result[-1]["status"], "partial")
+        with Worker(self.config) as w:
+            # The mock returns 9 for its single frame and 6.25 for the pool.
+            result = sequence(w, 64, 64, 1, image, metrics="cvvdp,pu21-psnr")
+            self.assertEqual(records(result, "ERROR", "cvvdp")[0]["reason"], "pool-mismatch")
+            self.assertEqual(len(records(result, "SCORE", "pu21-psnr")), 1)
+            self.assertEqual(result[-1]["status"], "partial")
         with Worker(self.config, TEST_BAD_TRACE="1") as w:
             result = sequence(w, 64, 64, 3, image, metrics="cvvdp,pu21-psnr")
             self.assertEqual(len(records(result, "ERROR", "cvvdp")), 3)

@@ -254,6 +254,17 @@ class Simple(unittest.TestCase):
             r = sequence(w, 12, 12, 192, image, mode="capture", cancel=105, **self.opts)
             self.assertEqual(r[-1]["status"], "cancelled")
             self.assertFalse(any(s["op"] == "POOLED" for s in r))
+
+            # Discard both the completed window and the unfinished one.
+            opts = dict(self.opts, simple_step=32, qcs="on", sides="right")
+            aborted = sequence(w, 12, 12, 64, image, cancel=33, **opts)
+            self.assertEqual(aborted[-1]["status"], "cancelled")
+            self.assertFalse(any(s["op"] in ("SUMMARY", "SCORE") for s in aborted))
+            retry = sequence(w, 12, 12, 64, image, **opts)
+            self.assertEqual(retry[0]["warm"], "yes")
+            self.assertEqual([s["index"] for s in retry if s["op"] == "SCORE"], ["0", "32"])
+            self.assertEqual((float(retry[-2]["value"]), float(retry[-2]["qcs"])), (3, 50))
+
             for mode in ("buffer", "capture"):
                 for n in (8, 9):
                     r = sequence(w, 12, 12, n*24, image, mode=mode, **self.opts)

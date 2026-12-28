@@ -226,9 +226,9 @@ JobRequest parse_begin(const Record& begin) {
 }
 
 std::string rejection(const std::string& metric, const JobRequest& job) {
-  if (fipc::deferred(metric) && !job.deferred) return "unsupported-metric";
-  if ((metric == simple || metric == chip) && job.deferred) return "requires-sequence";
-  if (!fipc::sequence_metric(metric) || metric == cvqa) return "unsupported-metric";
+  const auto* contract = fipc::find_metric(metric);
+  if (!contract || (contract->deferred() && !job.deferred)) return "unsupported-metric";
+  if (contract->independent()) return contract->sequence_only() && job.deferred ? "requires-sequence" : "unsupported-metric";
   if (job.device == FrameDevice::Unsupported) return "unsupported-device";
   if (job.device != FrameDevice::Auto && job.device != FrameDevice::Cpu) {
     const bool learned = job.want_cvqa || job.want_simple || job.want_chip || (job.deferred && job.selected("cvvdp"));
@@ -252,23 +252,25 @@ std::string rejection(const std::string& metric, const JobRequest& job) {
     if (job.depth == 8 && ((width % 2) || (height % 2))) return "requires-even-dimensions";
     return {};
   }
+  const bool similarity = contract->scale == fipc::MetricContract::Similarity;
   if (job.depth == 8) {
     if ((width % 2) || (height % 2)) return "requires-even-dimensions";
-    if (metric != "psnr" && (width < 22 || height < 22)) return "requires-22x22";
-  } else if (!fipc::psnr_metric(metric) && (width < 11 || height < 11)) {
+    if (similarity && (width < 22 || height < 22)) return "requires-22x22";
+  } else if (similarity && (width < 11 || height < 11)) {
     return "requires-11x11";
   }
   return {};
 }
 
 std::string score_value(double value, const std::string& metric) {
-  if (fipc::psnr_metric(metric) && value == std::numeric_limits<double>::infinity()) return "inf";
-  if (!std::isfinite(value)) throw std::runtime_error("nonfinite metric");
+  const auto& contract = fipc::contract(metric);
+  if (contract.allows_perfect() && value == std::numeric_limits<double>::infinity()) return "inf";
+  if (!contract.accepts(value)) throw std::runtime_error("invalid metric score");
   return fipc::decimal(value);
 }
 
 void loaded(const std::string& id, const Record& info, const std::string& metric = cvqa) {
-  const auto* asset = metric == simple ? "backbone" : metric == chip ? "scaler" : "profile";
+  const auto* asset = fipc::model_asset(metric);
   send("LOADED", {{"id", id}, {"metric", metric}, {"device", info.get("device")}, {"warm", info.get("warm")},
                   {"fallback", info.get("fallback")}, {"revision", info.get("revision")},
                   {"checkpoint", info.get("checkpoint")}, {asset, info.get(asset)},
@@ -949,15 +951,14 @@ int run_frame_worker(const char* version, const char* build) {
     if (spatial.configured()) configured.push_back(simple);
     if (perceptual.configured()) configured.push_back("cvvdp");
     if (chips.left.configured()) configured.push_back(chip);
-    const std::vector<std::string> available = {
-        "psnr", "ssim", "msssim", "pu21-psnr", "pu21-ssim", "pu21-msssim", cvqa, "xpsnr",
-#ifdef PIXVQA_HAS_VMAF
-        "vmaf", cambi,
+    std::vector<std::string> available, eligible;
+    for (const auto& metric : fipc::metric_contracts()) {
+#ifndef PIXVQA_HAS_VMAF
+      if (std::string(metric.name) == "vmaf" || cambi == metric.name) continue;
 #endif
-        simple, "cvvdp", chip};
-    std::vector<std::string> eligible;
-    for (const auto& name : available)
-      if (fipc::supports_qcs(name, true)) eligible.push_back(name);
+      available.emplace_back(metric.name);
+      if (metric.has_qcs_range()) eligible.emplace_back(metric.name);
+    }
     send("READY", {{"minor", "4"}, {"version", version}, {"build", build}, {"formats", "rgb24,rgb48le"},
                    {"modes", "frame,stream,buffer,capture,cvqa-mos,vmaf-distance,chipqa-preload"}, {"max-side", to_string(fipc::max_dimension)},
                    {"max-bytes", to_string(fipc::max_frame_bytes)}, {"max-frames", to_string(fipc::max_frames)},

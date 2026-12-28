@@ -116,6 +116,14 @@ See [input conversion](#input-conversion) for the scoring domains and
   [The shared header](../include/pixvqa/fipc.hpp) defines the limits,
   grammar and integer validation. Use the fixtures to verify client implementations.
 
+[Metric contracts](../include/pixvqa/fipc_sequence.hpp) describe the input
+type, score domain, pooling label and default QCS range for each metric.
+Check `READY` for availability in a particular build. QCS bounds normalize
+scores for consistency analysis and do not limit valid scores. Clients
+should check the job, sample indices and counts, then use the reported
+pool. The worker verifies model identity and model-specific score limits.
+Treat model identifiers as opaque when interpreting scores.
+
 ### Compatibility
 
 The 3.4 worker still accepts 3.0–3.3 requests. Clients should check the
@@ -213,7 +221,9 @@ The model extension below specifies the extra fields for learned jobs.
    last PTS plus its duration, or `unknown` when required timing is absent.
 7. **Cancellation** — At a frame boundary after acceptance or an ACK, send
    `CANCEL id` instead of a frame or END. Expect `DONE` with the consumed
-   count and `status=cancelled`. The next job starts with fresh state.
+   count and `status=cancelled`. Reuse the connection for the next job.
+   The worker clears the job history and can keep loaded models warm.
+   After sending `END`, drain the reply through `DONE` before reuse.
    Never inject a command into an unfinished pixel block. If the exchange
    stalls or is interrupted mid-transfer, terminate and reap that worker
    before retrying with a new one. Send `QUIT` only while idle. It has no
