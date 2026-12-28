@@ -6,25 +6,38 @@ import subprocess
 import sys
 import tempfile
 
-from frame_cvqa import mock_config
+from frame_cvqa import Worker, mock_config
+from frame_sequence import sequence
 from test_frame_simplevqa import mock_simple
 
 
-def main(worker, probe):
+def main(worker, probe, cmake, build, config, vmaf):
     with tempfile.TemporaryDirectory() as tmp:
         base = Path(tmp)
         prefix = base / "PixVQA Å 日本"
         target = prefix / "bin"
-        target.mkdir(parents=True)
-        for binary in (worker, probe):
-            shutil.copy2(binary, target / binary.name)
+        stage = base / "stage"
+        command = [cmake, "--install", build, "--prefix", stage]
+        if config:
+            command.extend(["--config", config])
+        subprocess.run(command, check=True, timeout=60)
+        stage.rename(prefix)
+        share = prefix / "share/pixvqa"
+        assert not (share / "config/learned_metrics.local.toml").exists()
+        assert (share / "config/learned_metrics.example.toml").is_file()
+        for module in ("cvqahdr", "simplevqa", "cvvdp", "hdr_chipqa"):
+            assert (share / f"python/pixvqa_{module}/frame_ipc.py").is_file()
+        assert not list(prefix.rglob("*.pth"))
+        assert len(list((share / "model").rglob("*.json"))) == (16 if vmaf == "ON" else 0)
+        shutil.copy2(probe, target / probe.name)
         cwd = base / "elsewhere"
         for root, contents in ((prefix / "share/pixvqa", "installed"), (cwd, "unexpected")):
-            (root / "model").mkdir(parents=True)
+            (root / "model").mkdir(parents=True, exist_ok=True)
             (root / "model/example.json").write_text(contents)
         (cwd / "config").mkdir()
         (cwd / "config/learned_metrics.local.toml").write_text("unexpected")
         subprocess.run([target / probe.name], cwd=cwd, check=True, timeout=10)
+        version = subprocess.check_output([target / worker.name, "--version"], cwd=cwd, timeout=10).split()[1]
         for name in ("fipc3.golden", "fipc31.golden", "fipc32.golden", "fipc33.golden", "fipc34.golden"):
             fixture = Path(__file__).parent / "fixtures" / name
             request = b"".join((s[2:] + "\n").encode() if s[0] == ">" else bytes.fromhex(s[2:])
@@ -32,14 +45,26 @@ def main(worker, probe):
             result = subprocess.run([target / worker.name, "--frame-ipc-worker"], input=request,
                                     env={**os.environ, "PIXVQA_LEARNED_CONFIG": "none"},
                                     cwd=cwd, stdout=subprocess.PIPE, check=True, timeout=10)
+            ready = result.stdout.splitlines()[0].split()
+            assert b"version=" + version in ready
+            metrics = next(field for field in ready if field.startswith(b"metrics=")).split(b"=")[1].split(b",")
+            assert (b"vmaf" in metrics) == (b"cambi" in metrics) == (vmaf == "ON")
             final = next(s[2:] for s in fixture.read_text().splitlines() if s.startswith("< FIPC/3 DONE "))
             if not result.stdout.endswith((final + "\n").encode()):
                 raise RuntimeError(result.stdout)
 
+        # Exercise the actual model loader after moving to a Unicode path.
+        if vmaf == "ON":
+            black = bytes(1920 * 1080 * 6)
+            with Worker("none", binary=target / worker.name) as process:
+                records = sequence(process, 1920, 1080, 2, lambda i, side: black,
+                                   transfers=("hlg", "pq"), metrics="vmaf", threads=2)
+                assert records[-1]["status"] == "ok", records
+                assert any(r["op"] == "SUMMARY" and r["metric"] == "vmaf" for r in records), records
+
         # Discover both the installed script and the config, despite hostile
         # files with the same names in the media directory.
-        share = prefix / "share/pixvqa"
-        (share / "config").mkdir()
+        (share / "python").rename(share / "real-adapters")
         (share / "python").mkdir()
         mock_config(share / "python")
         mock_simple(share / "python")
@@ -58,4 +83,4 @@ def main(worker, probe):
 
 
 if __name__ == "__main__":
-    main(*(Path(arg).resolve() for arg in sys.argv[1:]))
+    main(Path(sys.argv[1]), Path(sys.argv[2]), *sys.argv[3:])

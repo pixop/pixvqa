@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Qualify FIPC/3.4 on identical YUV against PixVQA and its pinned libvmaf CLI.
 
-Requires NumPy and a CPU build with the pinned HDR dependencies. Use --uhd to
+Requires NumPy and a CPU build with the pinned HDR dependencies. When
+PIXVQA_BIN points at the worker-only package, set PIXVQA_FILE_BIN to a full
+PixVQA CLI with libvmaf. Use --uhd to
 include all four 2160p auto models and --distances for the eight alternates.
 Synthetic RGB tiles keep memory bounded.
 """
@@ -95,7 +97,8 @@ def standalone(directory, model, width, height, depth, fps, hdr, paths, count, a
     reference = [f["metrics"]["vmaf"] for f in lib["frames"]]
     pooled = lib["pooled_metrics"]["vmaf"]["mean"]
     fmt = ["-s", f"{w}x{h}", "-f", f"420p:{depth}"]
-    pix = subprocess.run([str(BIN), "--metrics", "vmaf", "--model", "auto" if automatic else str(model), "--device", "cpu",
+    # A packaged frame-only binary needs a separate file CLI as its reference.
+    pix = subprocess.run([os.environ.get("PIXVQA_FILE_BIN", str(BIN)), "--metrics", "vmaf", "--model", "auto" if automatic else str(model), "--device", "cpu",
                           "--hdr-transfer", "pq" if hdr else "sdr", "--qcs", "--threads", "4",
                           "--fps", f"{fps[0]}/{fps[1]}", "-r", ref, *fmt, "-t", dist, *fmt],
                          capture_output=True, text=True, env={**os.environ, "PIXVQA_QCS_TRACE": "1"})

@@ -57,7 +57,10 @@ make install VARIANT=swdec PREFIX="$PWD"
 
 Replace `swdec` with `cpu` or `full` as appropriate. Building alone does not update `bin/pixvqa`. Bundled model JSON files are installed with the program; VMAF chooses an appropriate model automatically when it can.
 
-For Python-backed metrics, run `bash scripts/install_learned_metrics.sh` after a native installation. The script provisions a private Python 3.12 interpreter when missing, then creates the local learned-metric environment with **PyTorch 2.13.0+cu130** CUDA 13.0 wheels (separate from the **CUDA toolkit 12.8** used for `make full`). HDR-ChipQA uses an additional **Python 3.10 / scikit-learn 1.0.2** inference venv. **Existing learned environments are not upgraded in place** — version mismatches refuse reuse; point `PIXVQA_LEARNED_ENV_DIR` at a new absolute path. Pretrained third-party model assets still require manual configuration. See [Learned Metrics](LEARNED_METRICS.md). For usage, see [CLI Usage](CLI_USAGE.md).
+For Python-backed metrics, see [Learned Metrics](LEARNED_METRICS.md#install)
+for the CPU and CUDA profiles. For a separate, relocatable IPC binary,
+see [Packaging a standalone worker](FRAME_IPC.md#packaging-a-standalone-worker).
+For file scoring, see [CLI Usage](CLI_USAGE.md).
 
 ## Rebuilding an Existing Installation
 

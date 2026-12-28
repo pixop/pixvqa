@@ -758,13 +758,35 @@ files under `share/pixvqa/model`. Use a source-tree build under
 The default portable build retains XPSNR and omits VMAF and CAMBI
 from `READY metrics`.
 
+### Packaging a standalone worker
+
+Pass `-DPIXVQA_WORKER_VERSION="$(bash scripts/version.sh)"` when configuring
+a release build from Git. On a host without Bash, pass the matching version
+string directly. After CTest passes, run the following command.
+
+```sh
+cmake --build build/portable --config Release --target package
+```
+
+The build directory contains a tarball (ZIP on Windows) and a SHA-256
+checksum. Verify the checksum, extract into a new directory and follow the
+[worker instructions](FRAME_WORKER.md). Each package includes the Python
+adapters. Install [optional environments and model assets](LEARNED_METRICS.md)
+separately. A `no-vmaf` package can run the native metrics other than VMAF
+and CAMBI.
+
+### Reference checks
+
 For independent sequence verification run these commands from a checkout.
+To check an extracted worker set `PIXVQA_BIN` to its absolute path and
+`PIXVQA_FILE_BIN` to a matching full CPU CLI for the VMAF comparison.
 The VMAF test needs NumPy, the file CLI and the pinned libvmaf CLI.
 The SimpleVQA check also needs the configured model environment, the
 pinned FFmpeg reader and a fixture encoder supporting FFV1.
 
 ```sh
-export PIXVQA_BIN="$PWD/build/cpu/pixvqa"
+export PIXVQA_FILE_BIN="$PWD/build/cpu/pixvqa"
+export PIXVQA_BIN="${PIXVQA_BIN:-$PIXVQA_FILE_BIN}"
 export VMAF_CLI="$PWD/deps/libvmaf-74f930d/bin/vmaf"
 python3 scripts/validate_sequence_vmaf.py --uhd --distances
 .venv/bin/python scripts/validate_sequence_perceptual.py --device cpu --chipqa

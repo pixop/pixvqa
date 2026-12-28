@@ -37,6 +37,9 @@ jobs:
           cmake -S . -B build/portable -DPIXVQA_FRAME_WORKER_ONLY=ON -DCMAKE_BUILD_TYPE=Release
           cmake --build build/portable --config Release --parallel
           ctest --test-dir build/portable -C Release --output-on-failure --no-tests=error
+          cmake --build build/portable --config Release --target package
+      - name: Check learned dependency profiles
+        run: python scripts/test_learned_env_pins.py
 
   cpu-hosted:
     name: CPU build and hosted tests

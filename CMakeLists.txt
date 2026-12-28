@@ -40,18 +40,23 @@ if(PIXVQA_FRAME_WORKER_ONLY)
   if(PIXVQA_VMAF)
     pixvqa_enable_vmaf(pixvqa)
   endif()
+  include(cmake/FramePackage.cmake)
   install(TARGETS pixvqa RUNTIME DESTINATION bin)
   install(FILES python/pixvqa_device.py python/pixvqa_frame.py DESTINATION share/pixvqa/python)
   install(DIRECTORY python/pixvqa_video python/pixvqa_cvqahdr python/pixvqa_simplevqa
                     python/pixvqa_cvvdp python/pixvqa_hdr_chipqa DESTINATION share/pixvqa/python
           FILES_MATCHING PATTERN "*.py" PATTERN "__pycache__" EXCLUDE)
-  install(FILES licenses/PU21_BSD.txt DESTINATION share/licenses/pixvqa)
+  install(FILES LICENSE THIRD_PARTY_NOTICES.md licenses/PU21_BSD.txt DESTINATION share/licenses/pixvqa)
+  install(FILES config/learned_metrics.example.toml DESTINATION share/pixvqa/config)
+  install(FILES docs/FRAME_WORKER.md DESTINATION . RENAME README.md)
   if(Python3_Interpreter_FOUND)
     add_executable(resource_probe tests/resource_probe.cpp)
     target_include_directories(resource_probe PRIVATE src)
     add_test(NAME installed_worker COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_frame_install.py
-             "$<TARGET_FILE:pixvqa>" "$<TARGET_FILE:resource_probe>")
+             "$<TARGET_FILE:pixvqa>" "$<TARGET_FILE:resource_probe>" "${CMAKE_COMMAND}"
+             "${CMAKE_BINARY_DIR}" "$<CONFIG>" "$<IF:$<BOOL:${PIXVQA_VMAF}>,ON,OFF>")
   endif()
+  include(CPack)
   return()
 endif()
 

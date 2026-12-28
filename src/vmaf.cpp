@@ -15,9 +15,16 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
+
+#ifdef _WIN32
+// The pinned static libvmaf uses narrow fopen for paths. Its buffer reader
+// calls the same JSON parser and lets us open UTF-8 paths via filesystem.
+extern "C" int vmaf_read_json_model_from_buffer(VmafModel**, VmafModelConfig*, const char*, int);
+#endif
 
 namespace pixvqa {
 namespace {
@@ -144,7 +151,7 @@ const ModelInfo* find_by_sha256(const std::string& digest) {
 // Ignores param_dict.score_clip when it is null (or any non-array value).
 // Returns false when no usable [lo, hi] array is present.
 bool parse_score_clip_from_json(const std::string& path, double& lo, double& hi) {
-  std::ifstream in(path);
+  std::ifstream in{fs::u8path(path)};
   if (!in) return false;
   const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
   // Prefer the last "score_clip" whose value is a JSON array (not null).
@@ -429,7 +436,7 @@ VmafColor color_from_spec(const std::string& spec) {
 }  // namespace
 
 std::string vmaf_file_sha256(const std::string& path) {
-  std::ifstream in(path, std::ios::binary);
+  std::ifstream in(fs::u8path(path), std::ios::binary);
   if (!in) throw std::runtime_error("failed to read VMAF model file: " + path);
   Sha256Ctx ctx;
   uint8_t buf[8192];
@@ -444,13 +451,13 @@ std::string vmaf_file_sha256(const std::string& path) {
 std::string vmaf_resolve_model_path(const std::string& requested) {
   if (requested.empty()) throw std::runtime_error("empty VMAF model path");
   std::error_code ec;
-  fs::path p = fs::absolute(fs::path(requested), ec);
+  fs::path p = fs::absolute(fs::u8path(requested), ec);
   if (ec) throw std::runtime_error("cannot resolve VMAF model path: " + requested);
-  return p.lexically_normal().string();
+  return p.lexically_normal().u8string();
 }
 
 VmafModelFileInfo vmaf_inspect_model_file(const std::string& path) {
-  std::ifstream in(path);
+  std::ifstream in{fs::u8path(path)};
   if (!in) throw std::runtime_error("failed to read VMAF model file: " + path);
   const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
   VmafModelFileInfo info;
@@ -570,19 +577,21 @@ void VmafMeter::start(const VideoFormat& fmt, const std::string& model_path, int
   meta_.zimg_version = "unrecorded";
 #endif
 
-  if (!fs::is_regular_file(meta_.model_path_resolved)) {
+  const auto resolved = fs::u8path(meta_.model_path_resolved);
+  if (!fs::is_regular_file(resolved)) {
     throw std::runtime_error("VMAF model file not found or not a regular file: " +
                              meta_.model_path_resolved);
   }
-  {
-    std::ifstream probe(meta_.model_path_resolved);
-    if (!probe) {
-      throw std::runtime_error("VMAF model file is not readable: " + meta_.model_path_resolved);
-    }
+#ifdef _WIN32
+  std::ifstream input(resolved, std::ios::binary);
+  if (!input || fs::file_size(resolved) > (std::numeric_limits<int>::max)()) {
+    throw std::runtime_error("Cannot read VMAF model file: " + meta_.model_path_resolved);
   }
+  const std::string json((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+#endif
 
   meta_.model_sha256 = vmaf_file_sha256(meta_.model_path_resolved);
-  meta_.model_id = fs::path(meta_.model_path_resolved).stem().string();
+  meta_.model_id = resolved.stem().u8string();
 
   // Prefer the score_clip array from the loaded JSON. Never invent 100 for unknowns.
   double json_lo = 0.0, json_hi = 0.0;
@@ -671,8 +680,13 @@ void VmafMeter::start(const VideoFormat& fmt, const std::string& model_path, int
   model_cfg.name = "vmaf";
   model_cfg.flags = 0;
   VmafModel* model = nullptr;
+#ifdef _WIN32
+  const int load_err = vmaf_read_json_model_from_buffer(
+      &model, &model_cfg, json.data(), static_cast<int>(json.size()));
+#else
   const int load_err =
       vmaf_model_load_from_path(&model, &model_cfg, meta_.model_path_resolved.c_str());
+#endif
   if (load_err || !model) {
     if (vmaf_) {
       vmaf_close(static_cast<VmafContext*>(vmaf_));

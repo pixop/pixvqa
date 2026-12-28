@@ -37,8 +37,8 @@ def request(job, width, height, transfers, *, device="cpu", sides="both", metric
 
 
 class Worker:
-    def __init__(self, config, **options):
-        self.p = subprocess.Popen([BIN, "--frame-ipc-worker"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    def __init__(self, config, *, binary=BIN, **options):
+        self.p = subprocess.Popen([binary, "--frame-ipc-worker"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   env={**os.environ, "PIXVQA_LEARNED_CONFIG": str(config),
                                        "PIXVQA_CVQAHDR_PYTHON": "", "PIXVQA_SIMPLEVQA_PYTHON": "",
                                        "PIXVQA_CVVDP_PYTHON": "", "PIXVQA_HDR_CHIPQA_FEATURE_PYTHON": "",

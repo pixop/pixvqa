@@ -8,6 +8,13 @@ PixVQA's own source is under the MIT License in `LICENSE`. Copyright (c) 2026
 Pixop ApS. That license does not relicense the third-party components below.
 See `docs/LICENSING.md`.
 
+## Standalone frame worker
+
+The CPU worker ships without FFmpeg, CUDA, Python environments or learned
+weights. The VMAF build includes the model files and statically links the
+pinned libvmaf and zimg. Its archive includes their notices next to PixVQA's
+license and the PU21 notice. The sections below also cover other CLI builds.
+
 ## FFmpeg
 
 Validated build: FFmpeg n8.1.3, libavcodec 62.28.103, configured with
@@ -54,8 +61,9 @@ zimg's own COPYING file identifies the WTFPL.
 
 The eight SDR JSON files under `model/` are byte copies of the VMAF v1.0.16
 models from v3.2.1. The eight HDR JSON files are byte copies of HDR VMAF
-v1.1.8 from commit 74f930d. See `model/README.md`. PixVQA does not select a
-model automatically. The user passes `--model`.
+v1.1.8 from commit 74f930d. See `model/README.md`. The worker selects
+a model for the signal, frame rate, resolution and viewing distance.
+The file CLI also accepts an explicit `--model` path.
 
 ## PU21
 
