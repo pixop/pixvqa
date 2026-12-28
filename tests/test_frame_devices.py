@@ -55,6 +55,7 @@ class DeviceTests(unittest.TestCase):
 
         for adapter, default in ((cvqa, 8), (cvvdp, 4), (simple, 8)):
             torch, cv2, reply = Mock(), Mock(), Mock()
+            cv2.getNumThreads.side_effect = [1, 3, 4]
             commands = io.BytesIO(b"THREADS 1\nSTART\nTHREADS 3\nTHREADS 0\n")
             with patch.dict(sys.modules, torch=torch, cv2=cv2), patch("os.cpu_count", return_value=16):
                 self.assertEqual(list(model_commands(commands, reply, adapter.set_threads)), [b"START\n"])
@@ -62,6 +63,19 @@ class DeviceTests(unittest.TestCase):
             self.assertEqual(reply.call_args_list, [call("OK")]*3)
             if adapter is cvqa:
                 self.assertEqual(cv2.setNumThreads.call_args_list, [call(1), call(3), call(4)])
+
+    def test_cvqa_disables_unbounded_opencv_parallelism(self):
+        from pixvqa_cvqahdr import frame_ipc as cvqa
+
+        # GCD reports the machine-wide pool even after a smaller positive request.
+        torch, cv2 = Mock(), Mock()
+        cv2.getNumThreads.return_value = 8
+        with patch.dict(sys.modules, torch=torch, cv2=cv2), patch("os.cpu_count", return_value=8):
+            for budget in (1, 3, 8, 0):
+                cvqa.set_threads(budget)
+        self.assertEqual(cv2.setNumThreads.call_args_list,
+                         [call(1), call(0), call(3), call(0), call(8), call(4), call(0)])
+        self.assertEqual(torch.set_num_threads.call_args_list, [call(1), call(3), call(8), call(8)])
 
     def test_explicit_accelerators_never_choose_cpu(self):
         for req in ("cuda", "gpu", "mps"):

@@ -24,7 +24,12 @@ def set_threads(threads):
     import torch
 
     torch.set_num_threads(threads or min(8, os.cpu_count() or 1))
-    cv2.setNumThreads(threads or min(4, os.cpu_count() or 1))
+    budget = threads or min(4, os.cpu_count() or 1)
+    cv2.setNumThreads(budget)
+    # OpenCV's GCD backend uses a shared queue with no positive thread cap.
+    # Disable parallel regions when the reported pool exceeds this job's limit.
+    if cv2.getNumThreads() > budget:
+        cv2.setNumThreads(0)
 
 
 class Scorer:
