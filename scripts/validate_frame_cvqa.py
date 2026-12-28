@@ -20,7 +20,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "python"), str(ROOT / "tests")]
-from frame_cvqa import METRIC, Worker, mock_config  # noqa: E402
+from frame_cvqa import METRIC, Worker, check_device, mock_config, reference_device  # noqa: E402
 from hlg_reference import gamma  # noqa: E402
 
 
@@ -89,7 +89,7 @@ def check_input(rgb, pq, level, directory):
     return reference
 
 
-def compare_file(frames, expected, args, folder):
+def compare_file(frames, expected, args, folder, effective):
     """Compare exact RGB, normalized tensor, quality1 and official calibration."""
     from pixvqa_cvqahdr import adapter
     from pixvqa_video.ffmpeg_bgr import FFmpegCapture
@@ -119,8 +119,9 @@ def compare_file(frames, expected, args, folder):
             assert ok and np.array_equal(image, bgr[..., ::-1]), "decoder changed RGB codes"
     finally:
         capture.release()
-    result = adapter.run(video, args.repo, args.checkpoint, args.profile, args.device, str(folder / "file.json"))
-    assert result["device"] == args.effective
+    result = adapter.run(video, args.repo, args.checkpoint, args.profile, reference_device(args.device),
+                         str(folder / "file.json"))
+    assert result["device"] == reference_device(effective)
     samples = result["temporal"]["samples"]
     assert len(samples) == len(expected) and not result["temporal"]["padded_samples"]
     actual = [[r["raw_model_score"], r["quality_score"]] for r in samples]
@@ -131,7 +132,7 @@ def compare_file(frames, expected, args, folder):
     transform = adapter.FrameTransform()
     tensor = max(float((transform(image) - original[i]).abs().max()) for i, image in enumerate(frames))
     assert tensor == 0 and raw < 1e-5 and calibrated < 1e-4, (tensor, raw, calibrated)
-    return dict(samples=len(expected), rgb8_max=0, tensor_max=tensor,
+    return dict(device=result["device"], samples=len(expected), rgb8_max=0, tensor_max=tensor,
                 raw_max=float(raw), calibrated_max=float(calibrated))
 
 
@@ -147,14 +148,13 @@ def validate(args, folder):
         report["cold_seconds"] = time.monotonic()-start
         if model["op"] != "LOADED":
             raise RuntimeError(model)
-        args.effective = model["device"]
+        check_device(model, args.device)
         report["model"] = model
-        if args.device in ("cpu", "cuda"):
-            assert args.effective == args.device
 
         def run(a, b, transfers=("hlg", "pq"), **options):
             result = worker.frame(w, h, a, b, transfers, device=args.device, threads=args.threads, **options)
             assert result[0].get("warm") == "yes", result
+            check_device(result[0], args.device)
             return estimates(result)
 
         for peak in (600, 1000, 4000):
@@ -219,7 +219,7 @@ def validate(args, folder):
                 report[name+"_ms"] = dict(median=float(np.median(elapsed)), p95=float(np.percentile(elapsed, 95)),
                                           samples=args.benchmark)
     if args.file:
-        report["file_adapter"] = compare_file(inputs, expected, args, folder)
+        report["file_adapter"] = compare_file(inputs, expected, args, folder, model["device"])
     return report
 
 
@@ -228,7 +228,7 @@ def main():
     parser.add_argument("--repo", required=True, help="Pinned CompressedVQA-HDR checkout")
     parser.add_argument("--checkpoint")
     parser.add_argument("--profile")
-    parser.add_argument("--device", choices=["cpu", "cuda", "auto"], default="cpu")
+    parser.add_argument("--device", choices=["cpu", "cuda", "mps", "auto"], default="cpu")
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument("--file", action="store_true", help="Also compare the file adapter, needs pinned FFmpeg")
     parser.add_argument("--encoder", default="ffmpeg")

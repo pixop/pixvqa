@@ -16,7 +16,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "python"), str(ROOT / "tests")]
-from frame_cvqa import Worker
+from frame_cvqa import Worker, check_device, reference_device
 from frame_sequence import qcs, sequence
 from validate_sequence_vmaf import picture, planes, render
 from pixvqa_cvvdp.temporal import frame_sequence
@@ -58,14 +58,15 @@ def check(worker, directory, device, transfers, display, *, fps=(30, 1), peaks=(
         if trc == "hlg" and display == "standard_hdr_pq":
             x = render(x, peak, gamma)
         effective.append(x)
-    pooled, trace = reference(directory, effective, display, device, fps)
+    baseline = reference_device(device)
+    pooled, trace = reference(directory, effective, display, baseline, fps)
     if same:
         assert pooled == 10 and all(v == 10 for v in trace)
     elif count > 1:
         assert np.ptp(trace) > 0.001
         assert abs(np.mean(trace) - pooled) > 1e-6, "degenerate pooling test"
     if "hlg" in transfers and display == "standard_hdr_pq":
-        wrong, _ = reference(directory, rgb, display, device, fps)
+        wrong, _ = reference(directory, rgb, display, baseline, fps)
         assert abs(pooled - wrong) > .001, "HLG tag-only control did not discriminate"
     expected = trace + [pooled]
     if count > 1:
@@ -77,7 +78,8 @@ def check(worker, directory, device, transfers, display, *, fps=(30, 1), peaks=(
                            depth=depth, ranges="cvvdp:2:10", cvvdp_display=override, origin=-1000000)
         assert records[-1]["status"] == "ok", records
         meta, = (r for r in records if r["op"] == "CVVDP")
-        assert meta["device"] == device and meta["display"] == display
+        check_device(meta, device)
+        assert meta["display"] == display
         values = [float(r["value"]) for r in records if r["op"] == "SCORE"]
         summary, = (r for r in records if r["op"] == "SUMMARY")
         assert int(summary["samples"]) == count and int(summary["worst-index"]) == np.argmin(values)
@@ -91,7 +93,7 @@ def check(worker, directory, device, transfers, display, *, fps=(30, 1), peaks=(
     assert runs[0] == runs[1]
     delta = max(abs(a - b) for a, b in zip(expected, runs[0]))
     print(f"PASS {device} {'/'.join(transfers)} {display} {fps[0]}/{fps[1]} {count} pairs "
-          f"JOD {pooled:.6f} max delta {delta:.3g}", flush=True)
+          f"JOD {pooled:.6f} max delta vs {baseline} {delta:.3g}", flush=True)
 
 
 def check_chipqa(worker, directory, config, transfer, depth):
@@ -129,7 +131,7 @@ def check_chipqa(worker, directory, config, transfer, depth):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default=os.getenv("PIXVQA_LEARNED_CONFIG", ROOT / "config/learned_metrics.local.toml"))
-    parser.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
+    parser.add_argument("--device", choices=["cpu", "cuda", "mps"], default="cpu")
     parser.add_argument("--chipqa", action="store_true")
     args = parser.parse_args()
     import torch

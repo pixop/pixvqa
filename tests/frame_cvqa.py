@@ -8,6 +8,18 @@ from test_frame_ipc import BIN, ROOT, QUIT, end, header
 METRIC = "cvqa-hdr-nr"
 
 
+def reference_device(device):
+    """Only frame adapters support MPS. Compare those predictions against CPU."""
+    return "cpu" if device == "mps" else device
+
+
+def check_device(model, requested):
+    if requested == "auto":
+        assert model["device"] in ("cpu", "cuda"), model
+    else:
+        assert model["device"] == requested and model["fallback"] == "none", model
+
+
 def crop(data, width, step, rect):
     x, y, w, h = map(int, rect.split(":"))
     if (x, y, w, h) == (0, 0, width, len(data) // (width * step)):

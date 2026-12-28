@@ -17,6 +17,7 @@ import tempfile
 import numpy as np
 
 from validate_frame_cvqa import ROOT, Worker, gamma, render, rgb8, synthetic
+from frame_cvqa import check_device, reference_device
 from frame_sequence import METRIC, qcs, sequence
 from pixvqa_cvqahdr import adapter
 from pixvqa_cvqahdr.mos_calibration import predict_sequence_mos
@@ -87,7 +88,7 @@ def validate(args, folder):
                                mos_heights=(h, h), ranges=f"{METRIC}:{lower}:{upper}")
             if records[-1]["status"] != "ok":
                 raise RuntimeError(records[:3] + records[-3:])
-            assert records[0]["device"] == args.device
+            check_device(records[0], args.device)
             for side in sides:
                 samples = [r for r in records if r["op"] == "SCORE" and r["side"] == side]
                 assert [int(r["index"]) for r in samples] == indices
@@ -116,12 +117,14 @@ def validate(args, folder):
         # One model example per forward, just like M. The file adapter
         # independently chooses the midpoint frames and pools them.
         os.environ["PIXVQA_CVQA_NR_CHUNK_SIZE_SEC"] = str(args.interval)
+        report["file_device"] = reference_device(args.device)
         for side in sides:
             video = folder / f"{side}.mkv"
             frames = (rgb8(picture(i, side, True)) for i in range(args.frames))
             encode(video, args, frames, "smpte2084", 8)
-            result = adapter.run(str(video), **assets, device=args.device, output_json=str(folder / f"{side}.json"),
-                                 verify_decoded_frames=True)
+            result = adapter.run(str(video), **assets, device=report["file_device"],
+                                 output_json=str(folder / f"{side}.json"), verify_decoded_frames=True)
+            assert result["device"] == report["file_device"]
             samples = result["temporal"]["samples"]
             assert result["temporal"]["qcs_eligible"] and [s["frame_index"] for s in samples] == indices
             raw = [s["raw_model_score"] for s in samples]
@@ -146,7 +149,7 @@ def validate(args, folder):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", required=True, type=Path)
-    parser.add_argument("--device", choices=("cuda", "cpu"), default="cpu")
+    parser.add_argument("--device", choices=("cpu", "cuda", "mps"), default="cpu")
     parser.add_argument("--size", type=int, nargs=2, default=(384, 216))
     parser.add_argument("--fps", type=int, nargs=2, default=(30, 1))
     parser.add_argument("--frames", type=int, default=300)

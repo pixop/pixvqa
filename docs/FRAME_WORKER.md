@@ -40,5 +40,9 @@ and asset paths. Relative paths resolve from the configuration file.
 Omit `adapter_path` to use the packaged adapters. For SimpleVQA, keep
 the verified SlowFast cache accessible through `TORCH_HOME`.
 
+By default, CVQA-HDR-NR, SimpleVQA and ColorVideoVDP try CUDA then CPU.
+On Apple Silicon, select experimental MPS with `device=mps`. HDR-ChipQA
+runs on CPU.
+
 To use another configuration, set `PIXVQA_LEARNED_CONFIG` to its absolute
 path before starting the worker. Set it to `none` to disable learned metrics.

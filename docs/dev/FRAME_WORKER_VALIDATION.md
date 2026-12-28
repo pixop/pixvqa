@@ -17,10 +17,16 @@ export PIXVQA_BIN="${PIXVQA_BIN:-$PIXVQA_FILE_BIN}"
 export VMAF_CLI="$PWD/deps/libvmaf-74f930d/bin/vmaf"
 python3 scripts/validate_sequence_vmaf.py --uhd --distances
 .venv/bin/python scripts/validate_sequence_perceptual.py --device cpu --chipqa
-python3 scripts/validate_sequence_simplevqa.py --device cpu --fps 24 \
+.venv/bin/python scripts/validate_sequence_simplevqa.py --device cpu --fps 24 \
   --repo /opt/models/SimpleVQA --checkpoint /opt/models/SimpleVQA/ckpts/UGC_BVQA_model.pth \
   --config "$PWD/config/learned_metrics.local.toml"
 ```
+
+On Apple Silicon, pass `--device mps` to the CVQA, SimpleVQA or
+ColorVideoVDP checks. These require the worker to report MPS without
+fallback. The CVQA `--file` checks, SimpleVQA file comparison and
+ColorVideoVDP whole-clip comparison use CPU references for MPS.
+Leave `PYTORCH_ENABLE_MPS_FALLBACK` unset or set it to `0`.
 
 Use the ColorVideoVDP interpreter for `validate_sequence_perceptual.py`.
 It compares the streamed JOD, trace and QCS with a single whole-clip
@@ -92,6 +98,8 @@ FFmpeg tools for file decoding. Omit `--file` for the worker-only checks.
 export PIXVQA_BIN="$PWD/build/cpu/pixvqa"
 python scripts/validate_frame_cvqa.py --repo /path/to/CompressedVQA-HDR --device cpu --file
 python scripts/validate_frame_cvqa.py --repo /path/to/CompressedVQA-HDR --device cuda --file
+# Apple Silicon, generated frames only
+python scripts/validate_frame_cvqa.py --repo /path/to/CompressedVQA-HDR --device mps
 ```
 
 Pass `--rgb48le frame.rgb --size 3840 2160` to check a single packed

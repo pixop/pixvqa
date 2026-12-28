@@ -19,7 +19,7 @@ import torch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "python"), str(ROOT / "tests")]
-from frame_cvqa import Worker
+from frame_cvqa import Worker, check_device, reference_device
 from frame_sequence import sequence
 from pixvqa_simplevqa import adapter, PINNED_CHECKPOINT_SHA256, SLOWFAST_NAME, SLOWFAST_SHA256
 from pixvqa_simplevqa.stream import Timeline, image_transforms
@@ -79,7 +79,8 @@ def reference(folder, args, count, side, demo):
 
     with tempfile.TemporaryDirectory() as logs:
         os.environ["PIXVQA_SIMPLEVQA_TRACE_DIR"] = logs
-        result = adapter.run(args.repo, args.checkpoint, path, device=args.device)
+        result = adapter.run(args.repo, args.checkpoint, path, device=args.reference_device)
+        assert result["device"] == args.reference_device
         del os.environ["PIXVQA_SIMPLEVQA_TRACE_DIR"]
         records, = Path(logs).glob("*.jsonl")
         trace = {r["stage"]: r["sha256"] for r in map(json.loads, records.read_text().splitlines())}
@@ -99,12 +100,13 @@ def main():
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--encoder", default="ffmpeg")
-    parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
+    parser.add_argument("--device", choices=("cpu", "cuda", "mps"), default="cpu")
     parser.add_argument("--fps", type=int, default=24)
     parser.add_argument("--samples", type=int, default=8)
     parser.add_argument("--tail", type=int, default=0)
     parser.add_argument("--save-clips", type=Path)
     args = parser.parse_args()
+    args.reference_device = reference_device(args.device)
     if args.samples < 8 or not 0 <= args.tail < args.fps:
         parser.error("use at least eight samples and fewer than one second of extra frames")
     if adapter.digest(args.checkpoint) != PINNED_CHECKPOINT_SHA256:
@@ -134,8 +136,8 @@ def main():
             r = sequence(worker, W, H, count, source, **settings)
             assert r[-1]["status"] == "ok", r[-6:]
             info, = (s for s in r if s["op"] == "LOADED")
-            assert info["device"] == args.device and info["checkpoint"] == PINNED_CHECKPOINT_SHA256
-            assert info["backbone"] == SLOWFAST_SHA256
+            check_device(info, args.device)
+            assert info["checkpoint"] == PINNED_CHECKPOINT_SHA256 and info["backbone"] == SLOWFAST_SHA256
             assert not any(s.get("metric") == "simplevqa" and s["op"] in ("SCORE", "SUMMARY") for s in r)
             pooled = {s["side"]: s for s in r if s["op"] == "POOLED"}
             assert set(pooled) == set(sides)
@@ -144,7 +146,7 @@ def main():
                 score = float(item["value"])
                 delta = abs(expected[side] - score)
                 print(f"{args.device} {mode} {side} {args.samples} samples, {args.fps} fps, "
-                      f"file {expected[side]:.9f}, worker {score:.9f}, delta {delta:.3g}, "
+                      f"file ({args.reference_device}) {expected[side]:.9f}, worker {score:.9f}, delta {delta:.3g}, "
                       f"peak RSS {item['rss']}, peak allocated {item['allocated']}", flush=True)
                 assert delta < 1e-5, (score, expected[side])
     print("PASS SimpleVQA stream parity")

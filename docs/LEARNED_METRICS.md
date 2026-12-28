@@ -47,11 +47,11 @@ PIXVQA_LEARNED_BACKEND=cpu bash scripts/install_learned_metrics.sh
 |---|---|---|
 | `cpu` | PyTorch 2.13.0+cpu, torchvision 0.28.0+cpu | Linux x86-64 without CUDA |
 | `cuda` | PyTorch 2.13.0+cu130, torchvision 0.28.0+cu130 | Linux x86-64 with a compatible NVIDIA driver |
-| `macos` | PyTorch 2.13.0, torchvision 0.28.0 | Experimental Apple Silicon CPU dependencies |
+| `macos` | PyTorch 2.13.0, torchvision 0.28.0 | Apple Silicon CPU and experimental MPS for frames |
 
-The profile selects the wheels installed. The player's `device` setting
-selects inference at runtime. CUDA wheels supply their runtime separately
-from the toolkit used to build `make full`. HDR-ChipQA regression has its
+The profile selects the wheels installed. The frame worker's `device`
+setting selects inference at runtime. CUDA wheels supply their runtime
+separately from the toolkit used to build `make full`. HDR-ChipQA regression has its
 own Python 3.10 and scikit-learn 1.0.2 environment.
 
 Reuse checks the selected profile, shared pins and ColorVideoVDP commit.
@@ -63,8 +63,15 @@ installation offline. Playback never runs the installer.
 
 On macOS, `scripts/setup_learned_env.sh NEW_ENV COLORVIDEOVDP_CHECKOUT`
 selects the `macos` profile by default. This step only sets up the shared
-Python environment. The full installer, model execution and MPS still
-need native qualification.
+Python environment. Configure the model assets separately.
+
+On Apple Silicon, request experimental `device=mps` in the
+[frame worker](FRAME_IPC.md#fipc32-model-extension) for CVQA-HDR-NR,
+SimpleVQA or ColorVideoVDP. Use native arm64 Python and leave
+`PYTORCH_ENABLE_MPS_FALLBACK` unset or set it to `0`. The worker checks
+inference on MPS and reports a failure if it cannot run there.
+`auto` tries CUDA then CPU. Both `gpu` and `cuda` require CUDA.
+HDR-ChipQA uses CPU. File scoring does not support MPS.
 
 The Ubuntu installer performs the following steps.
 

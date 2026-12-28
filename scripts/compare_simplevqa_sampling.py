@@ -15,7 +15,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
-from frame_cvqa import Worker
+from frame_cvqa import Worker, check_device
 from frame_sequence import qcs, sequence
 
 
@@ -65,6 +65,7 @@ def measure(worker, path, args, size, rate, count, sampling, mode):
                 decoder.kill()
 
     loaded, = (r for r in records if r["op"] == "LOADED")
+    check_device(loaded, args.device)
     accepted, = (r for r in records if r["op"] == "ACCEPT")
     if int(accepted["simple-step"]) != step:
         raise ValueError(f"{path.name} worker accepted an unexpected SimpleVQA step")
@@ -93,7 +94,7 @@ def measure(worker, path, args, size, rate, count, sampling, mode):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True)
-    parser.add_argument("--device", choices=("cpu", "cuda", "auto"), default="auto")
+    parser.add_argument("--device", choices=("cpu", "cuda", "mps", "auto"), default="auto")
     parser.add_argument("--ffmpeg", default="ffmpeg")
     parser.add_argument("--ffprobe", default="ffprobe")
     parser.add_argument("--short", action="store_true", help="also measure independent 32 and 64 frame prefixes")
