@@ -46,7 +46,7 @@ def measure(worker, pairs, width, height):
                                stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     try:
         op, ready = receive()
-        if (op != "READY" or int(ready["minor"]) < 4
+        if (op != "READY" or int(ready["minor"]) != 4
                 or not {"psnr", "xpsnr"} <= set(ready["metrics"].split(","))):
             raise RuntimeError("Need FIPC/3.4 with PSNR and XPSNR")
 

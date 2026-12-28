@@ -96,7 +96,7 @@ class FrameSequence {
       const auto item = ranges.substr(start, end - start);
       const auto lo = item.find(':'), hi = item.rfind(':');
       const auto name = item.substr(0, lo);
-      require(lo != hi && name != "hdr-chipqa" && name != "cambi" && (name != "simplevqa" || trace_simple) &&
+      require(lo != hi && fipc::supports_qcs(name, trace_simple) &&
               std::find(selection.begin(), selection.end(), name) != selection.end(), "invalid QCS metric");
       const auto lower = real(item.substr(lo + 1, hi - lo - 1)), upper = real(item.substr(hi + 1));
       require(lower < upper && ranges_.emplace(name, fipc::Bounds{lower, upper}).second, "invalid QCS range");

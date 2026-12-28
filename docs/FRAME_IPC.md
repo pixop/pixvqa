@@ -104,12 +104,8 @@ See [input conversion](#input-conversion) for the scoring domains and
   pairs. Transfer at most one pair before waiting for its acknowledgement.
 * The worker emits `READY` immediately. Require major 3 and
   minor 2 or later for CVQA, 3 for sequence pooling and 4 for VMAF,
-  XPSNR and SimpleVQA. Check `metrics` and `modes` for later capabilities.
-  The worker accepts 3.0–3.3 requests. Clients
-  pinned to an earlier greeting need an update.
-  Never guess a wire layout from a product version. Flush complete records,
-  read exact payload lengths and handle partial pipe operations. Drain or
-  inherit stderr.
+  XPSNR and SimpleVQA. Flush complete records, read exact payload lengths
+  and handle partial pipe operations. Drain or inherit stderr.
 * [The RGB48 fixture](../tests/fixtures/fipc31.golden) specifies exact
   bytes for a swapped HLG/PQ crop. The [3.0 fixture](../tests/fixtures/fipc3.golden)
   retains the old greeting and SDR exchange for compatibility checks.
@@ -119,6 +115,22 @@ See [input conversion](#input-conversion) for the scoring domains and
   CR, Ctrl-Z and 0xff to detect accidental text-mode conversions.
   [The shared header](../include/pixvqa/fipc.hpp) defines the limits,
   grammar and integer validation. Use the fixtures to verify client implementations.
+
+### Compatibility
+
+The 3.4 worker still accepts 3.0–3.3 requests. Clients should check the
+protocol major and `READY minor` before sending a job and reject versions
+they do not implement. The PixVQA product version is independent of FIPC.
+
+Within a minor version, advertise optional features as names in existing
+`READY` lists such as `metrics`, `modes` and `qcs`. Clients can ignore
+unfamiliar names. Send extension fields only when both sides opt in.
+For example, without the SimpleVQA trace request the worker still sends
+`POOLED`. An unexpected field in a record is a protocol error.
+
+Use a new minor for a new layout that preserves earlier requests and a
+new major for incompatible changes. Keep the earlier exchanges as fixtures
+and test the new layout on both sides before enabling it.
 
 ## Picture metadata
 

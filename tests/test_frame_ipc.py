@@ -389,6 +389,18 @@ class WorkerTests(unittest.TestCase):
         self.exchange(valid + header(size=5), valid=False)
         self.exchange(valid + header(size=1).replace(b"-bytes=3", b"-bytes=210") + bytes(419), valid=False)
 
+    def test_reject_unnegotiated_fields_before_accept(self):
+        for request, extra in [
+            (begin(), b"future=on"),
+            (begin(), b"nr-sides=left"),
+            (begin48(32, 32, "psnr", left="pq"), b"nr-sides=both"),
+            (begin48(32, 32, "cvqa-hdr-nr"), b"nr-sides=none"),
+            (begin48(32, 32, "psnr"), b"deferred=on vmaf-distance=3h"),
+        ]:
+            with self.subTest(extra=extra):
+                replies = self.exchange(request.rstrip() + b" " + extra + b"\n", valid=False)
+                self.assertEqual(len(replies), 1, replies)  # READY only
+
     def test_reject_bad_control_and_payload(self):
         pair = bytes(32 * 32 * 6)
         for data in [
