@@ -11,7 +11,7 @@ Jobs need no network listener or temporary video.
 
 Send aligned, full-range nonlinear RGB after filtering, range expansion and
 per-input gain. Visual left is reference and visual right is test. All
-paired metrics share a comparison region. Each learned estimate uses its
+paired metrics share a comparison region. Each no-reference metric uses its
 own valid picture. Send only the packed rows, excluding
 pitch padding, letterboxing, overlays and display effects. Start a new job
 if geometry, color, levels, reference order or rendition changes.
@@ -23,6 +23,7 @@ if geometry, color, levels, reference order or rendition changes.
 | `pu21-psnr` | Unavailable | PQ or HLG, at least 1 × 1 |
 | `pu21-ssim`, `pu21-msssim` | Unavailable | PQ or HLG, at least 11 × 11 |
 | `cvqa-hdr-nr` | SDR, per side | SDR or BT.2020 PQ or HLG, per side |
+| `cambi` | BT.709 SDR, per side | BT.709 SDR, PQ or HLG rendered to PQ, per side, at least 216 × 216 |
 | `vmaf` | SDR, exact HD or UHD | SDR, PQ or validated HLG → PQ, exact HD or UHD |
 | `xpsnr` | SDR, even axes | Matching signal domains, even axes at high resolution |
 | `simplevqa` | SDR sequences, per side | SDR sequences, per side |
@@ -30,13 +31,13 @@ if geometry, color, levels, reference order or rendition changes.
 | `hdr-chipqa` | BT.709 sequences, per side | BT.709, PQ or experimental HLG sequences, per side |
 
 Native metrics run on CPU, including in CUDA builds. Use `auto`
-or `cpu` for native jobs. VMAF and HDR-ChipQA always run on CPU. Other standalone native
-metrics skip explicit accelerator requests. In a mixed job native metrics
+or `cpu` for native jobs. VMAF, CAMBI and HDR-ChipQA always run on CPU.
+Other standalone native metrics skip explicit accelerator requests. In a mixed job native metrics
 use CPU and the learned backend honors the device choice. The stream
 envelope carries native per-pair results without pooling. The 3.3 buffer
 and capture modes add per-metric sequence scores and QCS, including
 calibrated CVQA-HDR-NR samples on each side.
-The [3.4 extension](#fipc34-temporal-metrics) adds VMAF, XPSNR, SimpleVQA,
+The [3.4 extension](#fipc34-temporal-metrics) adds [CAMBI](#cambi), VMAF, XPSNR, SimpleVQA,
 [ColorVideoVDP](#colorvideovdp) and [HDR-ChipQA](#hdr-chipqa).
 
 ### Sample-domain scores
@@ -472,8 +473,9 @@ own native scale. Compare the models on matched inputs and intervals.
 
 The [3.4 fixture](../tests/fixtures/fipc34.golden) combines an immediate
 PSNR trace with delayed XPSNR. Check capabilities before sending the
-extension. An implementation without pinned libvmaf omits `vmaf` from
-`metrics` and `qcs`. The Python adapters have separate configured,
+extension. Only builds with pinned libvmaf advertise `vmaf` and `cambi`
+in `metrics`. Of these two, only `vmaf` appears in `qcs`.
+The Python adapters have separate configured,
 loaded and accepted states. A model listed in `models` still has to pass
 runtime validation. The presence of `simplevqa` in `qcs` advertises the
 optional [window extension](#simplevqa).
@@ -503,13 +505,39 @@ optional [window extension](#simplevqa).
   Match these indices to retained timing records. A bad cadence or meter
   failure invalidates that metric's entire trace. The worker withholds
   delayed scores on cancellation.
-* Sequence jobs then return paired and CVQA `SUMMARY` records.
+* Sequence jobs then return paired, CAMBI and CVQA `SUMMARY` records in that order.
   Without `simple-step`, expect one `POOLED id metric side samples value reason rss
   allocated reserved` per accepted SimpleVQA side, left before right.
   `samples` counts complete spatial intervals. A failed side has
   `value=none` and a reason. A successful one has `reason=none`.
   There is no per-frame SimpleVQA value, minimum, QCS or separate
   `SUMMARY`. HDR-ChipQA results follow SimpleVQA. Finish with `DONE`.
+
+#### CAMBI
+
+Request `cambi` only when advertised in `READY metrics`. Use the same
+`nr-sides` and independent crops as CVQA in frame, buffer or capture mode.
+CAMBI needs neither `deferred=on` nor a clock. Each accepted region must
+be at least 216 × 216. Odd dimensions are valid.
+
+The worker scores limited-range luma on CPU with the pinned libvmaf
+extractor. BT.709 SDR uses BT.1886 at 8 bits for RGB24 or 10 for RGB48LE.
+HDR uses 10-bit PQ with BT.2020 coefficients. Native PQ passes through.
+HLG uses the side's peak and system gamma to render RGB to PQ before
+forming luma. This conversion belongs to the worker. The [file CLI](CLI_USAGE.md#no-reference-cambi)
+still requires SDR or PQ input.
+
+* Before `ACCEPT`, expect a per-side `SKIP` for each rejection and one
+  `CAMBI id libvmaf commit zimg depth` record if either side is accepted.
+  `ACCEPT` adds `cambi-sides=none|left|right|both` when requested.
+  Accepted CAMBI follows paired metrics and precedes CVQA in `metrics`.
+* Send the negotiated region on every pair for each accepted side. Before
+  `ACK`, expect `SCORE id index metric side value source effective` or
+  `ERROR id index metric side reason`. The effective EOTF is `pq` or `bt1886`.
+* `SUMMARY` carries the arithmetic mean and numerical minimum. More banding
+  gives a higher score, so `worst-index` identifies the first **maximum**.
+  `qcs-reason=not-applicable` and `qcs`, `lower` and `upper` are `none`.
+  A CAMBI range is invalid. Other metrics keep their own QCS settings.
 
 #### VMAF
 
@@ -687,13 +715,17 @@ the shared bytes, partial results, stream timing, cancellation, malformed
 input and device policy. To exercise another variant, run
 `PIXVQA_BIN=build/swdec/pixvqa python3 tests/test_frame_ipc.py`.
 
-For a CPU build with HDR VMAF, use the [pinned libraries](INSTALL.md).
+For a CPU build with CAMBI and HDR VMAF, use the [pinned libraries](INSTALL.md).
 Make detects them under `deps` by default. To reuse an existing build of
 the libraries from another worktree, pass their installation prefixes.
 
 ```sh
 make cpu LIBVMAF_PREFIX=/path/to/libvmaf-74f930d ZIMG_PREFIX=/path/to/zimg-3.0.6
 ```
+
+`tests/test_frame_cambi.py` checks an independent HLG rendering at 600
+and 1,000 nits, native PQ, both SDR depths and parity with the file CLI.
+It also tests visible crops, partial results and concurrent CVQA sampling.
 
 A smaller CMake target uses the same protocol and scalar kernels. It builds
 only the worker, without the POSIX file CLI or x86 SIMD. Install it under
@@ -716,15 +748,15 @@ with a Unicode prefix. The regular installer puts bundled models under
 automatic lookup. The current media directory is never a source of implicit
 models or learned-adapter configuration.
 
-To add VMAF to the portable target, build PixVQA's pinned dependencies
-first. Configure with `-DPIXVQA_VMAF=ON` and, for external dependencies,
+To add VMAF and CAMBI to the portable target, build PixVQA's pinned
+dependencies first. Configure with `-DPIXVQA_VMAF=ON` and, for external dependencies,
 `-DLIBVMAF_PREFIX=/path/to/libvmaf-74f930d` and
 `-DZIMG_PREFIX=/path/to/zimg-3.0.6`. The two static archives and their
 PixVQA stamps must be present. The worker install includes the model
 files under `share/pixvqa/model`. Use a source-tree build under
 `build/<name>` or the installed layout to enable automatic discovery.
-The default portable build retains XPSNR and reports
-`libvmaf-unavailable` for VMAF.
+The default portable build retains XPSNR and omits VMAF and CAMBI
+from `READY metrics`.
 
 For independent sequence verification run these commands from a checkout.
 The VMAF test needs NumPy, the file CLI and the pinned libvmaf CLI.

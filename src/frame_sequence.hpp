@@ -20,8 +20,8 @@ class FrameSequence {
     std::string pool, failure, mos_transfer;
     QcsAccum qcs;
     bool psnr = false;
-    double sum = 0, minimum = 0;
-    uint64_t worst = 0;
+    double sum = 0, minimum = 0, maximum = 0;
+    uint64_t samples = 0, worst = 0;
     std::vector<float> raw;
 
     Metric(const std::string& metric, const std::string& role, fipc::Bounds bounds)
@@ -30,11 +30,13 @@ class FrameSequence {
 
     void add(uint64_t index, double score) {
       if (std::isnan(score)) return;
-      if (!qcs.finite || score < minimum) {
-        minimum = score;
-        worst = index;
-      }
-      qcs.add(score);
+      // Banding increases with CAMBI. Preserve the true numerical minimum
+      // and the first worst frame, even when they are different samples.
+      if (!samples || (name == "cambi" ? score > maximum : score < minimum)) worst = index;
+      if (!samples || score < minimum) minimum = score;
+      if (!samples || score > maximum) maximum = score;
+      ++samples;
+      if (name != "cambi") qcs.add(score);
       // One geometry and peak for the entire job. Pool normalized MSE
       // before converting back to dB. A perfect frame contributes zero.
       sum += psnr ? std::pow(10.0, -score / 10.0) : score;
@@ -94,8 +96,8 @@ class FrameSequence {
       const auto item = ranges.substr(start, end - start);
       const auto lo = item.find(':'), hi = item.rfind(':');
       const auto name = item.substr(0, lo);
-      require(lo != hi && name != "hdr-chipqa" && (name != "simplevqa" || trace_simple) && std::find(selection.begin(), selection.end(), name) != selection.end(),
-              "invalid QCS metric");
+      require(lo != hi && name != "hdr-chipqa" && name != "cambi" && (name != "simplevqa" || trace_simple) &&
+              std::find(selection.begin(), selection.end(), name) != selection.end(), "invalid QCS metric");
       const auto lower = real(item.substr(lo + 1, hi - lo - 1)), upper = real(item.substr(hi + 1));
       require(lower < upper && ranges_.emplace(name, fipc::Bounds{lower, upper}).second, "invalid QCS range");
       if (end == std::string::npos) break;
@@ -140,7 +142,7 @@ class FrameSequence {
     const bool cvqa = m.name == "cvqa-hdr-nr";
     const bool motion = m.name == "simplevqa";
     const uint64_t expected = motion ? frames / simple.step : cvqa ? frames / schedule.step : frames;
-    const uint64_t n = m.qcs.finite;
+    const uint64_t n = m.samples;
     fipc::require(n <= expected, "excess sequence scores");
     std::string reason = "none", value = "none", raw = "none";
     const auto height = cvqa ? (m.side == "left" ? left_height_ : right_height_) : 0;
@@ -176,14 +178,15 @@ class FrameSequence {
       reason = "no-valid-samples";
     }
     if (reason != "none") partial = true;
-    const std::string why = !enabled_ ? "disabled" : reason != "none" ? reason :
+    const bool banding = m.name == "cambi";
+    const std::string why = banding ? "not-applicable" : !enabled_ ? "disabled" : reason != "none" ? reason :
                             !cadence_.empty() ? cadence_ : n < 2 ? "need-two-samples" : "none";
     std::vector<fipc::Field> fields{
         {"id", id}, {"metric", m.name}, {"side", m.side}, {"samples", std::to_string(n)},
         {"excluded", std::to_string(expected - n)}, {"value", value}, {"raw", raw}, {"reason", reason},
         {"minimum", n ? fipc::decimal(m.minimum) : "none"}, {"worst-index", n ? std::to_string(m.worst) : "none"},
         {"qcs", why == "none" ? fipc::decimal(m.qcs.percent()) : "none"}, {"qcs-reason", why},
-        {"lower", fipc::decimal(m.qcs.lower)}, {"upper", fipc::decimal(m.qcs.upper)}};
+        {"lower", banding ? "none" : fipc::decimal(m.qcs.lower)}, {"upper", banding ? "none" : fipc::decimal(m.qcs.upper)}};
     if (height) {
       const auto mos_reason = reason == "none" && mos == "none" ? "calibration-unavailable" : reason;
       fields.insert(fields.end(), {{"estimated-mos", mos}, {"mos-method", method}, {"mos-version", version},

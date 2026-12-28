@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
 #include <new>
 #include <stdexcept>
 
@@ -19,7 +20,76 @@ int round_ratio(int64_t n, int64_t d) {
   return static_cast<int>(n < 0 ? -((-n + d / 2) / d) : (n + d / 2) / d);
 }
 
+// Quantize only after forming nonlinear luma. Both CAMBI and VMAF
+// consume these same code values, even when their crops differ.
+uint16_t limited_y10(int64_t y) { return 64 + round_ratio(876 * y, 65535LL * 10000); }
+uint16_t limited_y8(int64_t y) { return 16 + round_ratio(219 * y, 255LL * 10000); }
+
+uint16_t read16(const uint8_t* p) {
+  return static_cast<uint16_t>(p[0] | (p[1] << 8));
+}
+
 }  // namespace
+
+#ifdef PIXVQA_HAS_VMAF
+std::string FrameCambi::start(const fipc::Picture& p, int threads, bool shared) {
+  try {
+    hdr_ = p.hdr();
+    wide_ = p.rgb_depth == 16;
+    threads_ = threads ? threads : std::min(logical_processors(), wide_ ? 8 : 4);
+    if (!shared) {
+      luma_.y.allocate(p.nr.w, p.nr.h);
+      if (p.transfer == "hlg") display_.emplace(HdrTransfer::Hlg, p.peak, p.gamma);
+    }
+    const VideoFormat format{p.nr.w, p.nr.h, wide_ ? 10 : 8, ChromaFormat::YUV444};
+    meter_.start(format, 0, CambiMode::Streaming, false, hdr_ ? CambiEotf::Pq : CambiEotf::Bt1886);
+    const auto& m = meter_.meta();
+    metadata = {{"libvmaf", m.libvmaf_version}, {"commit", m.libvmaf_commit}, {"zimg", m.zimg_version},
+                {"depth", std::to_string(format.bit_depth)}};
+    return {};
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "pixvqa: cambi: %s\n", e.what());
+    return "meter-initialization-failed";
+  }
+}
+
+double FrameCambi::score(const uint8_t* src, size_t stride, const Frame* paired) {
+  // The sequence accumulator owns all statistics. Bound libvmaf's
+  // internal score history on long captures just as in live file scoring.
+  if (meter_.submitted() == kCambiWindowFramesMax) meter_.restart_context();
+  if (luma_.y.storage.empty()) {
+    if (!paired) throw std::logic_error("missing shared VMAF picture");
+    return meter_.push_score(*paired);
+  }
+  // Same nonlinear BT.709/BT.2020 luma and limited-range quantization as
+  // the paired path. Only HLG needs a display transform before the matrix.
+  auto& y = luma_.y;
+  const int kr = hdr_ ? 2627 : 2126, kb = hdr_ ? 593 : 722, kg = 10000 - kr - kb;
+  PersistentFor::instance().run(threads_, 0, y.height, [&](int first, int end) {
+    for (int row = first; row < end; ++row) {
+      auto* out = y.ptr() + static_cast<size_t>(row) * y.stride;
+      const auto* p = src + row * stride;
+      for (int x = 0; x < y.width; ++x) {
+        if (wide_) {
+          HdrRgb48::Codes rgb{read16(p), read16(p + 2), read16(p + 4)};
+          if (display_) rgb = display_->pq(rgb);
+          const int64_t luma = kr * rgb[0] + kg * rgb[1] + kb * rgb[2];
+          out[x] = limited_y10(luma);
+          p += 6;
+        } else {
+          const int luma = kr * p[0] + kg * p[1] + kb * p[2];
+          out[x] = limited_y8(luma);
+          p += 3;
+        }
+      }
+    }
+  });
+  return meter_.push_score(luma_);
+}
+#else
+std::string FrameCambi::start(const fipc::Picture&, int, bool) { return "libvmaf-unavailable"; }
+double FrameCambi::score(const uint8_t*, size_t, const Frame*) { throw std::logic_error("CAMBI unavailable"); }
+#endif
 
 FrameMetrics::FrameMetrics(int width, int height, int requested_threads, const fipc::Picture& left,
                            const fipc::Picture& right, const std::vector<std::string>& accepted, bool cvvdp_pq)
@@ -89,7 +159,6 @@ void FrameMetrics::convert(const uint8_t* rgb, size_t stride, Side& output, std:
     }
   }
   if (format_.bit_depth == 8) return convert24(rgb, stride, output.yuv);
-  const auto read16 = [](const uint8_t* p) { return static_cast<uint16_t>(p[0] | (p[1] << 8)); };
   const int kr = hdr_ ? 2627 : 2126, kb = hdr_ ? 593 : 722, kg = 10000 - kr - kb;
   // When the two crops agree, share the HLG inverse OETF and OOTF with
   // the learned estimate.
@@ -163,7 +232,7 @@ void FrameMetrics::convert(const uint8_t* rgb, size_t stride, Side& output, std:
           for (int dx = 0; dx < 2; ++dx, ++i, p += 6) {
             const auto code = pixel(p, i, outside);
             const int64_t y = kr * code[0] + kg * code[1] + kb * code[2];
-            output.vmaf.y.storage[i] = 64 + round_ratio(876 * y, 65535LL * 10000);
+            output.vmaf.y.storage[i] = limited_y10(y);
             cb += 10000 * code[2] - y;
             cr += 10000 * code[0] - y;
           }
@@ -190,7 +259,7 @@ void FrameMetrics::convert24(const uint8_t* rgb, size_t stride, Frame& output) c
           const auto* p = rgb + (y + dy) * stride + 3 * (x + dx);
           const int r = p[0], g = p[1], b = p[2];
           const int luma = 2126 * r + 7152 * g + 722 * b;
-          output.y.storage[pos] = static_cast<uint16_t>(16 + round_ratio(219LL * luma, 255LL * 10000));
+          output.y.storage[pos] = limited_y8(luma);
           cb += 10000 * b - luma;
           cr += 10000 * r - luma;
         }

@@ -172,6 +172,12 @@ def validate(report, ready, jobs):
                 check(str(model[name]), r[field], field)
             for field in ("fps-num", "fps-den"):
                 check(str(job[field.replace("-", "_")]), r[field], field)
+        elif op == "CAMBI":
+            model = report["models"]["cambi"]
+            for field in ("libvmaf", "commit", "zimg", "depth"):
+                check(str(model[field]), r[field], field)
+            check((model["device"], model["range"]), ("cpu", "limited"), "CAMBI input")
+            check(str(model["lower_is_better"]).lower(), "true", "CAMBI direction")
         elif op == "CVVDP":
             model = report["models"]["cvvdp"]
             for field in ("revision", "device", "fallback", "display"):
@@ -248,12 +254,18 @@ def validate(report, ready, jobs):
                 check(number(row[name]), value, field)
             if trace:
                 index, minimum = min(trace, key=lambda x: x[1])
+                if r["metric"] == "cambi":
+                    index = max(trace, key=lambda x: x[1])[0]
+                    check(r["qcs-reason"], "not-applicable", "CAMBI QCS")
+                    mean = math.fsum(v for _, v in trace)/len(trace)
+                    if not math.isclose(mean, float(row["value"]), abs_tol=1e-10):
+                        raise ValueError("inconsistent CAMBI mean")
                 check(row["minimum_status"], "positive-infinity" if math.isinf(minimum) else "ok", "minimum status")
-                check(index, int(row["worst_index"]), "minimum index")
+                check(index, int(row["worst_index"]), "worst index")
                 check(minimum, number(r["minimum"]), "minimum value")
-                check(row["worst_pts_us"], report["timeline"][index]["pts_us"], "minimum PTS")
+                check(row["worst_pts_us"], report["timeline"][index]["pts_us"], "worst PTS")
             why = r["qcs-reason"]
-            expected_status = {"disabled": "disabled", "none": "ok"}.get(why, "unavailable")
+            expected_status = {"disabled": "disabled", "none": "ok", "not-applicable": "not-applicable"}.get(why, "unavailable")
             check(row["qcs_status"], expected_status, "QCS status")
             if expected_status == "unavailable":
                 check(row["qcs_reason"], why, "QCS reason")

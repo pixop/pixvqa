@@ -229,6 +229,7 @@ void CambiMeter::submit_frame(const Frame& distorted, unsigned index) {
   submit_picture(&dist, index, staging);
 }
 
+#ifndef PIXVQA_FRAME_WORKER_ONLY
 bool CambiMeter::push_raw(YuvReader& reader) {
   ensure_started();
   if (gpu_ || mode_ != CambiMode::Deferred || finished_ || pending_device_)
@@ -255,6 +256,7 @@ bool CambiMeter::push_raw(YuvReader& reader) {
   ++submitted_;
   return true;
 }
+#endif
 
 void CambiMeter::submit_picture(void* dist_picture, unsigned index, double staging_sec) {
   auto& dist = *static_cast<VmafPicture*>(dist_picture);

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "pixvqa/cambi.hpp"
 #include "pixvqa/fipc_frame.hpp"
 #include "pixvqa/pu21.hpp"
 
@@ -11,6 +12,24 @@ inline VideoFormat temporal_format(int width, int height, int depth, bool vmaf) 
   return {width, height, depth == 16 ? 10 : depth,
           vmaf || depth == 8 ? ChromaFormat::YUV420 : ChromaFormat::YUV444};
 }
+
+// A per-side CPU banding meter. Reuse an identical VMAF crop when available.
+// Otherwise retain one luma plane, including for odd-sized visible crops.
+class FrameCambi {
+ public:
+  std::string start(const fipc::Picture& p, int threads, bool shared);
+  double score(const uint8_t* src, size_t stride, const Frame* paired);
+  std::vector<fipc::Field> metadata;
+
+ private:
+#ifdef PIXVQA_HAS_VMAF
+  CambiMeter meter_;
+  Frame luma_;
+  std::optional<HdrRgb48> display_;
+  int threads_ = 1;
+  bool hdr_ = false, wide_ = false;
+#endif
+};
 
 // Own only the planes needed by this job. With matching HLG crops the
 // optional PQ8 output shares the display transform with PU21 and VMAF.

@@ -24,7 +24,7 @@ function(pixvqa_enable_vmaf target)
      NOT "meson_enable_zimg=true" IN_LIST vmaf)
     message(FATAL_ERROR "PIXVQA_VMAF needs the pinned HDR libvmaf and zimg builds")
   endif()
-  target_sources(${target} PRIVATE src/vmaf.cpp)
+  target_sources(${target} PRIVATE src/vmaf.cpp src/cambi.cpp)
   target_include_directories(${target} PRIVATE "${LIBVMAF_PREFIX}/include")
   target_compile_definitions(${target} PRIVATE PIXVQA_HAS_VMAF
       PIXVQA_LIBVMAF_COMMIT=${commit} PIXVQA_ZIMG_VERSION=${zimg_version})

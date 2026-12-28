@@ -11,7 +11,7 @@ def begin_sequence(job, width, height, count, *, mode="buffer", fps=(30, 1),
                    tick=1, interval=1, qcs="on", ranges="none", transfers=("hlg", "pq"),
                    metrics=METRIC, simple_step=None, mos_heights=None, vmaf_distance=None, cvvdp_display=None, **options):
     selected = set(metrics.split(","))
-    if not selected.intersection({METRIC, "simplevqa", "hdr-chipqa"}):
+    if not selected.intersection({METRIC, "cambi", "simplevqa", "hdr-chipqa"}):
         options["sides"] = "none"
     data = request(job, width, height, transfers, metrics=metrics, **options).decode().strip()
     data = data.replace("mode=frame count=1", f"mode={mode} count={count}")
@@ -46,8 +46,8 @@ def sequence(worker, width, height, frames, source, *, mode="buffer", fps=(30, 1
         if reply["op"] == "ACCEPT":
             break
     accepted = reply["metrics"].split(",")
-    native = any(m not in (METRIC, "simplevqa", "hdr-chipqa") for m in accepted)
-    simple = reply.get("simple-sides", "none")
+    native = any(m not in (METRIC, "cambi", "simplevqa", "hdr-chipqa") for m in accepted)
+    dense = [reply.get(key) for key in ("simple-sides", "chip-sides", "cambi-sides")]
     step = int(reply["cvqa-step"])
     if METRIC in accepted:
         assert step == max(1, math.floor(round(fps[0] / fps[1]) * interval + .5)), reply
@@ -64,7 +64,7 @@ def sequence(worker, width, height, frames, source, *, mode="buffer", fps=(30, 1
         take = step and i % step == step // 2 and (not count or i // step < count // step)
         payload = []
         for side in ("left", "right"):
-            rect = reply[side + "-region"] if take or simple in ("both", side) or reply.get("chip-sides") in ("both", side) else roi
+            rect = reply[side + "-region"] if take or "both" in dense or side in dense else roi
             image = source(i, side) if rect != "0:0:0:0" else b""
             payload.append(crop(image, width, size, rect))
         pts = timestamps[i] if timestamps else origin + round(i * 1000000 * fps[1] / (fps[0] or 25))
