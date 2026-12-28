@@ -45,7 +45,16 @@ for line in iter(data.readline, b""):
             size = int(width)*int(height)*6*(int(depth)//8)
     elif op in ("PAIR", "YUV"):
         assert op == ("YUV" if chip else "PAIR")
-        assert len(data.read(size)) == size
+        payload = data.read(size)
+        assert len(payload) == size
+        if os.getenv("TEST_HLG"):
+            n = int(width) * int(height)
+            if chip:
+                # Limited 10-bit luma from the source HLG signal, neutral U/V.
+                assert payload == (502).to_bytes(2, sys.byteorder) * n + (512).to_bytes(2, sys.byteorder) * (n // 2)
+            else:
+                # Both sides converted to PQ (fixtures/hlg_pq.tsv, peak 1000).
+                assert payload == (28940).to_bytes(2, "little") * (6 * n)
         count += 1
         if chip and count == 1 and os.getenv("CHIP_BARRIER"):
             # Neither worker acknowledges its frame until both have it.
@@ -192,6 +201,19 @@ repository = 'repo'
                 self.assertEqual(len(records(result, "SCORE", "pu21-psnr")), 5)
                 scores = sorted(r["value"] for r in records(result, "POOLED"))
                 self.assertEqual(scores, ["117.5", "none" if status == "partial" else "117.5"])
+
+    def test_hlg_signal_and_display_pixels_in_one_job(self):
+        with Worker(self.config, TEST_HLG="1") as w:
+            vmaf = "vmaf" in w.ready["metrics"].split(",")
+            width, height = (1920, 1080) if vmaf else (64, 64)
+            gray = (32768).to_bytes(2, "little") * (width * height * 3)
+            metrics = "cvvdp,hdr-chipqa" + (",vmaf" if vmaf else "")
+            result = sequence(w, width, height, 5, lambda i, side: gray, sides="left",
+                              transfers=("hlg", "hlg"), metrics=metrics, cvvdp_display="standard_hdr_pq")
+            self.assertEqual(result[-1]["status"], "ok", result)
+            self.assertEqual(len(records(result, "POOLED", "hdr-chipqa")), 1)
+            if vmaf:
+                self.assertEqual(len(records(result, "SCORE", "vmaf")), 5)
 
     def test_displays(self):
         with Worker(self.config) as w:

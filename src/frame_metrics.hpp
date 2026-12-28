@@ -8,10 +8,18 @@
 
 namespace pixvqa {
 
-inline VideoFormat temporal_format(int width, int height, int depth, bool vmaf) {
+// RGB24 uses 8-bit 4:2:0 for both. With RGB48, source-domain metrics
+// keep 4:4:4 samples, while display-domain 4:2:0 maps HLG to PQ.
+enum class TemporalInput { Signal, Display420 };
+
+inline VideoFormat temporal_format(int width, int height, int depth, TemporalInput input) {
   return {width, height, depth == 16 ? 10 : depth,
-          vmaf || depth == 8 ? ChromaFormat::YUV420 : ChromaFormat::YUV444};
+          input == TemporalInput::Display420 || depth == 8 ? ChromaFormat::YUV420 : ChromaFormat::YUV444};
 }
+
+// One independent crop, packed Y then U then V. Preserve the source transfer.
+void pack_signal_420(const uint8_t* src, size_t stride, const fipc::Picture& picture, int threads,
+                     std::vector<uint16_t>& planes);
 
 // A per-side CPU banding meter. Reuse an identical VMAF crop when available.
 // Otherwise retain one luma plane, including for odd-sized visible crops.
@@ -37,9 +45,6 @@ class FrameMetrics {
  public:
   FrameMetrics(int width, int height, int requested_threads, const fipc::Picture& left,
                const fipc::Picture& right, const std::vector<std::string>& accepted, bool cvvdp_pq = false);
-  // One independent signal-domain YUV420 converter for HDR-ChipQA.
-  FrameMetrics(const fipc::Picture& picture, int requested_threads);
-  void chipqa_planes(const uint8_t* src, size_t stride, std::vector<uint16_t>& planes);
   const std::vector<uint8_t>& cvvdp_pair() const { return cvvdp_; }
   void set_reference(const uint8_t* rgb, size_t stride, std::vector<uint8_t>* pq8) {
     similarity_.reset();
@@ -48,27 +53,26 @@ class FrameMetrics {
   void set_test(const uint8_t* rgb, size_t stride, std::vector<uint8_t>* pq8) { convert(rgb, stride, test_, pq8); }
   double score(const std::string& metric);
   const char* clamp() const;
-  const Frame& reference(bool vmaf) const { return ref_.temporal(vmaf); }
-  const Frame& test(bool vmaf) const { return test_.temporal(vmaf); }
+  const Frame& reference(TemporalInput input) const { return ref_.temporal(input, format_.bit_depth); }
+  const Frame& test(TemporalInput input) const { return test_.temporal(input, format_.bit_depth); }
 
  private:
   struct Side {
-    Frame yuv, vmaf, xpsnr;
-    const Frame& temporal(bool for_vmaf) const {
-      const auto& wide = for_vmaf ? vmaf : xpsnr;
-      return wide.y.storage.empty() ? yuv : wide;
+    Frame yuv, display420, signal444;
+    const Frame& temporal(TemporalInput input, int depth) const {
+      if (depth == 8) return yuv;
+      return input == TemporalInput::Display420 ? display420 : signal444;
     }
     bool hlg = false, render_pq = false;
     std::optional<HdrRgb48> display;
     Pu21Image pu;
   };
   void convert(const uint8_t* rgb, size_t stride, Side& output, std::vector<uint8_t>* pq8);
-  void convert24(const uint8_t* rgb, size_t stride, Frame& output) const;
 
   VideoFormat format_;
   Side ref_, test_;
   int threads_;
-  bool sample_, hdr_, vmaf10_, xpsnr10_, pu_, ssim_, msssim_;
+  bool sample_, hdr_, display420_, signal444_, pu_, ssim_, msssim_;
   std::vector<uint8_t> cvvdp_;
   std::optional<Pu21FrameScore> similarity_;
 };

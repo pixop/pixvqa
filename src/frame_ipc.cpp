@@ -310,7 +310,6 @@ struct Input {
   FrameChipqa* chip_model = nullptr;
   std::vector<uint16_t> chip_planes{};
   Record chip_result{};
-  std::unique_ptr<FrameMetrics> chip_converter{};
   std::string chip_failure{};
 
   std::string nr_error(const JobRequest& job) const {
@@ -503,7 +502,6 @@ bool negotiate_chip(const JobRequest& job, Input& left, Input& right, ChipWorker
       input.chip_failure = input.chip_result.get("reason");
       input.chip_model = nullptr;
     } else {
-      input.chip_converter = std::make_unique<FrameMetrics>(input.picture, budget);
       input.region = input.region.joined(input.picture.nr);
     }
   });
@@ -520,9 +518,9 @@ bool negotiate_chip(const JobRequest& job, Input& left, Input& right, ChipWorker
   return info != nullptr;
 }
 
-void push_chip(Input& input, const std::vector<uint8_t>& pixels) {
+void push_chip(Input& input, const std::vector<uint8_t>& pixels, int threads) {
   if (!input.chip_failure.empty()) return;
-  input.chip_converter->chipqa_planes(input.crop(pixels, input.picture.nr), input.stride(), input.chip_planes);
+  pack_signal_420(input.crop(pixels, input.picture.nr), input.stride(), input.picture, threads, input.chip_planes);
   const auto result = input.chip_model->append(input.chip_planes);
   if (result.op == "ERROR") input.chip_failure = result.get("reason");
 }
@@ -835,8 +833,8 @@ void serve_job(const Record& begin, FrameCvqa& model, FrameSimple& spatial, Fram
       }
     }
     if (banding) {
-      score_cambi(id, next, left, rgb, scorer ? &scorer->reference(true) : nullptr, sequence, partial);
-      score_cambi(id, next, right, test_pixels, scorer ? &scorer->test(true) : nullptr, sequence, partial);
+      score_cambi(id, next, left, rgb, scorer ? &scorer->reference(TemporalInput::Display420) : nullptr, sequence, partial);
+      score_cambi(id, next, right, test_pixels, scorer ? &scorer->test(TemporalInput::Display420) : nullptr, sequence, partial);
     }
     if (sequence && sample) {
       left.prepare(rgb, threads);
@@ -847,9 +845,9 @@ void serve_job(const Record& begin, FrameCvqa& model, FrameSimple& spatial, Fram
       push_simple(spatial, right, test_pixels, threads, next, sample);
     }
     if (chip_stream && sequence->cadence().empty()) {
-      chips.run(left.chip_model, right.chip_model, threads, [&](FrameChipqa& model, int) {
-        if (&model == &chips.left) push_chip(left, rgb);
-        else push_chip(right, test_pixels);
+      chips.run(left.chip_model, right.chip_model, threads, [&](FrameChipqa& model, int budget) {
+        if (&model == &chips.left) push_chip(left, rgb, budget);
+        else push_chip(right, test_pixels, budget);
       });
     }
     if (nr && (!sequence || sequence->schedule.complete(next))) {

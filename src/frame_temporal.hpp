@@ -23,7 +23,7 @@ class FrameTemporal {
     if (!num) return "unknown-cadence";
     const int threads = requested_threads ? requested_threads : std::min(logical_processors(), 4);
     is_vmaf_ = name == "vmaf";
-    const auto fmt = temporal_format(width, height, depth, is_vmaf_);
+    const auto fmt = temporal_format(width, height, depth, input());
     try {
       if (!is_vmaf_) {
         const int rate = xpsnr_integer_rate(num, den);
@@ -82,8 +82,8 @@ class FrameTemporal {
         if (reply.op == "ERROR") error = reply.get("reason");
         return;
       }
-      const auto& ref = frames.reference(is_vmaf_);
-      const auto& dist = frames.test(is_vmaf_);
+      const auto& ref = frames.reference(input());
+      const auto& dist = frames.test(input());
       if (!is_vmaf_) scores_.push_back(xpsnr_.push(ref, dist).avg);
 #ifdef PIXVQA_HAS_VMAF
       else vmaf_.push(ref, dist);
@@ -141,6 +141,8 @@ class FrameTemporal {
   double pooled = 0;
 
  private:
+  TemporalInput input() const { return is_vmaf_ ? TemporalInput::Display420 : TemporalInput::Signal; }
+
   bool valid(double value) const {
     if (cvvdp_) return std::isfinite(value) && value <= 10;
     return std::isfinite(value) || (!is_vmaf_ && std::isinf(value) && value > 0);

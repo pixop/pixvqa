@@ -29,7 +29,87 @@ uint16_t read16(const uint8_t* p) {
   return static_cast<uint16_t>(p[0] | (p[1] << 8));
 }
 
+struct Planes420 {
+  uint16_t* y;
+  uint16_t* u;
+  uint16_t* v;
+};
+
+Planes420 planes420(Frame& frame) {
+  return {frame.y.ptr(), frame.u.ptr(), frame.v.ptr()};
+}
+
+// Full-range packed RGB24 -> BT.709 limited-range YUV420. Average the
+// unquantized chroma over each centered 2x2 cell and round only once.
+void convert24(const uint8_t* rgb, size_t stride, int width, int height, Planes420 output) {
+  for (int y = 0; y < height; y += 2) {
+    for (int x = 0; x < width; x += 2) {
+      int64_t cb = 0, cr = 0;
+      for (int dy = 0; dy < 2; ++dy) {
+        for (int dx = 0; dx < 2; ++dx) {
+          const size_t pos = static_cast<size_t>(y + dy) * width + x + dx;
+          const auto* p = rgb + (y + dy) * stride + 3 * (x + dx);
+          const int r = p[0], g = p[1], b = p[2];
+          const int luma = 2126 * r + 7152 * g + 722 * b;
+          output.y[pos] = limited_y8(luma);
+          cb += 10000 * b - luma;
+          cr += 10000 * r - luma;
+        }
+      }
+      const size_t chroma = static_cast<size_t>(y / 2) * (width / 2) + x / 2;
+      output.u[chroma] = static_cast<uint16_t>(128 + round_ratio(112 * cb, 4LL * 255 * 9278));
+      output.v[chroma] = static_cast<uint16_t>(128 + round_ratio(112 * cr, 4LL * 255 * 7874));
+    }
+  }
+}
+
+// The caller chooses native signal codes or a display transform. The
+// chroma siting, averaging and quantization are identical in both paths.
+template <class Pixel>
+void convert48_row(const uint8_t* rgb, size_t stride, int w, int row, int kr, int kb,
+                   Planes420 output, const Pixel& pixel) {
+  const int kg = 10000 - kr - kb;
+  // A whole 2x2 cell belongs to one thread. Average unrounded chroma,
+  // then quantize once to limited-range 10-bit 4:2:0 (ties away).
+  for (int x = 0; x < w; x += 2) {
+    int64_t cb = 0, cr = 0;
+    for (int dy = 0; dy < 2; ++dy) {
+      const auto* p = rgb + (2 * row + dy) * stride + 6 * x;
+      size_t i = static_cast<size_t>(2 * row + dy) * w + x;
+      for (int dx = 0; dx < 2; ++dx, ++i, p += 6) {
+        const auto code = pixel(p, i);
+        const int64_t y = kr * code[0] + kg * code[1] + kb * code[2];
+        output.y[i] = limited_y10(y);
+        cb += 10000 * code[2] - y;
+        cr += 10000 * code[0] - y;
+      }
+    }
+    const size_t j = static_cast<size_t>(row) * (w / 2) + x / 2;
+    output.u[j] = 512 + round_ratio(448 * cb, 4LL * 65535 * (10000 - kb));
+    output.v[j] = 512 + round_ratio(448 * cr, 4LL * 65535 * (10000 - kr));
+  }
+}
+
 }  // namespace
+
+void pack_signal_420(const uint8_t* src, size_t stride, const fipc::Picture& picture, int threads,
+                     std::vector<uint16_t>& planes) {
+  const int w = picture.nr.w, h = picture.nr.h;
+  if ((w | h) & 1) throw std::invalid_argument("4:2:0 needs even dimensions");
+  const auto n = static_cast<size_t>(w) * h;
+  planes.resize(n + n / 2);
+  const Planes420 output{planes.data(), planes.data() + n, planes.data() + n + n / 4};
+  if (picture.rgb_depth == 8) return convert24(src, stride, w, h, output);
+
+  const int kr = picture.hdr() ? 2627 : 2126, kb = picture.hdr() ? 593 : 722;
+  const auto signal = [](const uint8_t* p, size_t) {
+    return HdrRgb48::Codes{read16(p), read16(p + 2), read16(p + 4)};
+  };
+  PersistentFor::instance().run(threads, 0, h / 2, [&](int first, int end) {
+    for (int row = first; row < end; ++row)
+      convert48_row(src, stride, w, row, kr, kb, output, signal);
+  });
+}
 
 #ifdef PIXVQA_HAS_VMAF
 std::string FrameCambi::start(const fipc::Picture& p, int threads, bool shared) {
@@ -109,42 +189,22 @@ FrameMetrics::FrameMetrics(int width, int height, int requested_threads, const f
   msssim_ = wants("pu21-msssim");
   const bool rgb = wants("pu21-psnr"), luminance = ssim_ || msssim_;
   pu_ = rgb || luminance;
-  xpsnr10_ = wants("xpsnr") && left.rgb_depth == 16;
-  vmaf10_ = wants("vmaf") && left.rgb_depth == 16;
-  if (vmaf10_ && ((width % 2) || (height % 2))) throw std::invalid_argument("invalid VMAF geometry");
+  signal444_ = wants("xpsnr") && left.rgb_depth == 16;
+  display420_ = wants("vmaf") && left.rgb_depth == 16;
+  if (display420_ && ((width % 2) || (height % 2))) throw std::invalid_argument("invalid 4:2:0 geometry");
   if (wants("cvvdp")) cvvdp_.resize(static_cast<size_t>(width) * height * (left.rgb_depth == 16 ? 12 : 6));
   auto setup = [&](Side& side, const fipc::Picture& p) {
     if (sample_) side.yuv.allocate(format_);
-    if (xpsnr10_) side.xpsnr.allocate(temporal_format(width, height, p.rgb_depth, false));
-    if (vmaf10_) side.vmaf.allocate(temporal_format(width, height, p.rgb_depth, true));
+    if (signal444_) side.signal444.allocate(temporal_format(width, height, p.rgb_depth, TemporalInput::Signal));
+    if (display420_) side.display420.allocate(temporal_format(width, height, p.rgb_depth, TemporalInput::Display420));
     side.hlg = p.transfer == "hlg";
     side.render_pq = cvvdp_pq && side.hlg;
-    if (pu_ || side.render_pq || (vmaf10_ && side.hlg))
+    if (pu_ || side.render_pq || (display420_ && side.hlg))
       side.display.emplace(side.hlg ? HdrTransfer::Hlg : HdrTransfer::Pq, p.peak, p.gamma);
     if (pu_) side.pu.prepare(width, height, rgb, luminance);
   };
   setup(ref_, left);
   setup(test_, right);
-}
-
-FrameMetrics::FrameMetrics(const fipc::Picture& p, int requested_threads)
-    : format_{p.nr.w, p.nr.h, p.rgb_depth, ChromaFormat::YUV420},
-      threads_(requested_threads ? requested_threads : std::min(logical_processors(), 4)),
-      sample_(p.rgb_depth == 8), hdr_(p.hdr()), vmaf10_(!sample_), xpsnr10_(false),
-      pu_(false), ssim_(false), msssim_(false) {
-  // Reuse the 4:2:0 converter without attaching a display transform.
-  // ChipQA's experimental HLG path consumes the original HLG codes.
-  if (sample_) ref_.yuv.allocate(format_);
-  else ref_.vmaf.allocate(temporal_format(p.nr.w, p.nr.h, p.rgb_depth, true));
-}
-
-void FrameMetrics::chipqa_planes(const uint8_t* src, size_t stride, std::vector<uint16_t>& planes) {
-  set_reference(src, stride, nullptr);
-  const auto& frame = reference(true);
-  planes.clear();
-  planes.reserve(static_cast<size_t>(format_.width) * format_.height * 3 / 2);
-  for (const auto* p : {&frame.y, &frame.u, &frame.v})
-    planes.insert(planes.end(), p->storage.begin(), p->storage.end());
 }
 
 void FrameMetrics::convert(const uint8_t* rgb, size_t stride, Side& output, std::vector<uint8_t>* pq8) {
@@ -155,10 +215,10 @@ void FrameMetrics::convert(const uint8_t* rgb, size_t stride, Side& output, std:
     if (output.render_pq) render = out;
     else {
       for (int y = 0; y < format_.height; ++y) std::copy_n(rgb + y * stride, row, out + y * row);
-      if (!sample_ && !pu_ && !vmaf10_ && !xpsnr10_) return;
+      if (!sample_ && !pu_ && !display420_ && !signal444_) return;
     }
   }
-  if (format_.bit_depth == 8) return convert24(rgb, stride, output.yuv);
+  if (format_.bit_depth == 8) return convert24(rgb, stride, format_.width, format_.height, planes420(output.yuv));
   const int kr = hdr_ ? 2627 : 2126, kb = hdr_ ? 593 : 722, kg = 10000 - kr - kb;
   // When the two crops agree, share the HLG inverse OETF and OOTF with
   // the learned estimate.
@@ -174,7 +234,7 @@ void FrameMetrics::convert(const uint8_t* rgb, size_t stride, Side& output, std:
   std::atomic<bool> clipped{false};
   const auto pixel = [&](const uint8_t* p, size_t i, bool& outside) {
     const auto r = read16(p), g = read16(p + 2), b = read16(p + 4);
-    if (sample_ || xpsnr10_) {
+    if (sample_ || signal444_) {
       // Preserve source-domain nonlinear samples and co-sited 4:4:4 chroma.
       // XPSNR's signed history needs the file backend's validated 10-bit range.
       const int64_t y = kr * r + kg * g + kb * b;
@@ -184,7 +244,7 @@ void FrameMetrics::convert(const uint8_t* rgb, size_t stride, Side& output, std:
         out.v.storage[i] = 128 * scale + round_ratio(112 * scale * (10000 * r - y), 65535LL * (10000 - kr));
       };
       if (sample_) store(output.yuv, 256);
-      if (xpsnr10_) store(output.xpsnr, 4);
+      if (signal444_) store(output.signal444, 4);
     }
 
     HdrRgb48::Codes codes{r, g, b};
@@ -193,7 +253,7 @@ void FrameMetrics::convert(const uint8_t* rgb, size_t stride, Side& output, std:
       // VMAF and the PQ display can share an HLG rendering. Native PQ passes through.
       const auto light = output.display->display(codes);
       if (pu_) outside |= output.pu.encode(i, light);
-      if ((vmaf10_ || render) && output.hlg) codes = HdrRgb48::encode_pq(light);
+      if ((display420_ || render) && output.hlg) codes = HdrRgb48::encode_pq(light);
       if (render) {
         for (int c = 0; c < 3; ++c) {
           render[i * 6 + c * 2] = static_cast<uint8_t>(codes[c]);
@@ -201,7 +261,7 @@ void FrameMetrics::convert(const uint8_t* rgb, size_t stride, Side& output, std:
         }
       }
       if (packed) {
-        if (vmaf10_) {
+        if (display420_) {
           for (int c = 0; c < 3; ++c) packed[i * 3 + c] = static_cast<uint8_t>((codes[c] + 128) / 257);
         } else {
           const auto code = HdrRgb48::encode_pq8(light);
@@ -213,62 +273,21 @@ void FrameMetrics::convert(const uint8_t* rgb, size_t stride, Side& output, std:
   };
 
   const int w = format_.width;
-  PersistentFor::instance().run(threads_, 0, vmaf10_ ? format_.height / 2 : format_.height, [&](int first, int end) {
+  PersistentFor::instance().run(threads_, 0, display420_ ? format_.height / 2 : format_.height, [&](int first, int end) {
     bool outside = false;
     for (int row = first; row < end; ++row) {
-      if (!vmaf10_) {
+      if (!display420_) {
         const auto* p = rgb + row * stride;
         size_t i = static_cast<size_t>(row) * w;
         for (int x = 0; x < w; ++x, ++i, p += 6) pixel(p, i, outside);
         continue;
       }
-      // A whole 2x2 cell belongs to one thread. Average unrounded chroma,
-      // then quantize once to limited-range 10-bit 4:2:0 (ties away).
-      for (int x = 0; x < w; x += 2) {
-        int64_t cb = 0, cr = 0;
-        for (int dy = 0; dy < 2; ++dy) {
-          const auto* p = rgb + (2 * row + dy) * stride + 6 * x;
-          size_t i = static_cast<size_t>(2 * row + dy) * w + x;
-          for (int dx = 0; dx < 2; ++dx, ++i, p += 6) {
-            const auto code = pixel(p, i, outside);
-            const int64_t y = kr * code[0] + kg * code[1] + kb * code[2];
-            output.vmaf.y.storage[i] = limited_y10(y);
-            cb += 10000 * code[2] - y;
-            cr += 10000 * code[0] - y;
-          }
-        }
-        const size_t j = static_cast<size_t>(row) * (w / 2) + x / 2;
-        output.vmaf.u.storage[j] = 512 + round_ratio(448 * cb, 4LL * 65535 * (10000 - kb));
-        output.vmaf.v.storage[j] = 512 + round_ratio(448 * cr, 4LL * 65535 * (10000 - kr));
-      }
+      convert48_row(rgb, stride, w, row, kr, kb, planes420(output.display420),
+                    [&](const uint8_t* p, size_t i) { return pixel(p, i, outside); });
     }
     if (outside) clipped.store(true, std::memory_order_relaxed);
   });
   output.pu.clamped = clipped.load(std::memory_order_relaxed);
-}
-
-// Full-range packed RGB24 -> BT.709 limited-range YUV420. Average the
-// unquantized chroma over each centered 2x2 cell and round only once.
-void FrameMetrics::convert24(const uint8_t* rgb, size_t stride, Frame& output) const {
-  for (int y = 0; y < format_.height; y += 2) {
-    for (int x = 0; x < format_.width; x += 2) {
-      int64_t cb = 0, cr = 0;
-      for (int dy = 0; dy < 2; ++dy) {
-        for (int dx = 0; dx < 2; ++dx) {
-          const size_t pos = static_cast<size_t>(y + dy) * format_.width + x + dx;
-          const auto* p = rgb + (y + dy) * stride + 3 * (x + dx);
-          const int r = p[0], g = p[1], b = p[2];
-          const int luma = 2126 * r + 7152 * g + 722 * b;
-          output.y.storage[pos] = limited_y8(luma);
-          cb += 10000 * b - luma;
-          cr += 10000 * r - luma;
-        }
-      }
-      const size_t chroma = static_cast<size_t>(y / 2) * format_.chroma_width() + x / 2;
-      output.u.storage[chroma] = static_cast<uint16_t>(128 + round_ratio(112 * cb, 4LL * 255 * 9278));
-      output.v.storage[chroma] = static_cast<uint16_t>(128 + round_ratio(112 * cr, 4LL * 255 * 7874));
-    }
-  }
 }
 
 const char* FrameMetrics::clamp() const {
