@@ -173,6 +173,8 @@ for i in range(1000):
         break
     if line.startswith(b"POOL "):
         import struct
+        with (root / "pools").open("ab") as out:
+            out.write(line)
         count = int(line.split()[1])
         values = struct.unpack(f"={count}f", source.read(count*4))
         raw = sum(values)/count + (1 if mode == "bad-pool" else 0)

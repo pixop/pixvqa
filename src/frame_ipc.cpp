@@ -555,6 +555,13 @@ void push_simple(FrameSimple& model, Input& input, const std::vector<uint8_t>& p
   if (reply.op == "ERROR") input.failure = reply.get("reason");
 }
 
+void report_summary(const std::string& id, const FrameSequence& sequence, uint64_t count,
+                    const FrameSequence::Metric& metric, bool& partial) {
+  const auto summary = sequence.summary(id, count, metric);
+  if (summary.failed) partial = true;
+  send("SUMMARY", summary.fields);
+}
+
 void finish_simple(const std::string& id, FrameSequence& sequence, FrameSimple& model,
                    const Input& input, uint64_t count, bool& partial) {
   if (!input.simple) return;
@@ -579,8 +586,8 @@ void finish_simple(const std::string& id, FrameSequence& sequence, FrameSimple& 
       metric.raw = std::move(logits);
       if (!metric.agrees_with_pool(result.get("value"))) reason = "pool-mismatch";
     }
-    if (reason.empty()) metric.pool = result.get("value");
-    else metric.failure = reason;
+    if (reason.empty()) metric.pool.value = result.get("value");
+    else metric.pool.failure = reason;
     for (uint64_t i = 0; i < windows; ++i) {
       const auto index = i * sequence.simple.step;
       std::vector<fipc::Field> row{{"id", id}, {"index", to_string(index)}, {"metric", simple}, {"side", input.side}};
@@ -593,9 +600,8 @@ void finish_simple(const std::string& id, FrameSequence& sequence, FrameSimple& 
         send("ERROR", row);
       }
     }
-    auto summary = sequence.summary(id, count, metric, partial);
-    for (const auto* key : {"rss", "allocated", "reserved"}) summary.emplace_back(key, field(key));
-    send("SUMMARY", summary);
+    for (const auto* key : {"rss", "allocated", "reserved"}) metric.pool.metadata.emplace_back(key, field(key));
+    report_summary(id, sequence, count, metric, partial);
     return;
   }
   send("POOLED", {{"id", id}, {"metric", simple}, {"side", input.side},
@@ -627,6 +633,35 @@ void estimate(const std::string& id, uint64_t position, FrameCvqa& model, int th
                  {"rss", result.get("rss")}, {"allocated", result.get("allocated")}, {"reserved", result.get("reserved")}});
 }
 
+void finish_cvqa(FrameSequence& sequence, FrameCvqa& model, const Input& input, uint64_t count) {
+  if (!input.estimate) return;
+  auto& metric = sequence.metrics[input.meter];
+  auto& pool = metric.pool;
+  const auto expected = count / sequence.schedule.step;
+  const auto height = sequence.mos_height(input.side);
+  pool.failure = sequence.nr_error(count);
+  if (pool.failure.empty() && (metric.samples != expected || metric.raw.size() != expected))
+    pool.failure = "incomplete-samples";
+  Record result;
+  if (pool.failure.empty()) {
+    const auto transfer = input.picture.hdr() ? fipc::effective_transfer(input.picture) : "sdr";
+    result = model.pool(metric.raw, transfer, height);
+    if (result.op == "ERROR") pool.failure = result.get("reason");
+    else if (!metric.agrees_with_pool(result.get("raw"))) pool.failure = "pool-mismatch";
+    else {
+      pool.value = result.get("value");
+      pool.raw = result.get("raw");
+    }
+  }
+  if (height) {
+    const bool calibrated = pool.failure.empty() && result.fields.count("estimated-mos");
+    const auto field = [&](const char* key) { return calibrated ? result.get(key) : "none"; };
+    const auto reason = !pool.failure.empty() ? pool.failure : calibrated ? "none" : "calibration-unavailable";
+    pool.metadata = {{"estimated-mos", field("estimated-mos")}, {"mos-method", field("mos-method")},
+                     {"mos-version", field("mos-version")}, {"mos-height", to_string(height)}, {"mos-reason", reason}};
+  }
+}
+
 // Stop-and-wait gives the reader a strict bound of one outstanding pair.
 // All conversion and kernel buffers are owned by this job, never by the next.
 void serve_job(const Record& begin, FrameCvqa& model, FrameSimple& spatial, FrameCvvdp& perceptual,
@@ -636,7 +671,7 @@ void serve_job(const Record& begin, FrameCvqa& model, FrameSimple& spatial, Fram
   const auto count = job.count;
   const int threads = job.threads;
   std::optional<FrameSequence> state;
-  if (job.temporal) state.emplace(begin, job.metrics, model);
+  if (job.temporal) state.emplace(begin, job.metrics);
   auto* sequence = state ? &*state : nullptr;
   std::string display;
   std::map<std::string, FrameTemporal> meters;
@@ -686,8 +721,7 @@ void serve_job(const Record& begin, FrameCvqa& model, FrameSimple& spatial, Fram
     for (auto* input : {&left, &right}) {
       if (!input->estimate) continue;
       input->meter = sequence->metrics.size();
-      // Only accepted SDR pictures and PQ (including rendered HLG) reach the model.
-      sequence->accept(cvqa, input->side).mos_transfer = input->picture.hdr() ? fipc::effective_transfer(input->picture) : "sdr";
+      sequence->accept(cvqa, input->side);
     }
   }
   if (native.empty() && !banding && !nr && !streaming && !chip_stream) {
@@ -744,8 +778,8 @@ void serve_job(const Record& begin, FrameCvqa& model, FrameSimple& spatial, Fram
         if (!meter.error.empty()) partial = true;
         if (sequence) {
           auto& stats = sequence->metrics[i];
-          stats.failure = meter.error;
-          if (stats.failure.empty()) stats.pool = score_value(meter.pooled, metric);
+          stats.pool.failure = meter.error;
+          if (stats.pool.failure.empty()) stats.pool.value = score_value(meter.pooled, metric);
         }
         for (uint64_t at = 0; at < next; ++at) {
           if (!meter.error.empty()) {
@@ -758,8 +792,9 @@ void serve_job(const Record& begin, FrameCvqa& model, FrameSimple& spatial, Fram
         }
       }
       if (sequence) {
-        for (const auto& metric : sequence->metrics)
-          send("SUMMARY", sequence->summary(id, next, metric, partial));
+        finish_cvqa(*sequence, model, left, next);
+        finish_cvqa(*sequence, model, right, next);
+        for (const auto& metric : sequence->metrics) report_summary(id, *sequence, next, metric, partial);
         if (streaming) {
           finish_simple(id, *sequence, spatial, left, next, partial);
           finish_simple(id, *sequence, spatial, right, next, partial);

@@ -1,6 +1,5 @@
 #pragma once
 
-#include "frame_model.hpp"
 #include "pixvqa/fipc_sequence.hpp"
 #include "pixvqa/qcs.hpp"
 
@@ -14,10 +13,21 @@ namespace pixvqa {
 // to survive to END, to reproduce the adapter's torch.mean reduction.
 class FrameSequence {
  public:
+  // Finalized by the owner of the temporal meter or model before reporting.
+  struct Pool {
+    std::string value, failure;
+    std::string raw = "none";
+    std::vector<fipc::Field> metadata;
+  };
+
+  struct Summary {
+    std::vector<fipc::Field> fields;
+    bool failed;
+  };
+
   struct Metric {
     std::string name, side;
-    // The temporal meters pool in their own distortion or model domain.
-    std::string pool, failure, mos_transfer;
+    Pool pool;
     QcsAccum qcs;
     bool psnr = false;
     double sum = 0, minimum = 0, maximum = 0;
@@ -62,8 +72,7 @@ class FrameSequence {
     }
   };
 
-  FrameSequence(const fipc::Record& begin, const std::vector<std::string>& selection, FrameCvqa& cvqa)
-      : cvqa_(cvqa) {
+  FrameSequence(const fipc::Record& begin, const std::vector<std::string>& selection) {
     using fipc::require;
     const auto& qcs = begin.get("qcs");
     require(qcs == "on" || qcs == "off", "invalid qcs switch");
@@ -137,39 +146,20 @@ class FrameSequence {
       cadence_ = "irregular-cadence";
   }
 
-  std::vector<fipc::Field> summary(const std::string& id, uint64_t frames, const Metric& m,
-                                   bool& partial) const {
+  uint64_t mos_height(const std::string& side) const { return side == "left" ? left_height_ : right_height_; }
+
+  Summary summary(const std::string& id, uint64_t frames, const Metric& m) const {
     const bool cvqa = m.name == "cvqa-hdr-nr";
     const bool motion = m.name == "simplevqa";
     const uint64_t expected = motion ? frames / simple.step : cvqa ? frames / schedule.step : frames;
     const uint64_t n = m.samples;
     fipc::require(n <= expected, "excess sequence scores");
-    std::string reason = "none", value = "none", raw = "none";
-    const auto height = cvqa ? (m.side == "left" ? left_height_ : right_height_) : 0;
-    std::string mos = "none", method = "none", version = "none";
-    if (cvqa) {
-      if (!cadence_.empty()) reason = cadence_;
-      else if (expected < 2) reason = "need-two-complete-intervals";
-      else if (n != expected || m.raw.size() != expected) reason = "incomplete-samples";
+    std::string reason = "none", value = "none";
+    if (cvqa || motion || fipc::deferred(m.name)) {
+      if (!m.pool.failure.empty()) reason = m.pool.failure;
       else {
-        const auto pooled = cvqa_.pool(m.raw, m.mos_transfer, height);
-        if (pooled.op == "ERROR") reason = pooled.get("reason");
-        else if (!m.agrees_with_pool(pooled.get("raw"))) reason = "pool-mismatch";
-        else {
-          value = pooled.get("value");
-          raw = pooled.get("raw");
-          if (height && pooled.fields.count("estimated-mos")) {
-            mos = pooled.get("estimated-mos");
-            method = pooled.get("mos-method");
-            version = pooled.get("mos-version");
-          }
-        }
-      }
-    } else if (motion || fipc::deferred(m.name)) {
-      if (!m.failure.empty()) reason = m.failure;
-      else {
-        fipc::require(n == expected && !m.pool.empty(), "incomplete deferred scores");
-        value = m.pool;
+        fipc::require(n == expected && !m.pool.value.empty(), "incomplete deferred scores");
+        value = m.pool.value;
       }
     } else if (n) {
       const double mean = m.sum / n;
@@ -177,22 +167,17 @@ class FrameSequence {
     } else {
       reason = "no-valid-samples";
     }
-    if (reason != "none") partial = true;
     const bool banding = m.name == "cambi";
     const std::string why = banding ? "not-applicable" : !enabled_ ? "disabled" : reason != "none" ? reason :
                             !cadence_.empty() ? cadence_ : n < 2 ? "need-two-samples" : "none";
     std::vector<fipc::Field> fields{
         {"id", id}, {"metric", m.name}, {"side", m.side}, {"samples", std::to_string(n)},
-        {"excluded", std::to_string(expected - n)}, {"value", value}, {"raw", raw}, {"reason", reason},
+        {"excluded", std::to_string(expected - n)}, {"value", value}, {"raw", m.pool.raw}, {"reason", reason},
         {"minimum", n ? fipc::decimal(m.minimum) : "none"}, {"worst-index", n ? std::to_string(m.worst) : "none"},
         {"qcs", why == "none" ? fipc::decimal(m.qcs.percent()) : "none"}, {"qcs-reason", why},
         {"lower", banding ? "none" : fipc::decimal(m.qcs.lower)}, {"upper", banding ? "none" : fipc::decimal(m.qcs.upper)}};
-    if (height) {
-      const auto mos_reason = reason == "none" && mos == "none" ? "calibration-unavailable" : reason;
-      fields.insert(fields.end(), {{"estimated-mos", mos}, {"mos-method", method}, {"mos-version", version},
-                                   {"mos-height", std::to_string(height)}, {"mos-reason", mos_reason}});
-    }
-    return fields;
+    fields.insert(fields.end(), m.pool.metadata.begin(), m.pool.metadata.end());
+    return {std::move(fields), reason != "none"};
   }
 
   std::vector<Metric> metrics;
@@ -210,7 +195,6 @@ class FrameSequence {
     return value;
   }
 
-  FrameCvqa& cvqa_;
   uint64_t left_height_ = 0, right_height_ = 0;
   bool enabled_ = false;
   std::map<std::string, fipc::Bounds> ranges_;

@@ -52,6 +52,19 @@ class Sequences(unittest.TestCase):
         # It must never ask the model to infer from an incomplete interval.
         self.assertEqual(len(list(self.root.glob("*.rgb"))), 8*2*3*2)
 
+    def test_one_pool_per_complete_side(self):
+        with Worker(self.config, TEST_BACKEND="sequence") as w:
+            opts = dict(mode="capture", mos_heights=(1080, 2160), transfers=("hlg", "bt709"))
+            sequence(w, 12, 12, 70, image, cancel=65, **opts)
+            sequence(w, 12, 12, 40, image, **opts)
+            self.assertFalse((self.root / "pools").exists())
+            result = sequence(w, 12, 12, 60, image, **opts)
+            self.assertEqual(len(summaries(result)), 2)
+            result = sequence(w, 12, 12, 90, image, sides="right", **opts)
+            self.assertEqual(set(summaries(result)), {(METRIC, "right")})
+        self.assertEqual((self.root / "pools").read_text().splitlines(),
+                         ["POOL 2 pq 1080", "POOL 2 sdr 2160", "POOL 3 sdr 2160"])
+
     def test_mos_negotiation_and_routes(self):
         with Worker(self.config, TEST_BACKEND="sequence") as w:
             self.assertIn("cvqa-mos", w.ready["modes"].split(","))
