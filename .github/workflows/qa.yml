@@ -38,8 +38,10 @@ jobs:
           cmake --build build/portable --config Release --parallel
           ctest --test-dir build/portable -C Release --output-on-failure --no-tests=error
           cmake --build build/portable --config Release --target package
-      - name: Check learned dependency profiles
-        run: python scripts/test_learned_env_pins.py
+      - name: Check learned dependency profiles and paths
+        run: |
+          python scripts/test_learned_env_pins.py
+          python scripts/test_learned_config_path_migration.py
 
   cpu-hosted:
     name: CPU build and hosted tests

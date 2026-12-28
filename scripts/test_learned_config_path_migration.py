@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regression: migrate legacy [learned].path ~/bin to managed venv bin."""
+"""Regression checks for learned path migration and UTF-8 output."""
 from __future__ import annotations
 
 import json
@@ -76,10 +76,31 @@ def test_empty_and_fresh_install() -> None:
     print("PASS: empty and fresh installs receive managed learned.path")
 
 
+def test_utf8_install_and_reuse() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        base = Path(tmp)
+        example = base / "example.toml"
+        example.write_text("[simplevqa]\n", encoding="utf-8")
+        dest = base / "local.toml"
+        repo = str(base / "PixVQA Å 日本" / "SimpleVQA")
+        defaults = {"simplevqa.repository": repo}
+        merge_config(example, dest, defaults)
+        fresh = dest.read_text(encoding="utf-8")
+        assert json.dumps(repo, ensure_ascii=False) in fresh
+        assert tomllib.loads(fresh)["simplevqa"]["repository"] == repo
+        dest.write_text(f"[simplevqa]\nrepository = {json.dumps(repo)}\n", encoding="utf-8")
+        merge_config(example, dest, defaults)
+        assert dest.read_text(encoding="utf-8") == fresh
+        merge_config(example, dest, {"simplevqa.repository": "/custom"})
+        assert dest.read_text(encoding="utf-8") == fresh
+    print("PASS: fresh and existing Unicode model directories use UTF-8")
+
+
 def main() -> int:
     test_legacy_tilde_bin_migrates()
     test_custom_path_preserved()
     test_empty_and_fresh_install()
+    test_utf8_install_and_reuse()
     return 0
 
 

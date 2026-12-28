@@ -26,59 +26,32 @@ offline="${PIXVQA_LEARNED_INSTALL_OFFLINE:-}"
   exit 2
 }
 
-canonical_python_from_config() {
-  local py="$1"
-  "$py" - "$config" <<'PY' 2>/dev/null || true
-import pathlib, re, sys
-path = pathlib.Path(sys.argv[1])
-if not path.is_file():
-    sys.exit(0)
-text = path.read_text()
-match = re.search(r'^\s*python\s*=\s*"((?:\\.|[^"\\])*)"\s*$', text, re.MULTILINE)
-if not match:
-    match = re.search(r"^\s*python\s*=\s*'((?:\\.|[^'\\])*)'\s*$", text, re.MULTILINE)
-if not match:
-    sys.exit(0)
-raw = bytes(match.group(1), "utf-8").decode("unicode_escape")
-cfg_dir = path.parent.resolve()
-if not raw or raw.find("/") == -1:
-    print("")
-elif raw.startswith("~/"):
-    home = pathlib.Path.home()
-    print(str((home / raw[2:]).resolve()))
-elif raw.startswith("/"):
-    print(str(pathlib.Path(raw).resolve()))
-else:
-    print(str((cfg_dir / raw).resolve()))
-PY
-}
-
 warn_config_python_mismatch() {
   [[ -f "$config" ]] || return 0
-  local py_check="${PYTHON_CHECK:-python3}"
-  if ! command -v "$py_check" >/dev/null 2>&1; then
-    printf 'Learned setup: warning: %s not found; cannot validate %s against the selected env.\n' \
-      "$py_check" "$config" >&2
-    return 0
-  fi
-  local cfg_py resolved
-  cfg_py="$(canonical_python_from_config "$py_check")"
-  if [[ -z "$cfg_py" ]]; then
-    printf 'Learned setup: warning: could not parse [learned].python in %s; verify it matches %s/bin/python.\n' \
-      "$config" "$env_dir" >&2
-    return 0
-  fi
-  resolved="$(realpath -m -- "$cfg_py" 2>/dev/null || true)"
-  if [[ -z "$resolved" ]]; then
-    printf 'Learned setup: warning: configured interpreter %s is missing; selected env is %s.\n' \
-      "$cfg_py" "$env_dir" >&2
-    return 0
-  fi
-  if [[ "$resolved" != "$(realpath -m -- "$env_dir/bin/python")" ]]; then
-    printf 'Learned setup: warning: %s lists python=%s but this step selected %s/bin/python.\n' \
-      "$config" "$cfg_py" "$env_dir" >&2
-    printf 'Learned setup: align the config or set PIXVQA_LEARNED_ENV_DIR. See docs/LEARNED_METRICS.md.\n' >&2
-  fi
+  # The config writer already requires tomllib. Resolve directories only,
+  # since separate CPU and CUDA venvs can share a base Python executable.
+  "${PYTHON_CHECK:-$pyw}" - "$config" "$env_dir" <<'PY' >&2 || return 0
+from pathlib import Path
+import sys
+import tomllib
+
+config, env_dir = map(Path, sys.argv[1:])
+try:
+    raw = tomllib.loads(config.read_text(encoding="utf-8"))["learned"]["python"]
+    if not isinstance(raw, str) or "/" not in raw:
+        raise ValueError
+except (KeyError, OSError, TypeError, ValueError):
+    print(f"Learned setup: check [learned].python in {config}. Expected {env_dir}/bin/python.")
+    sys.exit(0)
+
+candidate = config.parent / Path(raw).expanduser()
+selected = env_dir / "bin/python"
+if not candidate.is_file():
+    print(f"Learned setup: configured interpreter {candidate} is missing.")
+elif candidate.parent.resolve() != selected.parent.resolve() or not candidate.samefile(selected):
+    print(f"Learned setup: {config} uses {candidate}. This step selected {selected}.")
+    print("Check [learned].python or set PIXVQA_LEARNED_ENV_DIR.")
+PY
 }
 
 lock="$(learned_lockfile "$root")"
