@@ -47,6 +47,9 @@ for line in iter(data.readline, b""):
         assert op == ("YUV" if chip else "PAIR")
         payload = data.read(size)
         assert len(payload) == size
+        if chip and os.getenv("TEST_RIGHT_LUMA"):
+            # Only the right-hand picture is half gray. The left is black.
+            assert int.from_bytes(payload[:2], sys.byteorder) == 502
         if os.getenv("TEST_HLG"):
             n = int(width) * int(height)
             if chip:
@@ -170,6 +173,31 @@ repository = 'repo'
                 self.assertEqual((summary["worst-index"], summary["value"]), ("5", "6.25"))
                 self.assertAlmostEqual(float(summary["qcs"]), 100 * 2.5/6)
                 self.assertEqual(result[-1]["status"], "ok")
+
+    def test_reordered_metrics_and_one_rejected_side_after_cancel(self):
+        def source(i, side):
+            code = 32768 if side == "right" else 0
+            return code.to_bytes(2, "little") * (64 * 64 * 3)
+
+        with Worker(self.config, TEST_RIGHT_LUMA="yes") as w:
+            options = dict(mode="capture", rects=("0:0:63:64", "0:0:64:64"), transfers=("pq", "pq"))
+            metrics = ("cvvdp", "hdr-chipqa", "pu21-psnr")
+            aborted = sequence(w, 64, 64, 6, source, metrics=",".join(metrics), cancel=3, **options)
+            self.assertEqual(aborted[-1]["status"], "cancelled")
+            for order in (metrics[::-1], metrics):
+                result = sequence(w, 64, 64, 5, source, metrics=",".join(order), **options)
+                self.assertEqual(result[-1]["status"], "partial")
+                skip, = records(result, "SKIP")
+                self.assertEqual((skip["metric"], skip["side"], skip["reason"]),
+                                 ("hdr-chipqa", "left", "requires-even-dimensions"))
+                pooled, = records(result, "POOLED")
+                self.assertEqual((pooled["side"], pooled["value"], pooled["samples"]), ("right", "117.5", "5"))
+                summaries = records(result, "SUMMARY")
+                self.assertEqual([r["metric"] for r in summaries], [m for m in order if m != "hdr-chipqa"])
+                by_name = {r["metric"]: r for r in summaries}
+                self.assertEqual(by_name["cvvdp"]["value"], "6.25")
+                expected = float(records(result, "SCORE", "pu21-psnr")[0]["value"])
+                self.assertAlmostEqual(float(by_name["pu21-psnr"]["value"]), expected)
 
     def test_chip_preload_partial_reuse_and_reset(self):
         with Worker(self.config) as w:

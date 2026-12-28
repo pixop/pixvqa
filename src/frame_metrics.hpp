@@ -63,6 +63,7 @@ class FrameMetrics {
       if (depth == 8) return yuv;
       return input == TemporalInput::Display420 ? display420 : signal444;
     }
+    size_t pair_offset = 0;
     bool hlg = false, render_pq = false;
     std::optional<HdrRgb48> display;
     Pu21Image pu;

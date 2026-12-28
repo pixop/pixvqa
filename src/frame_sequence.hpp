@@ -4,6 +4,7 @@
 #include "pixvqa/qcs.hpp"
 
 #include <cmath>
+#include <deque>
 #include <limits>
 #include <map>
 
@@ -132,10 +133,13 @@ class FrameSequence {
     return {};
   }
 
+  // A registered accumulator stays valid when later sides or traces join.
+  const std::deque<Metric>& metrics() const { return metrics_; }
+
   Metric& accept(const std::string& metric, const std::string& side = "pair") {
     const auto it = ranges_.find(metric);
-    metrics.emplace_back(metric, side, it == ranges_.end() ? fipc::default_bounds(metric) : it->second);
-    return metrics.back();
+    metrics_.emplace_back(metric, side, it == ranges_.end() ? fipc::default_bounds(metric) : it->second);
+    return metrics_.back();
   }
 
   void observe(uint64_t index, int64_t first, int64_t last, int64_t pts, uint64_t duration) {
@@ -180,7 +184,6 @@ class FrameSequence {
     return {std::move(fields), reason != "none"};
   }
 
-  std::vector<Metric> metrics;
   fipc::Schedule schedule;
   fipc::SimpleSchedule simple;
   bool trace_simple = false;
@@ -195,6 +198,7 @@ class FrameSequence {
     return value;
   }
 
+  std::deque<Metric> metrics_;
   uint64_t left_height_ = 0, right_height_ = 0;
   bool enabled_ = false;
   std::map<std::string, fipc::Bounds> ranges_;

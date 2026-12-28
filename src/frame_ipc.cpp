@@ -48,11 +48,6 @@ void send(const std::string& op, const std::vector<fipc::Field>& fields) {
           "cannot write reply");
 }
 
-void read_picture(std::vector<uint8_t>& rgb, size_t bytes) {
-  require(bytes <= rgb.size(), "payload exceeds negotiated buffer");
-  if (bytes) require(std::fread(rgb.data(), 1, bytes, stdin) == bytes, "truncated frame payload");
-}
-
 int64_t timestamp(const std::string& token) {
   if (token == "unknown") return INT64_MIN;
   const bool negative = token.front() == '-';
@@ -299,18 +294,8 @@ struct Input {
   std::string side;
   const fipc::Picture& picture;
   fipc::Rect region;
-  bool estimate = false, simple = false;
-  std::string failure{};
-  std::vector<uint8_t> pq8{};
-  size_t meter = 0;
-  std::unique_ptr<FrameCambi> banding{};
-  size_t cambi_meter = 0;
-  bool cambi_failed = false;
   fipc::Rect current{};
-  FrameChipqa* chip_model = nullptr;
-  std::vector<uint16_t> chip_planes{};
-  Record chip_result{};
-  std::string chip_failure{};
+  const uint8_t* pixels = nullptr;
 
   std::string nr_error(const JobRequest& job) const {
     if (job.device == FrameDevice::Unsupported) return "unsupported-device";
@@ -319,77 +304,139 @@ struct Input {
     return fipc::nr_error(picture, job.depth, region);
   }
 
-  void prepare(const std::vector<uint8_t>& pixels, int threads) {
-    if (!estimate || !pq8.empty()) return;
+  uint64_t bytes(fipc::Rect area) const { return area.pixels() * (picture.rgb_depth == 16 ? 6 : 3); }
+  size_t stride() const { return static_cast<size_t>(current.w) * (picture.rgb_depth == 16 ? 6 : 3); }
+
+  void read(std::vector<uint8_t>& buffer) {
+    const auto size = bytes(current);
+    require(size <= buffer.size(), "payload exceeds negotiated buffer");
+    if (size) require(std::fread(buffer.data(), 1, size, stdin) == size, "truncated frame payload");
+    pixels = buffer.data();
+  }
+
+  const uint8_t* crop(fipc::Rect area) const {
+    require(current.contains(area), "crop outside payload");
+    return pixels + (area.y - current.y) * stride() + (area.x - current.x) * (picture.rgb_depth == 16 ? 6 : 3);
+  }
+};
+
+struct CvqaSamples {
+  FrameSequence::Metric* stats = nullptr;
+  std::vector<uint8_t> pq8;
+
+  void prepare(const Input& input, int threads) {
+    if (!pq8.empty()) return;
     try {
-      pq8 = FrameCvqa::prepare(crop(pixels, picture.nr), stride(), picture, threads);
+      pq8 = FrameCvqa::prepare(input.crop(input.picture.nr), input.stride(), input.picture, threads);
     } catch (const std::bad_alloc&) {
       // An empty midpoint is reported at the end of its interval.
     }
   }
 
-  std::vector<uint8_t>* shared_pq(fipc::Rect roi) {
-    if (estimate && picture.transfer == "hlg" && roi.contains(picture.nr) && picture.nr.contains(roi)) return &pq8;
-    return nullptr;
+  void estimate(const std::string& id, uint64_t position, FrameCvqa& model, int threads,
+                const Input& input, bool& partial);
+  void finish(const FrameSequence& sequence, FrameCvqa& model, const Input& input, uint64_t count);
+};
+
+struct SimpleStream {
+  std::string failure;
+
+  void push(FrameSimple& model, const Input& input, int threads, uint64_t index,
+            const std::vector<uint8_t>* rendered) {
+    if (!failure.empty()) return;
+    const auto& p = input.picture;
+    const auto reply = model.append(input.side, index, input.crop(p.nr), input.stride(), p, threads, rendered);
+    if (reply.op == "ERROR") failure = reply.get("reason");
   }
 
-  bool every_frame() const { return simple || chip_model || banding; }
+  void finish(const std::string& id, FrameSequence& sequence, FrameSimple& model,
+              const Input& input, uint64_t count, bool& partial) const;
+};
 
-  uint64_t bytes() const { return region.pixels() * (picture.rgb_depth == 16 ? 6 : 3); }
-  size_t stride() const { return static_cast<size_t>(current.w) * (picture.rgb_depth == 16 ? 6 : 3); }
+struct CambiScores {
+  FrameCambi meter;
+  FrameSequence::Metric* stats = nullptr;
+  bool failed = false;
 
-  const uint8_t* crop(const std::vector<uint8_t>& pixels, fipc::Rect area) const {
-    require(current.contains(area), "crop outside payload");
-    return pixels.data() + (area.y - current.y) * stride() + (area.x - current.x) * (picture.rgb_depth == 16 ? 6 : 3);
+  void score(const std::string& id, uint64_t index, const Input& input, const Frame* paired, bool& partial);
+};
+
+struct ChipStream {
+  explicit ChipStream(const Input& source) : input(source) {}
+  const Input& input;
+  std::vector<uint16_t> planes;
+  Record result;
+  std::string failure;
+
+  void push(FrameChipqa& model, int threads);
+  void finish(const FrameSequence& sequence, FrameChipqa& model, uint64_t count);
+  void report(const std::string& id, uint64_t count, bool& partial) const;
+};
+
+// Each accepted operation lives for one side of one job. The worker processes
+// outlive the job, including when a capture is cancelled.
+struct JobSide {
+  Input input;
+  std::optional<CvqaSamples> samples{};
+  std::optional<SimpleStream> motion{};
+  std::optional<CambiScores> banding{};
+  std::unique_ptr<ChipStream> extractor{};
+
+  bool every_frame() const { return motion || extractor || banding; }
+
+  std::vector<uint8_t>* shared_pq(fipc::Rect roi) {
+    const auto& p = input.picture;
+    if (samples && p.transfer == "hlg" && roi.contains(p.nr) && p.nr.contains(roi)) return &samples->pq8;
+    return nullptr;
   }
 };
 
-bool negotiate_cambi(const JobRequest& job, Input& left, Input& right, bool vmaf, bool& partial) {
+bool negotiate_cambi(const JobRequest& job, JobSide& left, JobSide& right, bool vmaf,
+                     FrameSequence* sequence, bool& partial) {
   bool accepted = false;
-  for (auto* input : {&left, &right}) {
-    if (!job.includes(input->side)) continue;
-    const auto& p = input->picture;
-    auto reason = input->nr_error(job);
+  for (auto* side : {&left, &right}) {
+    auto& input = side->input;
+    if (!job.includes(input.side)) continue;
+    const auto& p = input.picture;
+    auto reason = input.nr_error(job);
     if (reason.empty()) reason = fipc::cambi_error(p);
     if (reason.empty()) {
       // Negotiate before adding any other independent crops to the paired ROI.
-      const bool shared = vmaf && input->region.contains(p.nr) && p.nr.contains(input->region);
-      input->banding = std::make_unique<FrameCambi>();
-      reason = input->banding->start(p, job.threads, shared);
+      const bool shared = vmaf && input.region.contains(p.nr) && p.nr.contains(input.region);
+      reason = side->banding.emplace().meter.start(p, job.threads, shared);
     }
     if (!reason.empty()) {
-      input->banding.reset();
-      send("SKIP", {{"id", job.id}, {"metric", cambi}, {"side", input->side}, {"reason", reason}});
+      side->banding.reset();
+      send("SKIP", {{"id", job.id}, {"metric", cambi}, {"side", input.side}, {"reason", reason}});
       partial = true;
       continue;
     }
     if (!accepted) {
-      auto& fields = input->banding->metadata;
+      auto& fields = side->banding->meter.metadata;
       fields.insert(fields.begin(), {"id", job.id});
       send("CAMBI", fields);
       accepted = true;
     }
-    input->region = input->region.joined(p.nr);
+    if (sequence) side->banding->stats = &sequence->accept(cambi, input.side);
+    input.region = input.region.joined(p.nr);
   }
   return accepted;
 }
 
-void score_cambi(const std::string& id, uint64_t index, Input& input, const std::vector<uint8_t>& pixels,
-                 const Frame* paired, FrameSequence* sequence, bool& partial) {
-  if (!input.banding) return;
+void CambiScores::score(const std::string& id, uint64_t index, const Input& input, const Frame* paired, bool& partial) {
   const auto& p = input.picture;
   std::vector<fipc::Field> row{{"id", id}, {"index", to_string(index)}, {"metric", cambi}, {"side", input.side}};
-  if (!input.cambi_failed) {
+  if (!failed) {
     try {
-      const auto score = input.banding->score(input.crop(pixels, p.nr), input.stride(), paired);
-      row.emplace_back("value", score_value(score, cambi));
-      if (sequence) sequence->metrics[input.cambi_meter].add(index, score);
+      const auto value = meter.score(input.crop(p.nr), input.stride(), paired);
+      row.emplace_back("value", score_value(value, cambi));
+      if (stats) stats->add(index, value);
     } catch (const std::exception& e) {
       std::fprintf(stderr, "pixvqa: cambi: %s\n", e.what());
-      input.cambi_failed = partial = true;
+      failed = partial = true;
     }
   }
-  if (input.cambi_failed) {
+  if (failed) {
     row.emplace_back("reason", "evaluation-failed");
     send("ERROR", row);
   } else {
@@ -402,15 +449,16 @@ void score_cambi(const std::string& id, uint64_t index, Input& input, const std:
 // Each model loads at most once per request. A rejected side must leave the
 // other side and the already accepted native crop intact.
 template <class Load>
-bool negotiate_model(const JobRequest& job, const std::string& metric, Input& left, Input& right,
-                     bool& partial, const FrameSequence* sequence, Load load) {
+bool negotiate_model(const JobRequest& job, const std::string& metric, JobSide& left, JobSide& right,
+                     bool& partial, FrameSequence* sequence, Load load) {
   const bool motion = metric == simple;
   Record info;
   bool accepted = false;
-  for (auto* input : {&left, &right}) {
-    if (!job.includes(input->side)) continue;
-    auto reason = input->nr_error(job);
-    if (reason.empty() && motion && input->picture.hdr()) reason = "requires-sdr";
+  for (auto* side : {&left, &right}) {
+    auto& input = side->input;
+    if (!job.includes(input.side)) continue;
+    auto reason = input.nr_error(job);
+    if (reason.empty() && motion && input.picture.hdr()) reason = "requires-sdr";
     if (reason.empty() && sequence) reason = motion ? sequence->simple_error(job.count) : sequence->nr_error(job.count);
     if (reason.empty()) {
       if (info.op.empty()) {
@@ -420,12 +468,15 @@ bool negotiate_model(const JobRequest& job, const std::string& metric, Input& le
       if (info.op == "ERROR") reason = info.get("reason");
     }
     if (reason.empty()) {
-      if (motion) input->simple = true;
-      else input->estimate = true;
-      input->region = input->region.joined(input->picture.nr);
+      if (motion) side->motion.emplace();
+      else {
+        auto& samples = side->samples.emplace();
+        if (sequence) samples.stats = &sequence->accept(cvqa, input.side);
+      }
+      input.region = input.region.joined(input.picture.nr);
       accepted = true;
     } else {
-      send("SKIP", {{"id", job.id}, {"metric", metric}, {"side", input->side}, {"reason", reason}});
+      send("SKIP", {{"id", job.id}, {"metric", metric}, {"side", input.side}, {"reason", reason}});
       partial = true;
     }
   }
@@ -444,18 +495,18 @@ class ChipWorkers {
     right.idle();
   }
 
-  template <typename Fn>
-  void run(bool use_left, bool use_right, int threads, Fn work) {
+  template <typename State, typename Fn>
+  void run(State* a, State* b, int threads, Fn work) {
     const int budget = threads ? threads : std::min(logical_processors(), 8);
-    if (!use_left || !use_right || budget <= 1) {
-      if (use_left) work(left, budget);
-      if (use_right) work(right, budget);
+    if (!a || !b || budget <= 1) {
+      if (a) work(*a, left, budget);
+      if (b) work(*b, right, budget);
       return;
     }
     if (!helper_) helper_.emplace(1);
-    auto pending = helper_->submit([&] { work(left, budget / 2); });
+    auto pending = helper_->submit([&] { work(*a, left, budget / 2); });
     try {
-      work(right, budget - budget / 2);
+      work(*b, right, budget - budget / 2);
     } catch (...) {
       pending.wait();
       throw;
@@ -473,10 +524,9 @@ void preload_chip(const Record& request, ChipWorkers& workers) {
   require(request.get("id") == "0" && parse_device(request.get("device")) == FrameDevice::Cpu &&
           (sides == "both" || sides == "left" || sides == "right"), "invalid HDR-ChipQA preload");
   Record a, b;
-  workers.run(sides != "right", sides != "left", static_cast<int>(request.integer("threads", 256)),
-              [&](FrameChipqa& model, int budget) {
-                (&model == &workers.left ? a : b) = model.activate(FrameDevice::Cpu, budget);
-              });
+  workers.run(sides == "right" ? nullptr : &a, sides == "left" ? nullptr : &b,
+              static_cast<int>(request.integer("threads", 256)),
+              [](Record& info, FrameChipqa& model, int budget) { info = model.activate(FrameDevice::Cpu, budget); });
   if (a.op == "ERROR" || b.op == "ERROR") {
     send("SKIP", {{"id", "0"}, {"metric", chip}, {"reason", (a.op == "ERROR" ? a : b).get("reason")}});
   } else {
@@ -485,74 +535,64 @@ void preload_chip(const Record& request, ChipWorkers& workers) {
   workers.idle();
 }
 
-bool negotiate_chip(const JobRequest& job, Input& left, Input& right, ChipWorkers& workers, bool& partial) {
-  for (auto* input : {&left, &right}) {
-    if (!job.includes(input->side)) continue;
-    const auto& p = input->picture;
-    auto& reason = input->chip_failure;
-    reason = input->nr_error(job);
+bool negotiate_chip(const JobRequest& job, JobSide& left, JobSide& right, ChipWorkers& workers, bool& partial) {
+  const auto prepare = [&](JobSide& side) {
+    auto& input = side.input;
+    if (!job.includes(input.side)) return std::string{};
+    auto reason = input.nr_error(job);
     if (reason.empty() && job.count && job.count < fipc::chipqa_min_frames) reason = "need-five-frames";
-    if (reason.empty()) reason = fipc::chipqa_error(p);
-    if (reason.empty()) input->chip_model = input == &left ? &workers.left : &workers.right;
-  }
-  workers.run(left.chip_model, right.chip_model, job.threads, [&](FrameChipqa& model, int budget) {
-    auto& input = &model == &workers.left ? left : right;
-    input.chip_result = model.start(input.picture, budget);
-    if (input.chip_result.op == "ERROR") {
-      input.chip_failure = input.chip_result.get("reason");
-      input.chip_model = nullptr;
-    } else {
-      input.region = input.region.joined(input.picture.nr);
-    }
-  });
+    if (reason.empty()) reason = fipc::chipqa_error(input.picture);
+    if (reason.empty()) side.extractor = std::make_unique<ChipStream>(input);
+    return reason;
+  };
+  auto left_error = prepare(left);
+  auto right_error = prepare(right);
+  workers.run(left.extractor.get(), right.extractor.get(), job.threads,
+              [](ChipStream& stream, FrameChipqa& model, int budget) {
+                stream.result = model.start(stream.input.picture, budget);
+              });
   const Record* info = nullptr;
-  for (const auto* input : {&left, &right}) {
-    if (!input->chip_failure.empty()) {
-      send("SKIP", {{"id", job.id}, {"metric", chip}, {"side", input->side}, {"reason", input->chip_failure}});
+  const auto accept = [&](JobSide& side, std::string reason) {
+    auto& stream = side.extractor;
+    auto& input = side.input;
+    if (stream && stream->result.op == "ERROR") reason = stream->result.get("reason");
+    if (!reason.empty()) {
+      stream.reset();
+      send("SKIP", {{"id", job.id}, {"metric", chip}, {"side", input.side}, {"reason", reason}});
       partial = true;
-    } else if (input->chip_model && (!info || input->chip_result.get("warm") == "no")) {
-      info = &input->chip_result;
+    } else if (stream) {
+      input.region = input.region.joined(input.picture.nr);
+      if (!info || stream->result.get("warm") == "no") info = &stream->result;
     }
-  }
+  };
+  accept(left, left_error);
+  accept(right, right_error);
   if (info) loaded(job.id, *info, chip);
   return info != nullptr;
 }
 
-void push_chip(Input& input, const std::vector<uint8_t>& pixels, int threads) {
-  if (!input.chip_failure.empty()) return;
-  pack_signal_420(input.crop(pixels, input.picture.nr), input.stride(), input.picture, threads, input.chip_planes);
-  const auto result = input.chip_model->append(input.chip_planes);
-  if (result.op == "ERROR") input.chip_failure = result.get("reason");
+void ChipStream::push(FrameChipqa& model, int threads) {
+  if (!failure.empty()) return;
+  pack_signal_420(input.crop(input.picture.nr), input.stride(), input.picture, threads, planes);
+  const auto reply = model.append(planes);
+  if (reply.op == "ERROR") failure = reply.get("reason");
 }
 
-void finish_chip(const FrameSequence& sequence, Input& input, uint64_t count) {
-  auto& reason = input.chip_failure;
-  if (reason.empty()) reason = sequence.cadence();
-  if (reason.empty() && count < fipc::chipqa_min_frames) reason = "need-five-frames";
-  if (reason.empty()) {
-    input.chip_result = input.chip_model->finish(count);
-    if (input.chip_result.op == "ERROR") reason = input.chip_result.get("reason");
+void ChipStream::finish(const FrameSequence& sequence, FrameChipqa& model, uint64_t count) {
+  if (failure.empty()) failure = sequence.cadence();
+  if (failure.empty() && count < fipc::chipqa_min_frames) failure = "need-five-frames";
+  if (failure.empty()) {
+    result = model.finish(count);
+    if (result.op == "ERROR") failure = result.get("reason");
   }
 }
 
-void report_chip(const std::string& id, const Input& input, uint64_t count, bool& partial) {
-  if (!input.chip_model) return;
-  const auto& result = input.chip_result;
-  const auto& reason = input.chip_failure;
-  if (!reason.empty()) partial = true;
+void ChipStream::report(const std::string& id, uint64_t count, bool& partial) const {
+  if (!failure.empty()) partial = true;
   send("POOLED", {{"id", id}, {"metric", chip}, {"side", input.side}, {"samples", to_string(count)},
-                  {"value", reason.empty() ? result.get("value") : "none"},
-                  {"reason", reason.empty() ? "none" : reason},
-                  {"rss", reason.empty() ? result.get("rss") : "0"}, {"allocated", "0"}, {"reserved", "0"}});
-}
-
-void push_simple(FrameSimple& model, Input& input, const std::vector<uint8_t>& pixels, int threads,
-                 uint64_t index, bool midpoint) {
-  if (!input.simple || !input.failure.empty()) return;
-  const auto& p = input.picture;
-  const auto reply = model.append(input.side, index, input.crop(pixels, p.nr), input.stride(), p,
-                                  threads, midpoint && input.estimate ? &input.pq8 : nullptr);
-  if (reply.op == "ERROR") input.failure = reply.get("reason");
+                  {"value", failure.empty() ? result.get("value") : "none"},
+                  {"reason", failure.empty() ? "none" : failure},
+                  {"rss", failure.empty() ? result.get("rss") : "0"}, {"allocated", "0"}, {"reserved", "0"}});
 }
 
 void report_summary(const std::string& id, const FrameSequence& sequence, uint64_t count,
@@ -562,10 +602,9 @@ void report_summary(const std::string& id, const FrameSequence& sequence, uint64
   send("SUMMARY", summary.fields);
 }
 
-void finish_simple(const std::string& id, FrameSequence& sequence, FrameSimple& model,
-                   const Input& input, uint64_t count, bool& partial) {
-  if (!input.simple) return;
-  std::string reason = input.failure.empty() ? sequence.simple_error(count) : input.failure;
+void SimpleStream::finish(const std::string& id, FrameSequence& sequence, FrameSimple& model,
+                          const Input& input, uint64_t count, bool& partial) const {
+  std::string reason = failure.empty() ? sequence.simple_error(count) : failure;
   const auto windows = count / sequence.simple.step;
   Record result;
   std::vector<float> logits;
@@ -611,31 +650,29 @@ void finish_simple(const std::string& id, FrameSequence& sequence, FrameSimple& 
                   {"rss", field("rss")}, {"allocated", field("allocated")}, {"reserved", field("reserved")}});
 }
 
-void estimate(const std::string& id, uint64_t position, FrameCvqa& model, int threads,
-              Input& input, const std::vector<uint8_t>& pixels, bool& partial, FrameSequence* sequence) {
-  if (!input.estimate) return;
+void CvqaSamples::estimate(const std::string& id, uint64_t position, FrameCvqa& model, int threads,
+                           const Input& input, bool& partial) {
   const auto index = to_string(position);
   const auto& p = input.picture;
-  const auto result = sequence && input.pq8.empty()
+  const auto result = stats && pq8.empty()
       ? Record{"ERROR", {{"reason", "out-of-memory"}}}
-      : model.estimate(sequence ? nullptr : input.crop(pixels, p.nr), input.stride(), p, threads, input.pq8);
-  input.pq8.clear();
+      : model.estimate(stats ? nullptr : input.crop(p.nr), input.stride(), p, threads, pq8);
+  pq8.clear();
   if (result.op == "ERROR") {
     send("ERROR", {{"id", id}, {"index", index}, {"metric", cvqa}, {"side", input.side}, {"reason", result.get("reason")}});
     partial = true;
     return;
   }
-  if (sequence) sequence->metrics[input.meter].sample(position, result);
+  if (stats) stats->sample(position, result);
   send("SCORE", {{"id", id}, {"index", index}, {"metric", cvqa}, {"side", input.side},
-                 {"kind", sequence ? "sample" : "single-frame"},
+                 {"kind", stats ? "sample" : "single-frame"},
                  {"source", p.transfer}, {"effective", fipc::effective_transfer(p)},
                  {"raw", result.get("raw")}, {"value", result.get("value")},
                  {"rss", result.get("rss")}, {"allocated", result.get("allocated")}, {"reserved", result.get("reserved")}});
 }
 
-void finish_cvqa(FrameSequence& sequence, FrameCvqa& model, const Input& input, uint64_t count) {
-  if (!input.estimate) return;
-  auto& metric = sequence.metrics[input.meter];
+void CvqaSamples::finish(const FrameSequence& sequence, FrameCvqa& model, const Input& input, uint64_t count) {
+  auto& metric = *stats;
   auto& pool = metric.pool;
   const auto expected = count / sequence.schedule.step;
   const auto height = sequence.mos_height(input.side);
@@ -662,6 +699,12 @@ void finish_cvqa(FrameSequence& sequence, FrameCvqa& model, const Input& input, 
   }
 }
 
+struct PairedMetric {
+  std::string name;
+  std::unique_ptr<FrameTemporal> temporal;
+  FrameSequence::Metric* stats;
+};
+
 // Stop-and-wait gives the reader a strict bound of one outstanding pair.
 // All conversion and kernel buffers are owned by this job, never by the next.
 void serve_job(const Record& begin, FrameCvqa& model, FrameSimple& spatial, FrameCvvdp& perceptual,
@@ -674,15 +717,16 @@ void serve_job(const Record& begin, FrameCvqa& model, FrameSimple& spatial, Fram
   if (job.temporal) state.emplace(begin, job.metrics);
   auto* sequence = state ? &*state : nullptr;
   std::string display;
-  std::map<std::string, FrameTemporal> meters;
-  std::vector<std::string> native;
+  std::vector<PairedMetric> comparisons;
   bool partial = false;
   for (const auto& metric : job.metrics) {
     if ((job.want_cvqa && metric == cvqa) || (job.want_simple && metric == simple) ||
         (job.want_chip && metric == chip) || (job.want_cambi && metric == cambi)) continue;
     auto reason = rejection(metric, job);
+    std::unique_ptr<FrameTemporal> temporal;
     if (reason.empty() && fipc::deferred(metric)) {
-      auto& meter = meters[metric];
+      temporal = std::make_unique<FrameTemporal>();
+      auto& meter = *temporal;
       if (metric == "cvvdp") {
         display = fipc::cvvdp_display(job.left, job.right, begin.fields.count("cvvdp-display") ? begin.get("cvvdp-display") : "auto");
         reason = display.empty() ? "incompatible-cvvdp-display" : meter.start_cvvdp(perceptual, begin, job.device, display, job.depth, threads);
@@ -694,16 +738,18 @@ void serve_job(const Record& begin, FrameCvqa& model, FrameSimple& spatial, Fram
       }
     }
     if (reason.empty()) {
-      native.push_back(metric);
+      comparisons.push_back({metric, std::move(temporal), sequence ? &sequence->accept(metric) : nullptr});
     } else {
       send("SKIP", {{"id", id}, {"metric", metric}, {"reason", reason}});
       partial = true;
     }
   }
+  std::vector<std::string> native;
+  for (const auto& comparison : comparisons) native.push_back(comparison.name);
   const auto paired = native.empty() ? fipc::Rect{} : job.roi;
-  Input left{"left", job.left, paired}, right{"right", job.right, paired};
+  JobSide left{{"left", job.left, paired}}, right{{"right", job.right, paired}};
   const bool banding = job.want_cambi && negotiate_cambi(job, left, right,
-      std::find(native.begin(), native.end(), "vmaf") != native.end(), partial);
+      std::find(native.begin(), native.end(), "vmaf") != native.end(), sequence, partial);
   const bool nr = job.want_cvqa && negotiate_model(job, cvqa, left, right, partial, sequence, [&] {
     return model.activate(job.device, threads);
   });
@@ -711,19 +757,6 @@ void serve_job(const Record& begin, FrameCvqa& model, FrameSimple& spatial, Fram
     return spatial.start(job.device, threads, sequence->simple.step, sequence->simple.fixed);
   });
   const bool chip_stream = job.want_chip && negotiate_chip(job, left, right, chips, partial);
-  if (sequence) {
-    for (const auto& metric : native) sequence->accept(metric);
-    for (auto* input : {&left, &right}) {
-      if (!input->banding) continue;
-      input->cambi_meter = sequence->metrics.size();
-      sequence->accept(cambi, input->side);
-    }
-    for (auto* input : {&left, &right}) {
-      if (!input->estimate) continue;
-      input->meter = sequence->metrics.size();
-      sequence->accept(cvqa, input->side);
-    }
-  }
   if (native.empty() && !banding && !nr && !streaming && !chip_stream) {
     send("DONE", {{"id", id}, {"count", "0"}, {"span-us", "0"}, {"status", "unavailable"}});
     return;
@@ -733,24 +766,29 @@ void serve_job(const Record& begin, FrameCvqa& model, FrameSimple& spatial, Fram
   if (!native.empty()) scorer.emplace(job.roi.w, job.roi.h, threads, job.left, job.right, native, display == "standard_hdr_pq");
   // One reusable buffer for native-only streams. Read both NR payloads
   // before inference so that a slow model cannot stall the sender mid-write.
-  std::vector<uint8_t> rgb(left.bytes()), other(nr || banding || streaming || chip_stream ? right.bytes() : 0);
+  auto& lhs = left.input;
+  auto& rhs = right.input;
+  const bool dense = left.every_frame() || right.every_frame();
+  std::vector<uint8_t> rgb(lhs.bytes(lhs.region)), other(nr || dense ? rhs.bytes(rhs.region) : 0);
   if (!job.sides.empty()) {
     auto accepted = native;
     if (banding) accepted.push_back(cambi);
     if (nr) accepted.push_back(cvqa);
     if (streaming) accepted.push_back(simple);
     if (chip_stream) accepted.push_back(chip);
-    const auto sides = [](bool a, bool b) { return a ? (b ? "both" : "left") : (b ? "right" : "none"); };
+    const auto sides = [](const auto& a, const auto& b) {
+      return a ? (b ? "both" : "left") : (b ? "right" : "none");
+    };
     std::vector<fipc::Field> plan{{"id", id}, {"metrics", fipc::join(accepted)}, {"device", native.empty() && !banding ? "none" : "cpu"},
-                                 {"nr-sides", sides(left.estimate, right.estimate)},
-                                 {"left-region", left.region.str()}, {"right-region", right.region.str()}};
+                                 {"nr-sides", sides(left.samples, right.samples)},
+                                 {"left-region", lhs.region.str()}, {"right-region", rhs.region.str()}};
     if (sequence) plan.emplace_back("cvqa-step", nr ? to_string(sequence->schedule.step) : "0");
     if (job.want_simple) {
       if (sequence->trace_simple) plan.emplace_back("simple-step", streaming ? to_string(sequence->simple.step) : "0");
-      plan.emplace_back("simple-sides", sides(left.simple, right.simple));
+      plan.emplace_back("simple-sides", sides(left.motion, right.motion));
     }
-    if (job.want_cambi) plan.emplace_back("cambi-sides", sides(left.banding != nullptr, right.banding != nullptr));
-    if (job.want_chip) plan.emplace_back("chip-sides", sides(left.chip_model, right.chip_model));
+    if (job.want_cambi) plan.emplace_back("cambi-sides", sides(left.banding, right.banding));
+    if (job.want_chip) plan.emplace_back("chip-sides", sides(left.extractor, right.extractor));
     send("ACCEPT", plan);
   } else {
     send("ACCEPT", {{"id", id}, {"metrics", fipc::join(native)}, {"device", "cpu"}});
@@ -770,16 +808,16 @@ void serve_job(const Record& begin, FrameCvqa& model, FrameSimple& spatial, Fram
     if (request.op == "END") {
       request.check("END", {"id", "count"});
       require(next && request.integer("count") == next && (!count || count == next), "incorrect final count");
-      for (size_t i = 0; i < native.size(); ++i) {
-        const auto& metric = native[i];
-        if (!fipc::deferred(metric)) continue;
-        auto& meter = meters.at(metric);
+      for (auto& comparison : comparisons) {
+        if (!comparison.temporal) continue;
+        const auto& metric = comparison.name;
+        auto& meter = *comparison.temporal;
         meter.finish(next, sequence ? sequence->cadence() : "");
         if (!meter.error.empty()) partial = true;
-        if (sequence) {
-          auto& stats = sequence->metrics[i];
-          stats.pool.failure = meter.error;
-          if (stats.pool.failure.empty()) stats.pool.value = score_value(meter.pooled, metric);
+        if (comparison.stats) {
+          auto& pool = comparison.stats->pool;
+          pool.failure = meter.error;
+          if (pool.failure.empty()) pool.value = score_value(meter.pooled, metric);
         }
         for (uint64_t at = 0; at < next; ++at) {
           if (!meter.error.empty()) {
@@ -787,24 +825,21 @@ void serve_job(const Record& begin, FrameCvqa& model, FrameSimple& spatial, Fram
             continue;
           }
           const double value = meter.score(at);
-          if (sequence) sequence->metrics[i].add(at, value);
+          if (comparison.stats) comparison.stats->add(at, value);
           send("SCORE", {{"id", id}, {"index", to_string(at)}, {"metric", metric}, {"value", score_value(value, metric)}});
         }
       }
       if (sequence) {
-        finish_cvqa(*sequence, model, left, next);
-        finish_cvqa(*sequence, model, right, next);
-        for (const auto& metric : sequence->metrics) report_summary(id, *sequence, next, metric, partial);
-        if (streaming) {
-          finish_simple(id, *sequence, spatial, left, next, partial);
-          finish_simple(id, *sequence, spatial, right, next, partial);
-        }
+        for (auto* side : {&left, &right})
+          if (side->samples) side->samples->finish(*sequence, model, side->input, next);
+        for (const auto& metric : sequence->metrics()) report_summary(id, *sequence, next, metric, partial);
+        for (auto* side : {&left, &right})
+          if (side->motion) side->motion->finish(id, *sequence, spatial, side->input, next, partial);
         if (chip_stream) {
-          chips.run(left.chip_model, right.chip_model, threads, [&](FrameChipqa& model, int) {
-            finish_chip(*sequence, &model == &chips.left ? left : right, next);
-          });
-          report_chip(id, left, next, partial);
-          report_chip(id, right, next, partial);
+          chips.run(left.extractor.get(), right.extractor.get(), threads,
+                    [&](ChipStream& stream, FrameChipqa& worker, int) { stream.finish(*sequence, worker, next); });
+          for (auto* side : {&left, &right})
+            if (side->extractor) side->extractor->report(id, next, partial);
         }
       }
       send("DONE", {{"id", id}, {"count", to_string(next)}, {"span-us", span}, {"status", partial ? "partial" : "ok"}});
@@ -814,10 +849,10 @@ void serve_job(const Record& begin, FrameCvqa& model, FrameSimple& spatial, Fram
                             "left-bytes", "right-bytes"});
     require(request.integer("index") == next && next < (count ? count : fipc::max_frames), "unexpected frame index");
     const bool sample = nr && (!sequence || sequence->schedule.midpoint(next, count));
-    left.current = sample || left.every_frame() ? left.region : paired;
-    right.current = sample || right.every_frame() ? right.region : paired;
-    const auto bytes = [&](const Input& input) { return input.current.pixels() * (job.depth == 16 ? 6 : 3); };
-    require(request.integer("left-bytes") == bytes(left) && request.integer("right-bytes") == bytes(right), "bad payload length");
+    lhs.current = sample || left.every_frame() ? lhs.region : paired;
+    rhs.current = sample || right.every_frame() ? rhs.region : paired;
+    require(request.integer("left-bytes") == lhs.bytes(lhs.current) &&
+            request.integer("right-bytes") == rhs.bytes(rhs.current), "bad payload length");
     timestamp(request.get("left-pts"));
     timestamp(request.get("right-pts"));
     const auto pts = timestamp(request.get("pts"));
@@ -837,24 +872,23 @@ void serve_job(const Record& begin, FrameCvqa& model, FrameSimple& spatial, Fram
     // Only CVQA can omit pictures between midpoints.
     // Keep the negotiated scratch space across sparse frames. Resizing
     // from zero would clear an entire 4K payload before each read.
-    read_picture(rgb, bytes(left));
-    if (scorer) scorer->set_reference(left.crop(rgb, job.roi), left.stride(), sample ? left.shared_pq(job.roi) : nullptr);
-    auto& test_pixels = sample || banding || streaming || chip_stream ? other : rgb;
-    read_picture(test_pixels, bytes(right));
-    if (scorer) scorer->set_test(right.crop(test_pixels, job.roi), right.stride(), sample ? right.shared_pq(job.roi) : nullptr);
+    lhs.read(rgb);
+    if (scorer) scorer->set_reference(lhs.crop(job.roi), lhs.stride(), sample ? left.shared_pq(job.roi) : nullptr);
+    rhs.read(sample || dense ? other : rgb);
+    if (scorer) scorer->set_test(rhs.crop(job.roi), rhs.stride(), sample ? right.shared_pq(job.roi) : nullptr);
 
     const auto index = to_string(next);
-    for (size_t i = 0; i < native.size(); ++i) {
-      const auto& metric = native[i];
-      if (fipc::deferred(metric)) {
-        meters.at(metric).push(*scorer);
+    for (auto& comparison : comparisons) {
+      const auto& metric = comparison.name;
+      if (comparison.temporal) {
+        comparison.temporal->push(*scorer);
         continue;
       }
       std::string value;
       try {
         const double score = scorer->score(metric);
         value = score_value(score, metric);
-        if (sequence) sequence->metrics[i].add(next, score);
+        if (comparison.stats) comparison.stats->add(next, score);
       } catch (const std::exception& e) {
         partial = true;
         std::fprintf(stderr, "pixvqa: %s: %s\n", metric.c_str(), e.what());
@@ -867,30 +901,27 @@ void serve_job(const Record& begin, FrameCvqa& model, FrameSimple& spatial, Fram
         send("SCORE", {{"id", id}, {"index", index}, {"metric", metric}, {"value", value}});
       }
     }
-    if (banding) {
-      score_cambi(id, next, left, rgb, scorer ? &scorer->reference(TemporalInput::Display420) : nullptr, sequence, partial);
-      score_cambi(id, next, right, test_pixels, scorer ? &scorer->test(TemporalInput::Display420) : nullptr, sequence, partial);
-    }
-    if (sequence && sample) {
-      left.prepare(rgb, threads);
-      right.prepare(test_pixels, threads);
-    }
-    if (streaming && (sequence->simple.fixed || sequence->cadence().empty())) {
-      push_simple(spatial, left, rgb, threads, next, sample);
-      push_simple(spatial, right, test_pixels, threads, next, sample);
+    if (left.banding)
+      left.banding->score(id, next, lhs, scorer ? &scorer->reference(TemporalInput::Display420) : nullptr, partial);
+    if (right.banding)
+      right.banding->score(id, next, rhs, scorer ? &scorer->test(TemporalInput::Display420) : nullptr, partial);
+    for (auto* side : {&left, &right}) {
+      if (sequence && sample && side->samples) side->samples->prepare(side->input, threads);
+      if (side->motion && (sequence->simple.fixed || sequence->cadence().empty())) {
+        const auto* rendered = sample && side->samples ? &side->samples->pq8 : nullptr;
+        side->motion->push(spatial, side->input, threads, next, rendered);
+      }
     }
     if (chip_stream && sequence->cadence().empty()) {
-      chips.run(left.chip_model, right.chip_model, threads, [&](FrameChipqa& model, int budget) {
-        if (&model == &chips.left) push_chip(left, rgb, budget);
-        else push_chip(right, test_pixels, budget);
-      });
+      chips.run(left.extractor.get(), right.extractor.get(), threads,
+                [](ChipStream& stream, FrameChipqa& worker, int budget) { stream.push(worker, budget); });
     }
     if (nr && (!sequence || sequence->schedule.complete(next))) {
       // Hold at most one RGB8 picture per selected side. An unfinished
       // tail never reaches the model and never generates a sample.
       const auto at = sequence ? sequence->schedule.sample_index(next) : next;
-      estimate(id, at, model, threads, left, rgb, partial, sequence);
-      estimate(id, at, model, threads, right, test_pixels, partial, sequence);
+      for (auto* side : {&left, &right})
+        if (side->samples) side->samples->estimate(id, at, model, threads, side->input, partial);
       if (!sequence) model.idle();
     }
     send("ACK", {{"id", id}, {"index", index}});

@@ -205,13 +205,14 @@ FrameMetrics::FrameMetrics(int width, int height, int requested_threads, const f
   };
   setup(ref_, left);
   setup(test_, right);
+  test_.pair_offset = cvvdp_.size() / 2;
 }
 
 void FrameMetrics::convert(const uint8_t* rgb, size_t stride, Side& output, std::vector<uint8_t>* pq8) {
   uint8_t* render = nullptr;
   if (!cvvdp_.empty()) {
     const auto row = static_cast<size_t>(format_.width) * (format_.bit_depth == 8 ? 3 : 6);
-    auto* out = cvvdp_.data() + (&output == &ref_ ? 0 : cvvdp_.size() / 2);
+    auto* out = cvvdp_.data() + output.pair_offset;
     if (output.render_pq) render = out;
     else {
       for (int y = 0; y < format_.height; ++y) std::copy_n(rgb + y * stride, row, out + y * row);

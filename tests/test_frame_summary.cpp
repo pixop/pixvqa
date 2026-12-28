@@ -7,6 +7,8 @@ int main() {
                                      {"fps-den", "1"}, {"tick-us", "1"}, {"cvqa-interval", "1"}}};
   pixvqa::FrameSequence sequence(begin, {"cvqa-hdr-nr"});
   auto& metric = sequence.accept("cvqa-hdr-nr", "left");
+  // Register another metric before using the first accumulator.
+  sequence.accept("cvqa-hdr-nr", "right");
   metric.add(15, 4);
   metric.add(45, 6);
   metric.pool.value = "5";
