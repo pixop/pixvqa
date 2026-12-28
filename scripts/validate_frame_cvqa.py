@@ -104,6 +104,7 @@ def compare_file(frames, expected, args, folder, effective):
     # itself uses PixVQA's pinned FFmpeg decoder. At 1 fps each frame is sampled.
     command = [args.encoder, "-loglevel", "error", "-f", "rawvideo", "-pixel_format", "rgb24",
                "-video_size", f"{w}x{h}", "-framerate", "1", "-i", "-", "-c:v", "ffv1",
+               "-vf", "setparams=color_primaries=bt2020:color_trc=smpte2084",
                "-pix_fmt", "bgr0", "-color_range", "pc", "-colorspace", "rgb", "-color_trc", "smpte2084",
                "-color_primaries", "bt2020", "-threads", "4", video]
     with subprocess.Popen(command, stdin=subprocess.PIPE) as encoder:

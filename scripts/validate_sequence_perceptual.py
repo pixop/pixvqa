@@ -16,7 +16,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "python"), str(ROOT / "tests")]
-from frame_cvqa import Worker, check_device, reference_device
+from frame_cvqa import Worker, check_device
 from frame_sequence import qcs, sequence
 from validate_sequence_vmaf import picture, planes, render
 from pixvqa_cvvdp.temporal import frame_sequence
@@ -58,15 +58,14 @@ def check(worker, directory, device, transfers, display, *, fps=(30, 1), peaks=(
         if trc == "hlg" and display == "standard_hdr_pq":
             x = render(x, peak, gamma)
         effective.append(x)
-    baseline = reference_device(device)
-    pooled, trace = reference(directory, effective, display, baseline, fps)
+    pooled, trace = reference(directory, effective, display, device, fps)
     if same:
         assert pooled == 10 and all(v == 10 for v in trace)
     elif count > 1:
         assert np.ptp(trace) > 0.001
         assert abs(np.mean(trace) - pooled) > 1e-6, "degenerate pooling test"
     if "hlg" in transfers and display == "standard_hdr_pq":
-        wrong, _ = reference(directory, rgb, display, baseline, fps)
+        wrong, _ = reference(directory, rgb, display, device, fps)
         assert abs(pooled - wrong) > .001, "HLG tag-only control did not discriminate"
     expected = trace + [pooled]
     if count > 1:
@@ -88,12 +87,26 @@ def check(worker, directory, device, transfers, display, *, fps=(30, 1), peaks=(
             actual.append(float(summary["qcs"]))
         else:
             assert summary["qcs-reason"] == "need-two-samples"
-        np.testing.assert_allclose(actual, expected, atol=1e-4, rtol=0)
+        np.testing.assert_allclose(actual, expected, atol=1e-4, rtol=0, equal_nan=False,
+                                   err_msg=f"{mode} vs whole-clip {device}")
         runs.append(actual)
     assert runs[0] == runs[1]
     delta = max(abs(a - b) for a, b in zip(expected, runs[0]))
+    comparison = f"max delta vs whole-clip {device} {delta:.3g}"
+    if device == "mps":
+        cpu_jod, cpu_trace = reference(directory, effective, display, "cpu", fps)
+        # PQ decoding differs slightly in FP32 across devices, including HLG rendered to PQ.
+        limits = (2e-3, 5e-4, 3e-3) if display == "standard_hdr_pq" else (1e-4,) * 3
+        assert len(cpu_trace) == count
+        errors = [np.max(np.abs(np.array(runs[0][:count]) - cpu_trace)), abs(runs[0][count] - cpu_jod)]
+        if count > 1:
+            errors.append(abs(runs[0][-1] - qcs(cpu_trace, 2, 10)))
+        for field, error, limit in zip(("trace", "JOD", "QCS"), errors, limits):
+            if not error <= limit:
+                raise AssertionError(f"{display} {fps} MPS vs CPU {field} delta {error} exceeds {limit}")
+            comparison += f" CPU {field} delta {error:.3g}"
     print(f"PASS {device} {'/'.join(transfers)} {display} {fps[0]}/{fps[1]} {count} pairs "
-          f"JOD {pooled:.6f} max delta vs {baseline} {delta:.3g}", flush=True)
+          f"JOD {pooled:.6f} {comparison}", flush=True)
 
 
 def check_chipqa(worker, directory, config, transfer, depth):

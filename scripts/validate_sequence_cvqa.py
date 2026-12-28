@@ -29,6 +29,7 @@ def encode(path, args, frames, trc, depth):
     command = [args.encoder, "-loglevel", "error", "-nostdin", "-f", "rawvideo", "-pixel_format", raw,
                "-video_size", f"{w}x{h}", "-framerate", f"{args.fps[0]}/{args.fps[1]}", "-i", "-",
                "-filter_threads", "4", "-c:v", "ffv1", "-threads", "4", "-pix_fmt", planar,
+               "-vf", f"setparams=color_primaries=bt2020:color_trc={trc}",
                "-color_range", "pc", "-colorspace", "rgb", "-color_trc", trc,
                "-color_primaries", "bt2020", str(path)]
     with subprocess.Popen(command, stdin=subprocess.PIPE) as encoder:

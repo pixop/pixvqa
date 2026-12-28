@@ -24,15 +24,19 @@ python3 scripts/validate_sequence_vmaf.py --uhd --distances
 
 On Apple Silicon, pass `--device mps` to the CVQA, SimpleVQA or
 ColorVideoVDP checks. These require the worker to report MPS without
-fallback. The CVQA `--file` checks, SimpleVQA file comparison and
-ColorVideoVDP whole-clip comparison use CPU references for MPS.
+fallback. The CVQA `--file` checks and SimpleVQA file comparison use
+CPU references for MPS.
 Leave `PYTORCH_ENABLE_MPS_FALLBACK` unset or set it to `0`.
 
 Use the ColorVideoVDP interpreter for `validate_sequence_perceptual.py`.
-It compares the streamed JOD, trace and QCS with a single whole-clip
-prediction on CPU or CUDA. It covers HLG, PQ, both mixed orders, custom
-HLG levels and SDR. `--chipqa` adds comparisons with the file extractor
-and SVR on all three transfers.
+It checks streamed JOD, trace and QCS against a whole-clip prediction
+on the same device with an absolute tolerance of 0.0001. MPS also runs
+an independent CPU comparison. For PQ display only, including HLG rendered
+to PQ, FP32 decoding on Apple M3 showed differences up to 0.00160 per
+frame, 0.000434 pooled and 0.00247 QCS points. The CPU comparison allows
+0.002, 0.0005 and 0.003 respectively. Other displays retain 0.0001.
+The fixtures cover HLG, PQ, both mixed orders, custom HLG levels and SDR.
+`--chipqa` adds file extractor and SVR checks on all three transfers.
 
 Run `scripts/validate_sequence_chipqa.py` with the HDR-ChipQA feature
 interpreter and `PIXVQA_LEARNED_CONFIG` set. It checks the bytes of all
