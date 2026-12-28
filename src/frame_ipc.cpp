@@ -117,8 +117,17 @@ const std::string simple = "simplevqa";
 const std::string chip = "hdr-chipqa";
 const std::string cambi = "cambi";
 
+FrameDevice parse_device(const std::string& token) {
+  if (token == "auto") return FrameDevice::Auto;
+  if (token == "cpu") return FrameDevice::Cpu;
+  if (token == "cuda" || token == "gpu") return FrameDevice::Cuda;
+  if (token == "mps") return FrameDevice::Mps;
+  return FrameDevice::Unsupported;
+}
+
 struct JobRequest {
-  std::string id, mode, device, sides;
+  std::string id, mode, sides;
+  FrameDevice device;
   std::vector<std::string> metrics;
   fipc::Rate rate;
   fipc::Rect roi;
@@ -147,7 +156,7 @@ JobRequest parse_begin(const Record& begin) {
   job.temporal = begin.fields.count("qcs") != 0;
   job.deferred = envelope.fields.erase("deferred") != 0;
   job.id = begin.get("id");
-  job.device = begin.get("device");
+  job.device = parse_device(begin.get("device"));
   job.mode = begin.get("mode");
   if (job.deferred)
     require(extended && begin.get("deferred") == "on" && (job.temporal || job.mode == "frame"), "invalid deferred mode");
@@ -221,20 +230,15 @@ JobRequest parse_begin(const Record& begin) {
   return job;
 }
 
-bool accelerator(const std::string& device) {
-  return device == "gpu" || device == "cuda" || device == "mps";
-}
-
 std::string rejection(const std::string& metric, const JobRequest& job) {
   if (fipc::deferred(metric) && !job.deferred) return "unsupported-metric";
   if ((metric == simple || metric == chip) && job.deferred) return "requires-sequence";
   if (!fipc::sequence_metric(metric) || metric == cvqa) return "unsupported-metric";
-  const auto& device = job.device;
-  if (device != "auto" && device != "cpu") {
-    const bool learned = job.selected("cvvdp") || job.selected(cvqa) || job.selected(simple) || job.selected(chip);
-    // The pinned VMAF model always uses the CPU, even when the user
-    // requires an accelerator for metrics with multiple backends.
-    if (!accelerator(device) || (!learned && metric != "vmaf")) return "unsupported-device";
+  if (job.device == FrameDevice::Unsupported) return "unsupported-device";
+  if (job.device != FrameDevice::Auto && job.device != FrameDevice::Cpu) {
+    const bool learned = job.want_cvqa || job.want_simple || job.want_chip || (job.deferred && job.selected("cvvdp"));
+    // VMAF and the native part of a mixed job always run on CPU.
+    if (!learned && metric != "vmaf") return "unsupported-device";
   }
   const int width = job.roi.w, height = job.roi.h;
   if (!width || !height) return "no-overlapping-content";
@@ -280,7 +284,7 @@ void preload(const Record& request, FrameModel& model) {
   request.check("PRELOAD", {"id", "metric", "device", "threads"});
   const auto& metric = request.get("metric");
   require(request.get("id") == "0" && (metric == cvqa || metric == simple || metric == "cvvdp"), "invalid preload");
-  const auto info = model.activate(request.get("device"), static_cast<int>(request.integer("threads", 256)));
+  const auto info = model.activate(parse_device(request.get("device")), static_cast<int>(request.integer("threads", 256)));
   if (info.op == "ERROR") {
     send("SKIP", {{"id", "0"}, {"metric", metric}, {"reason", info.get("reason")}});
   } else if (metric == "cvvdp") {
@@ -310,6 +314,7 @@ struct Input {
   std::string chip_failure{};
 
   std::string nr_error(const JobRequest& job) const {
+    if (job.device == FrameDevice::Unsupported) return "unsupported-device";
     if (!job.valid_format) return "unsupported-wire-format";
     if (!job.temporal && job.mode != "frame") return "requires-frame-mode";
     return fipc::nr_error(picture, job.depth, region);
@@ -346,8 +351,6 @@ bool negotiate_cambi(const JobRequest& job, Input& left, Input& right, bool vmaf
     if (!job.includes(input->side)) continue;
     const auto& p = input->picture;
     auto reason = input->nr_error(job);
-    const auto& device = job.device;
-    if (device != "cpu" && device != "auto" && !accelerator(device)) reason = "unsupported-device";
     if (reason.empty()) reason = fipc::cambi_error(p);
     if (reason.empty()) {
       // Negotiate before adding any other independent crops to the paired ROI.
@@ -468,12 +471,12 @@ class ChipWorkers {
 void preload_chip(const Record& request, ChipWorkers& workers) {
   request.check("PRELOAD", {"id", "metric", "device", "threads", "nr-sides"});
   const auto& sides = request.get("nr-sides");
-  require(request.get("id") == "0" && request.get("device") == "cpu" &&
+  require(request.get("id") == "0" && parse_device(request.get("device")) == FrameDevice::Cpu &&
           (sides == "both" || sides == "left" || sides == "right"), "invalid HDR-ChipQA preload");
   Record a, b;
   workers.run(sides != "right", sides != "left", static_cast<int>(request.integer("threads", 256)),
               [&](FrameChipqa& model, int budget) {
-                (&model == &workers.left ? a : b) = model.activate("cpu", budget);
+                (&model == &workers.left ? a : b) = model.activate(FrameDevice::Cpu, budget);
               });
   if (a.op == "ERROR" || b.op == "ERROR") {
     send("SKIP", {{"id", "0"}, {"metric", chip}, {"reason", (a.op == "ERROR" ? a : b).get("reason")}});
@@ -649,7 +652,7 @@ void serve_job(const Record& begin, FrameCvqa& model, FrameSimple& spatial, Fram
       auto& meter = meters[metric];
       if (metric == "cvvdp") {
         display = fipc::cvvdp_display(job.left, job.right, begin.fields.count("cvvdp-display") ? begin.get("cvvdp-display") : "auto");
-        reason = display.empty() ? "incompatible-cvvdp-display" : meter.start_cvvdp(perceptual, begin, display, job.depth, threads);
+        reason = display.empty() ? "incompatible-cvvdp-display" : meter.start_cvvdp(perceptual, begin, job.device, display, job.depth, threads);
         if (reason.empty()) send("CVVDP", meter.metadata);
         else display.clear();
       } else {

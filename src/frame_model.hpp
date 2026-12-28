@@ -6,6 +6,8 @@
 
 namespace pixvqa {
 
+enum class FrameDevice { Auto, Cpu, Cuda, Mps, Unsupported };
+
 // Read the worker's settings once, before binding the individual backends.
 struct FrameModelConfig {
   FrameModelConfig();
@@ -20,7 +22,7 @@ class FrameModel {
  public:
   enum class Kind { Cvqa, Simple, Cvvdp, Chipqa };
   bool configured() const { return setup_error_.empty(); }
-  fipc::Record activate(const std::string& device, int threads);
+  fipc::Record activate(FrameDevice device, int threads);
   void idle();
   static std::vector<uint8_t> prepare(const uint8_t* src, size_t stride, const fipc::Picture& p, int threads);
 
@@ -64,7 +66,7 @@ class FrameCvqa final : public FrameModel {
 class FrameSimple final : public FrameModel {
  public:
   explicit FrameSimple(const FrameModelConfig& config) : FrameModel(Kind::Simple, config) {}
-  fipc::Record start(const std::string& device, int threads, uint64_t step, bool fixed);
+  fipc::Record start(FrameDevice device, int threads, uint64_t step, bool fixed);
   fipc::Record append(const std::string& side, uint64_t index, const uint8_t* src, size_t stride,
                        const fipc::Picture& picture, int threads, const std::vector<uint8_t>* rendered);
   fipc::Record finish(const std::string& side, uint64_t count);
@@ -74,7 +76,7 @@ class FrameSimple final : public FrameModel {
 class FrameCvvdp final : public FrameModel {
  public:
   explicit FrameCvvdp(const FrameModelConfig& config) : FrameModel(Kind::Cvvdp, config) {}
-  fipc::Record start(const fipc::Record& begin, const std::string& display, int depth, int threads);
+  fipc::Record start(const fipc::Record& begin, FrameDevice device, const std::string& display, int depth, int threads);
   fipc::Record append(const std::vector<uint8_t>& pair) {
     return request_ack("PAIR\n", {pair.data(), pair.size()});
   }

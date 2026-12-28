@@ -191,6 +191,7 @@ class WorkerTests(unittest.TestCase):
             (begin().replace(b"left-trc=sdr", b"left-trc=hlg"), "requires-sdr-rgb24"),
             (begin().replace(b"right-trc=sdr", b"right-trc=pq"), "requires-sdr-rgb24"),
             (begin().replace(b"rgb24", b"rgb48"), "requires-sdr-rgb24"),
+            (begin(metrics="psnr,simplevqa", device="mps"), "unsupported-device"),
             *((begin(device=d), "unsupported-device") for d in ("gpu", "cuda", "mps")),
         ]:
             with self.subTest(request=request):

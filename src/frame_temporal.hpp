@@ -65,8 +65,9 @@ class FrameTemporal {
     return fields;
   }
 
-  std::string start_cvvdp(FrameCvvdp& model, const fipc::Record& begin, const std::string& display, int depth, int threads) {
-    auto info = model.start(begin, display, depth, threads);
+  std::string start_cvvdp(FrameCvvdp& model, const fipc::Record& begin, FrameDevice device,
+                          const std::string& display, int depth, int threads) {
+    auto info = model.start(begin, device, display, depth, threads);
     if (info.op == "ERROR") return info.get("reason");
     cvvdp_ = &model;
     metadata = cvvdp_metadata(begin.get("id"), display, info);

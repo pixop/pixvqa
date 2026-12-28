@@ -106,6 +106,20 @@ repository = 'repo'
             self.assertEqual(records(result, "ACCEPT")[0]["metrics"], "pu21-psnr")
             self.assertEqual(result[-1]["status"], "partial")
 
+    def test_device_validation_precedes_cpu_only_dispatch(self):
+        with Worker(self.config) as w:
+            for selection in ("hdr-chipqa", "psnr,hdr-chipqa,cambi", "cvvdp,cvqa-hdr-nr,simplevqa"):
+                result = sequence(w, 64, 64, 5, None, metrics=selection, sides="left",
+                                  transfers=("bt709", "bt709"), device="bogus")
+                self.assertEqual(result[-1]["status"], "unavailable")
+                self.assertCountEqual([(r["metric"], r["reason"]) for r in records(result, "SKIP")],
+                                      [(m, "unsupported-device") for m in selection.split(",")])
+                self.assertFalse(records(result, "LOADED"))
+            for device in ("cpu", "auto", "mps", "gpu", "cuda"):
+                result = sequence(w, 64, 64, 5, image, metrics="pu21-psnr,hdr-chipqa", device=device)
+                self.assertEqual(records(result, "LOADED")[0]["device"], "cpu")
+                self.assertEqual(result[-1]["status"], "ok")
+
     def test_preload_and_reset(self):
         with Worker(self.config) as w:
             self.assertIn("cvvdp", w.ready["qcs"].split(","))

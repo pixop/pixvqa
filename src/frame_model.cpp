@@ -167,12 +167,23 @@ Record read_logits(ModelPipe& pipe, std::vector<float>& logits) {
   }
 }
 
+const char* device_name(FrameDevice device) {
+  switch (device) {
+    case FrameDevice::Auto: return "auto";
+    case FrameDevice::Cpu: return "cpu";
+    case FrameDevice::Cuda: return "cuda";
+    case FrameDevice::Mps: return "mps";
+    case FrameDevice::Unsupported: break;
+  }
+  throw std::invalid_argument("unsupported device");
+}
+
 // MPS is opt-in. Neither auto nor the CUDA alias gpu may bind an MPS session.
-bool matches_device(const std::string& requested, const Record& info) {
+bool matches_device(FrameDevice requested, const Record& info) {
   const auto& device = info.get("device");
-  if (device == "mps") return requested == "mps" && info.get("fallback") == "none";
-  if (device == "cuda") return requested == "auto" || requested == "gpu" || requested == "cuda";
-  return device == "cpu" && (requested == "auto" || requested == "cpu");
+  if (device == "mps") return requested == FrameDevice::Mps && info.get("fallback") == "none";
+  if (device == "cuda") return requested == FrameDevice::Auto || requested == FrameDevice::Cuda;
+  return device == "cpu" && (requested == FrameDevice::Auto || requested == FrameDevice::Cpu);
 }
 
 bool backend_error(const Record& reply) {
@@ -182,7 +193,7 @@ bool backend_error(const Record& reply) {
   return true;
 }
 
-Record validate_load(Record reply, Kind kind, const std::string& requested) {
+Record validate_load(Record reply, Kind kind, FrameDevice requested) {
   if (backend_error(reply)) return reply;
   const auto* asset = kind == Kind::Simple ? "backbone" : kind == Kind::Chipqa ? "scaler" : "profile";
   if (kind == Kind::Cvvdp) reply.check("LOADED", {"device", "fallback", "revision", "rss", "allocated", "reserved"});
@@ -293,21 +304,20 @@ FrameModel::FrameModel(Kind kind, const FrameModelConfig& config) : kind_(kind),
   }
 }
 
-Record FrameModel::activate(const std::string& requested, int threads) {
+Record FrameModel::activate(FrameDevice requested, int threads) {
   current_ = nullptr;
-  if (requested != "cpu" && requested != "cuda" && requested != "mps" && requested != "gpu" && requested != "auto")
-    return error("unsupported-device");
+  if (requested == FrameDevice::Unsupported) return error("unsupported-device");
   if (!configured()) return error(setup_error_);
 
   for (auto* candidate : {&cuda_, &cpu_, &mps_}) {
     if (!candidate->pipe || !matches_device(requested, candidate->info)) continue;
     // A forced CPU load may not have probed CUDA yet.
-    if (requested == "auto" && candidate == &cpu_ && candidate->info.get("fallback") == "none") continue;
+    if (requested == FrameDevice::Auto && candidate == &cpu_ && candidate->info.get("fallback") == "none") continue;
     if (candidate->pipe->deadline(0)) {
       current_ = candidate;
       auto reply = current_->info;
       reply.fields["warm"] = "yes";
-      if (requested != "auto") reply.fields["fallback"] = "none";
+      if (requested != FrameDevice::Auto) reply.fields["fallback"] = "none";
       return reply;
     }
   }
@@ -315,7 +325,7 @@ Record FrameModel::activate(const std::string& requested, int threads) {
   std::unique_ptr<ModelPipe> pipe;
   try {
     auto args = command_;
-    args.insert(args.end(), {"--device", requested, "--threads", to_string(threads)});
+    args.insert(args.end(), {"--device", device_name(requested), "--threads", to_string(threads)});
     pipe = std::make_unique<ModelPipe>(std::move(args), 90);
     auto info = validate_load(fipc::parse(pipe->line()), kind_, requested);
     if (info.op == "ERROR") return info;
@@ -324,7 +334,7 @@ Record FrameModel::activate(const std::string& requested, int threads) {
     const auto& device = info.get("device");
     current_ = device == "mps" ? &mps_ : device == "cuda" ? &cuda_ : &cpu_;
     *current_ = {std::move(pipe), info};
-    if (requested != "auto") info.fields["fallback"] = "none";
+    if (requested != FrameDevice::Auto) info.fields["fallback"] = "none";
     return info;
   } catch (const std::exception& e) {
     std::fprintf(stderr, "pixvqa %s: %s\n", model_name(kind_), e.what());
@@ -412,7 +422,7 @@ Record FrameModel::request_trace(const std::string& line, std::vector<float>& sc
   });
 }
 
-Record FrameSimple::start(const std::string& device, int threads, uint64_t step, bool fixed) {
+Record FrameSimple::start(FrameDevice device, int threads, uint64_t step, bool fixed) {
   const auto info = activate(device, threads);
   if (info.op == "ERROR") return info;
   const auto started = request_ack("START " + to_string(step) + (fixed ? " fixed\n" : "\n"));
@@ -432,8 +442,8 @@ Record FrameSimple::trace(const std::string& side, uint64_t count, std::vector<f
   return request_trace("TRACE " + side + " " + to_string(count) + "\n", logits);
 }
 
-Record FrameCvvdp::start(const Record& begin, const std::string& display, int depth, int threads) {
-  const auto info = activate(begin.get("device"), threads);
+Record FrameCvvdp::start(const Record& begin, FrameDevice device, const std::string& display, int depth, int threads) {
+  const auto info = activate(device, threads);
   if (info.op == "ERROR") return info;
   const auto line = "START " + display + " " + begin.get("width") + " " + begin.get("height") + " " +
                     to_string(depth) + " " + begin.get("fps-num") + " " + begin.get("fps-den") + "\n";
@@ -442,7 +452,7 @@ Record FrameCvvdp::start(const Record& begin, const std::string& display, int de
 }
 
 Record FrameChipqa::start(const fipc::Picture& p, int threads) {
-  const auto info = activate("cpu", threads);
+  const auto info = activate(FrameDevice::Cpu, threads);
   if (info.op == "ERROR") return info;
   const auto line = "START " + to_string(p.nr.w) + " " + to_string(p.nr.h) +
                     (p.rgb_depth == 16 ? " 10 " : " 8 ") + (p.hdr() ? "BT2020 " : "BT709 ") + to_string(threads) + "\n";
