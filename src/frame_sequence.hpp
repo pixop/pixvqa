@@ -27,30 +27,31 @@ class FrameSequence {
   };
 
   struct Metric {
-    std::string name, side;
+    const fipc::MetricContract& contract;
+    std::string side;
     Pool pool;
     QcsAccum qcs;
-    bool psnr = false, lower_is_better = false;
+    const bool mean_mse;
     double sum = 0, minimum = 0, maximum = 0;
     uint64_t samples = 0, worst = 0;
     std::vector<float> raw;
 
     Metric(const std::string& metric, const std::string& role, fipc::Bounds bounds)
-        : name(metric), side(role), qcs{bounds.first, bounds.second},
-          psnr(name == "psnr" || name == "pu21-psnr"), lower_is_better(fipc::contract(name).lower_is_better()) {}
+        : contract(fipc::contract(metric)), side(role), qcs{bounds.first, bounds.second},
+          mean_mse(std::string(contract.pooling) == "mean-mse") {}
 
     void add(uint64_t index, double score) {
       if (std::isnan(score)) return;
       // Banding increases with CAMBI. Preserve the true numerical minimum
       // and the first worst frame, even when they are different samples.
-      if (!samples || (lower_is_better ? score > maximum : score < minimum)) worst = index;
+      if (!samples || (contract.lower_is_better() ? score > maximum : score < minimum)) worst = index;
       if (!samples || score < minimum) minimum = score;
       if (!samples || score > maximum) maximum = score;
       ++samples;
       if (qcs.lower < qcs.upper) qcs.add(score);
       // One geometry and peak for the entire job. Pool normalized MSE
       // before converting back to dB. A perfect frame contributes zero.
-      sum += psnr ? std::pow(10.0, -score / 10.0) : score;
+      sum += mean_mse ? std::pow(10.0, -score / 10.0) : score;
     }
 
     bool agrees_with_pool(const std::string& value) const {
@@ -128,8 +129,9 @@ class FrameSequence {
 
   std::string nr_error(uint64_t count) const {
     if (!cadence_.empty()) return cadence_;
-    if (!schedule.step || schedule.step > fipc::max_frames / 2) return "invalid-sampling-period";
-    if (count && count / schedule.step < 2) return "need-two-complete-intervals";
+    const auto minimum = fipc::contract("cvqa-hdr-nr").side.minimum;
+    if (!schedule.step || schedule.step > fipc::max_frames / minimum) return "invalid-sampling-period";
+    if (count && count / schedule.step < minimum) return "need-two-complete-intervals";
     return {};
   }
 
@@ -153,29 +155,30 @@ class FrameSequence {
   uint64_t mos_height(const std::string& side) const { return side == "left" ? left_height_ : right_height_; }
 
   Summary summary(const std::string& id, uint64_t frames, const Metric& m) const {
-    const bool cvqa = m.name == "cvqa-hdr-nr";
-    const bool motion = m.name == "simplevqa";
-    const uint64_t expected = motion ? frames / simple.step : cvqa ? frames / schedule.step : frames;
+    const auto sampling = fipc::sampling(m.contract, schedule, simple);
+    const auto expected = sampling.count(frames);
     const uint64_t n = m.samples;
     fipc::require(n <= expected, "excess sequence scores");
     std::string reason = "none", value = "none";
-    if (cvqa || motion || fipc::deferred(m.name)) {
-      if (!m.pool.failure.empty()) reason = m.pool.failure;
-      else {
-        fipc::require(n == expected && !m.pool.value.empty(), "incomplete deferred scores");
+    if (m.contract.complete_pool()) {
+      if (!m.pool.failure.empty()) {
+        fipc::require(!m.contract.complete_trace() || !n, "partial deferred trace");
+        reason = m.pool.failure;
+      } else {
+        fipc::require(n == expected && n >= sampling.minimum && !m.pool.value.empty(), "incomplete deferred scores");
         value = m.pool.value;
       }
     } else if (n) {
       const double mean = m.sum / n;
-      value = m.psnr ? (mean == 0 ? "inf" : fipc::decimal(-10.0 * std::log10(mean))) : fipc::decimal(mean);
+      value = m.mean_mse ? (mean == 0 ? "inf" : fipc::decimal(-10.0 * std::log10(mean))) : fipc::decimal(mean);
     } else {
       reason = "no-valid-samples";
     }
-    const bool applicable = fipc::supports_qcs(m.name, trace_simple);
+    const bool applicable = m.contract.supports_qcs(trace_simple);
     const std::string why = !applicable ? "not-applicable" : !enabled_ ? "disabled" : reason != "none" ? reason :
                             !cadence_.empty() ? cadence_ : n < 2 ? "need-two-samples" : "none";
     std::vector<fipc::Field> fields{
-        {"id", id}, {"metric", m.name}, {"side", m.side}, {"samples", std::to_string(n)},
+        {"id", id}, {"metric", m.contract.name}, {"side", m.side}, {"samples", std::to_string(n)},
         {"excluded", std::to_string(expected - n)}, {"value", value}, {"raw", m.pool.raw}, {"reason", reason},
         {"minimum", n ? fipc::decimal(m.minimum) : "none"}, {"worst-index", n ? std::to_string(m.worst) : "none"},
         {"qcs", why == "none" ? fipc::decimal(m.qcs.percent()) : "none"}, {"qcs-reason", why},

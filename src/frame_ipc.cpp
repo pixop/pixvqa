@@ -252,7 +252,8 @@ std::string rejection(const std::string& metric, const JobRequest& job) {
     if (job.depth == 8 && ((width % 2) || (height % 2))) return "requires-even-dimensions";
     return {};
   }
-  const bool similarity = contract->scale == fipc::MetricContract::Similarity;
+  // Use the same READY geometry profile as the sender.
+  const bool similarity = std::string(contract->size_key) != "psnr";
   if (job.depth == 8) {
     if ((width % 2) || (height % 2)) return "requires-even-dimensions";
     if (similarity && (width < 22 || height < 22)) return "requires-22x22";
@@ -401,7 +402,7 @@ bool negotiate_cambi(const JobRequest& job, JobSide& left, JobSide& right, bool 
     if (!job.includes(input.side)) continue;
     const auto& p = input.picture;
     auto reason = input.nr_error(job);
-    if (reason.empty()) reason = fipc::cambi_error(p);
+    if (reason.empty()) reason = fipc::contract(cambi).side_error(p);
     if (reason.empty()) {
       // Negotiate before adding any other independent crops to the paired ROI.
       const bool shared = vmaf && input.region.contains(p.nr) && p.nr.contains(input.region);
@@ -460,7 +461,7 @@ bool negotiate_model(const JobRequest& job, const std::string& metric, JobSide& 
     auto& input = side->input;
     if (!job.includes(input.side)) continue;
     auto reason = input.nr_error(job);
-    if (reason.empty() && motion && input.picture.hdr()) reason = "requires-sdr";
+    if (reason.empty()) reason = fipc::contract(metric).side_error(input.picture);
     if (reason.empty() && sequence) reason = motion ? sequence->simple_error(job.count) : sequence->nr_error(job.count);
     if (reason.empty()) {
       if (info.op.empty()) {
@@ -543,7 +544,7 @@ bool negotiate_chip(const JobRequest& job, JobSide& left, JobSide& right, ChipWo
     if (!job.includes(input.side)) return std::string{};
     auto reason = input.nr_error(job);
     if (reason.empty() && job.count && job.count < fipc::chipqa_min_frames) reason = "need-five-frames";
-    if (reason.empty()) reason = fipc::chipqa_error(input.picture);
+    if (reason.empty()) reason = fipc::contract(chip).side_error(input.picture);
     if (reason.empty()) side.extractor = std::make_unique<ChipStream>(input);
     return reason;
   };
@@ -782,15 +783,15 @@ void serve_job(const Record& begin, FrameCvqa& model, FrameSimple& spatial, Fram
       return a ? (b ? "both" : "left") : (b ? "right" : "none");
     };
     std::vector<fipc::Field> plan{{"id", id}, {"metrics", fipc::join(accepted)}, {"device", native.empty() && !banding ? "none" : "cpu"},
-                                 {"nr-sides", sides(left.samples, right.samples)},
+                                 {fipc::contract(cvqa).side.key, sides(left.samples, right.samples)},
                                  {"left-region", lhs.region.str()}, {"right-region", rhs.region.str()}};
     if (sequence) plan.emplace_back("cvqa-step", nr ? to_string(sequence->schedule.step) : "0");
     if (job.want_simple) {
       if (sequence->trace_simple) plan.emplace_back("simple-step", streaming ? to_string(sequence->simple.step) : "0");
-      plan.emplace_back("simple-sides", sides(left.motion, right.motion));
+      plan.emplace_back(fipc::contract(simple).side.key, sides(left.motion, right.motion));
     }
-    if (job.want_cambi) plan.emplace_back("cambi-sides", sides(left.banding, right.banding));
-    if (job.want_chip) plan.emplace_back("chip-sides", sides(left.extractor, right.extractor));
+    if (job.want_cambi) plan.emplace_back(fipc::contract(cambi).side.key, sides(left.banding, right.banding));
+    if (job.want_chip) plan.emplace_back(fipc::contract(chip).side.key, sides(left.extractor, right.extractor));
     send("ACCEPT", plan);
   } else {
     send("ACCEPT", {{"id", id}, {"metrics", fipc::join(native)}, {"device", "cpu"}});
@@ -897,7 +898,7 @@ void serve_job(const Record& begin, FrameCvqa& model, FrameSimple& spatial, Fram
         send("ERROR", {{"id", id}, {"index", index}, {"metric", metric}, {"reason", "evaluation-failed"}});
         continue;
       }
-      if (fipc::pu21(metric)) {
+      if (fipc::contract(metric).reply == fipc::MetricContract::Clamped) {
         send("SCORE", {{"id", id}, {"index", index}, {"metric", metric}, {"value", value}, {"clamp", scorer->clamp()}});
       } else {
         send("SCORE", {{"id", id}, {"index", index}, {"metric", metric}, {"value", value}});

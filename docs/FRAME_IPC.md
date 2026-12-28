@@ -116,11 +116,14 @@ See [input conversion](#input-conversion) for the scoring domains and
   [The shared header](../include/pixvqa/fipc.hpp) defines the limits,
   grammar and integer validation. Use the fixtures to verify client implementations.
 
-[Metric contracts](../include/pixvqa/fipc_sequence.hpp) describe the input
-type, score domain, pooling label and default QCS range for each metric.
-Check `READY` for availability in a particular build. QCS bounds normalize
-scores for consistency analysis and do not limit valid scores. Clients
-should check the job, sample indices and counts, then use the reported
+[Metric contracts](../include/pixvqa/fipc_sequence.hpp) describe each
+metric's input, reply layout, sampling, model fields, pooling and score
+domain. Use `READY` to check availability. QCS bounds normalize scores
+for consistency analysis and do not limit valid scores.
+
+Check sample indices and counts against the submitted timeline. A failed
+deferred or windowed trace contains no successful samples. A failed CVQA
+pool can still have valid midpoints sent before `END`. Use the reported
 pool. The worker verifies model identity and model-specific score limits.
 Treat model identifiers as opaque when interpreting scores.
 
@@ -267,8 +270,10 @@ memory fields stay zero on MPS. File adapters are unchanged.
    rss allocated reserved`, even on a warm request. `warm=yes|no`
    reports reuse. `fallback=none` indicates no fallback. The last three
    fields are process peak RSS and CUDA peak allocated and reserved
-   bytes, with zero for unavailable counters. The revision is the
-   upstream Git commit and the other identifiers are SHA-256 digests.
+   bytes, with zero for unavailable counters. Keep the highest value
+   of each counter across replies for the same model in a job. The
+   revision is the upstream Git commit and the other identifiers are
+   SHA-256 digests.
 4. An extended `ACCEPT` adds `nr-sides left-region right-region`.
    Remaining paired IDs keep their order and the learned ID comes last,
    once, if at least one side qualified. `device` is the native CPU or

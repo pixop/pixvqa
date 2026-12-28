@@ -5,8 +5,22 @@ static void test_metric_contracts() {
   using fipc::require;
   for (const auto& metric : fipc::metric_contracts()) {
     require(fipc::find_metric(metric.name) == &metric, "duplicate metric");
+    require(metric.independent() == (metric.side.key != nullptr), "incomplete side negotiation");
+    require(metric.side.minimum > 0, "missing sample minimum");
+    if (metric.input == fipc::MetricContract::Pair) {
+      const std::string key = metric.size_key;
+      require(key == "psnr" || key == "ssim" || key == "msssim", "unknown READY geometry profile");
+    }
+    require(metric.label && *metric.label, "missing display name");
+    require((metric.reply == fipc::MetricContract::Clamped) == fipc::pu21(metric.name), "wrong clamp layout");
     require(!metric.accepts(NAN) && !metric.accepts(INFINITY), "nonfinite numeric score");
   }
+  const auto frames = fipc::sampling(contract("hdr-chipqa"), {}, {});
+  const auto windows = fipc::sampling(contract("simplevqa"), {}, {true, 32});
+  const auto samples = fipc::sampling(contract("cvqa-hdr-nr"), {30}, {});
+  require(frames.count(65) == 65 && frames.minimum == 5, "pooled frame count");
+  require(windows.count(65) == 2 && windows.minimum == 1, "window count");
+  require(samples.count(65) == 2 && samples.minimum == 2, "calibrated sample count");
   require(!fipc::find_metric("unknown") && !fipc::supports_qcs("unknown", true), "unknown metric");
   require(contract("psnr").allows_perfect() && !contract("psnr").accepts(-1) &&
           contract("pu21-psnr").accepts(-1), "PSNR domains");
@@ -26,7 +40,7 @@ int main() {
   pixvqa::FrameSequence sequence(begin, {"cvqa-hdr-nr"});
   auto& metric = sequence.accept("cvqa-hdr-nr", "left");
   // Register another metric before using the first accumulator.
-  sequence.accept("cvqa-hdr-nr", "right");
+  auto& partial = sequence.accept("cvqa-hdr-nr", "right");
   metric.add(15, 4);
   metric.add(45, 6);
   metric.pool.value = "5";
@@ -39,4 +53,26 @@ int main() {
   const fipc::Record result{"SUMMARY", {second.fields.begin(), second.fields.end()}};
   fipc::require(result.get("raw") == "0.5" && result.get("value") == "5" &&
                 result.get("estimated-mos") == "3.25", "missing pool data");
+
+  // A midpoint may already have reached the client when pooling fails.
+  partial.add(15, 4);
+  partial.pool.failure = "irregular-cadence";
+  const auto failed = sequence.summary("1", 60, partial);
+  const fipc::Record info{"SUMMARY", {failed.fields.begin(), failed.fields.end()}};
+  fipc::require(failed.failed && info.get("samples") == "1" && info.get("excluded") == "1" &&
+                info.get("value") == "none", "lost valid midpoint");
+
+  // A deferred metric has the entire trace available before sending it.
+  for (const auto* name : {"vmaf", "xpsnr", "cvvdp"}) {
+    auto& delayed = sequence.accept(name);
+    delayed.pool.failure = "irregular-cadence";
+    fipc::require(sequence.summary("1", 2, delayed).failed, "missing failure");
+    delayed.add(0, 4);
+    try {
+      sequence.summary("1", 2, delayed);
+    } catch (const std::runtime_error&) {
+      continue;
+    }
+    throw std::runtime_error("partial deferred trace accepted");
+  }
 }
