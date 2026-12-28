@@ -252,6 +252,12 @@ run(serve, "test", profile=True)
             self.assertEqual(worker.read("DONE")["status"], "cancelled")
             self.assertEqual(self.run_sdr(worker)[0]["warm"], "yes")
 
+    def test_legacy_backend_restarts_only_for_changed_budget(self):
+        with Worker(self.config) as worker:
+            self.assertEqual(worker.preload(threads=4)["warm"], "no")
+            for threads, warm in ((4, "yes"), (2, "no"), (2, "yes"), (0, "no")):
+                self.assertEqual(self.run_sdr(worker, threads=threads)[0]["warm"], warm)
+
     def test_idle_eviction(self):
         with Worker(self.config, PIXVQA_FRAME_IDLE_SECONDS="1") as worker:
             self.assertEqual(worker.preload()["op"], "LOADED")

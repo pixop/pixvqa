@@ -95,13 +95,19 @@ def image_transforms():
     return spatial_transform, motion_transform
 
 
+def set_threads(threads):
+    import torch
+
+    torch.set_num_threads(threads or min(8, os.cpu_count() or 1))
+
+
 class Model:
     def __init__(self, repository, checkpoint, requested, threads):
         from pixvqa_device import resolve_frame_device
         from pixvqa_frame import FrameError, failure
         import torch
 
-        torch.set_num_threads(threads or min(8, os.cpu_count() or 1))
+        set_threads(threads)
         try:
             self.demo, self.motion, self.regressor = adapter.frame_models(repository, checkpoint)
         except adapter.FrameAssetError as exc:

@@ -16,7 +16,15 @@ import sys
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from pixvqa_frame import FrameError, failure, memory, model_binding, read_rgb, run
+from pixvqa_frame import FrameError, failure, memory, model_binding, model_commands, read_rgb, run
+
+
+def set_threads(threads):
+    import cv2
+    import torch
+
+    torch.set_num_threads(threads or min(8, os.cpu_count() or 1))
+    cv2.setNumThreads(threads or min(4, os.cpu_count() or 1))
 
 
 class Scorer:
@@ -32,10 +40,7 @@ class Scorer:
             raise FrameError("asset-verification-failed", str(exc)) from exc
         adapter.configure_deterministic_inference(required=True)
         import torch
-        import cv2
-
-        torch.set_num_threads(threads or min(8, os.cpu_count() or 1))
-        cv2.setNumThreads(threads or min(4, os.cpu_count() or 1))
+        set_threads(threads)
         self.calibration = adapter.load_calibration(profile)
         module, official = adapter.import_official(repository)
         self.logistic = official.logistic_func
@@ -130,14 +135,9 @@ def serve(args, source, reply):
     except Exception as exc:
         reply("ERROR", reason=failure(exc))
         return 1
-    reply("LOADED", **model_binding(args.device, scorer.device, scorer.fallback),
+    reply("LOADED", threads="adjustable", **model_binding(args.device, scorer.device, scorer.fallback),
           revision=scorer.assets["upstream"]["actual_commit"], **scorer.assets["hashes"], **scorer.memory())
-    while True:
-        line = source.readline(65)
-        if not line:
-            return 0
-        if not line.endswith(b"\n") or len(line) > 64:
-            raise ValueError("invalid input header")
+    for line in model_commands(source, reply, set_threads):
         if line.startswith(b"POOL "):
             fields = line.split()
             if len(fields) not in (2, 4):
@@ -169,6 +169,8 @@ def serve(args, source, reply):
             reply("ERROR", reason=failure(exc))
         finally:
             del data
+
+    return 0
 
 
 if __name__ == "__main__":

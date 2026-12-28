@@ -41,10 +41,13 @@ class FrameModel {
                         int threads, const std::vector<uint8_t>* rendered);
 
  private:
+  enum class ThreadControl { LaunchOnly, Reconfigure, PerJob };
   struct Session {
     std::unique_ptr<ModelPipe> pipe;
     fipc::Record info;
     bool auto_reuse = false;
+    int threads = 0;
+    ThreadControl thread_control = ThreadControl::LaunchOnly;
   };
   Session cpu_, cuda_, mps_;
   Session* current_ = nullptr;

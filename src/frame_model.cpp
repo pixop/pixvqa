@@ -312,13 +312,27 @@ Record FrameModel::activate(FrameDevice requested, int threads) {
   for (auto* candidate : {&cuda_, &cpu_, &mps_}) {
     if (!candidate->pipe || !matches_device(requested, candidate->info)) continue;
     if (requested == FrameDevice::Auto && !candidate->auto_reuse) continue;
-    if (candidate->pipe->deadline(0)) {
-      current_ = candidate;
-      auto reply = current_->info;
-      reply.fields["warm"] = "yes";
-      if (requested != FrameDevice::Auto) reply.fields["fallback"] = "none";
-      return reply;
+    if (!candidate->pipe->deadline(0)) continue;
+    const bool changed = candidate->threads != threads;
+    if (changed && candidate->thread_control == ThreadControl::LaunchOnly) {
+      // A legacy adapter can honor a new budget only on process startup.
+      candidate->pipe.reset();
+      continue;
     }
+    current_ = candidate;
+    if (changed && candidate->thread_control == ThreadControl::Reconfigure) {
+      const auto ack = request_ack("THREADS " + to_string(threads) + "\n");
+      if (ack.op == "ERROR") {
+        candidate->pipe.reset();
+        current_ = nullptr;
+        return ack;
+      }
+    }
+    current_->threads = threads;
+    auto reply = current_->info;
+    reply.fields["warm"] = "yes";
+    if (requested != FrameDevice::Auto) reply.fields["fallback"] = "none";
+    return reply;
   }
 
   std::unique_ptr<ModelPipe> pipe;
@@ -329,8 +343,14 @@ Record FrameModel::activate(FrameDevice requested, int threads) {
     auto reply = fipc::parse(pipe->line());
     // Older adapters do not say whether forced CPU is also the auto choice.
     // Ask them to resolve auto afresh. Never infer eligibility from diagnostics.
+    // ChipQA takes its side's share of the budget on each START.
+    auto control = kind_ == Kind::Chipqa ? ThreadControl::PerJob : ThreadControl::LaunchOnly;
     bool auto_reuse = requested == FrameDevice::Auto;
     if (reply.op == "LOADED") {
+      if (const auto option = reply.fields.extract("threads")) {
+        require(option.mapped() == "adjustable", "invalid thread control");
+        control = ThreadControl::Reconfigure;
+      }
       auto_reuse |= reply.get("device") == "cuda";
       if (const auto option = reply.fields.extract("auto-reuse")) {
         require(option.mapped() == "yes" || option.mapped() == "no", "invalid automatic reuse policy");
@@ -343,7 +363,7 @@ Record FrameModel::activate(FrameDevice requested, int threads) {
     info.fields["warm"] = "no";
     const auto& device = info.get("device");
     current_ = device == "mps" ? &mps_ : device == "cuda" ? &cuda_ : &cpu_;
-    *current_ = {std::move(pipe), info, auto_reuse};
+    *current_ = {std::move(pipe), info, auto_reuse, threads, control};
     if (requested != FrameDevice::Auto) info.fields["fallback"] = "none";
     return info;
   } catch (const std::exception& e) {

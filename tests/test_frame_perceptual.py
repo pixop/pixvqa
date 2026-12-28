@@ -16,12 +16,18 @@ sys.stdout.reconfigure(newline="\n")
 chip = Path(__file__).parent.name == "pixvqa_hdr_chipqa"
 stats = "rss=4096 allocated=0 reserved=0"
 assets = " checkpoint=" + "a"*64 + " scaler=" + "b"*64 if chip else ""
+if not chip:
+    assets = " threads=adjustable"
+    budget = sys.argv[sys.argv.index("--threads")+1]
 print("FIPC/3 LOADED device=cpu fallback=none revision=" + "c"*40 + assets + " " + stats, flush=True)
 data = sys.stdin.buffer
 count = 0
 for line in iter(data.readline, b""):
     op, *args = line.decode().split()
-    if op == "RESET":
+    if op == "THREADS":
+        assert not chip and count == 0
+        budget, = args
+    elif op == "RESET":
         count = 0
     elif op == "START":
         if os.environ.get("TEST_WRONG_ACK"):
@@ -33,6 +39,9 @@ for line in iter(data.readline, b""):
             size = int(width)*int(height)*3
         else:
             display, width, height, depth, num, den = args
+            if os.getenv("THREAD_LOG"):
+                with open(os.environ["THREAD_LOG"], "a") as out:
+                    print(budget, file=out)
             size = int(width)*int(height)*6*(int(depth)//8)
     elif op in ("PAIR", "YUV"):
         assert op == ("YUV" if chip else "PAIR")
@@ -119,6 +128,17 @@ repository = 'repo'
                 result = sequence(w, 64, 64, 5, image, metrics="pu21-psnr,hdr-chipqa", device=device)
                 self.assertEqual(records(result, "LOADED")[0]["device"], "cpu")
                 self.assertEqual(result[-1]["status"], "ok")
+
+    def test_warm_session_applies_each_job_budget(self):
+        log = self.config.with_suffix(".threads")
+        with Worker(self.config, THREAD_LOG=str(log)) as w:
+            w.write(b"FIPC/3 PRELOAD id=0 metric=cvvdp device=cpu threads=4\n")
+            self.assertEqual(w.read("CVVDP")["warm"], "no")
+            for threads in (1, 3, 3, 0):
+                result = sequence(w, 64, 64, 2, image, metrics="cvvdp", threads=threads)
+                self.assertEqual(records(result, "CVVDP")[0]["warm"], "yes")
+                self.assertEqual(result[-1]["status"], "ok")
+        self.assertEqual(log.read_text().split(), ["1", "3", "3", "0"])
 
     def test_preload_and_reset(self):
         with Worker(self.config) as w:

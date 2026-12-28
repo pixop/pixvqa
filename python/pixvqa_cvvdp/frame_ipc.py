@@ -10,7 +10,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from pixvqa_cvvdp import DISPLAY_MODELS, PINNED_COMMIT, PINNED_VERSION
-from pixvqa_frame import failure, memory, model_binding, run
+from pixvqa_frame import failure, memory, model_binding, model_commands, run
 
 
 class Pair:
@@ -122,6 +122,12 @@ class Stream:
             return pooled, m.met2jod(q.reshape(-1)).tolist()
 
 
+def set_threads(threads):
+    import torch
+
+    torch.set_num_threads(threads or min(os.cpu_count() or 1, 4))
+
+
 def load(requested, threads):
     from pixvqa_cvvdp.adapter import runtime_metadata
     from pixvqa_device import resolve_frame_device
@@ -135,7 +141,7 @@ def load(requested, threads):
     revision = package["actual_commit"] or (stamp.read_text().strip() if stamp.is_file() else "")
     if package["version"] != PINNED_VERSION or revision != PINNED_COMMIT:
         raise RuntimeError("ColorVideoVDP version or revision does not match PixVQA")
-    torch.set_num_threads(threads or min(os.cpu_count() or 1, 4))
+    set_threads(threads)
     selected = resolve_frame_device(requested, torch)
     fallback = "none"
 
@@ -166,10 +172,10 @@ def serve(args, source, reply):
     except Exception as exc:
         reply("ERROR", reason=failure(exc, "cvvdp"))
         return 1
-    reply("LOADED", **model_binding(args.device, device, fallback), revision=PINNED_COMMIT, **memory(device))
+    reply("LOADED", threads="adjustable", **model_binding(args.device, device, fallback), revision=PINNED_COMMIT, **memory(device))
     stream = metric = None
     display = None
-    for line in iter(source.readline, b""):
+    for line in model_commands(source, reply, set_threads):
         try:
             op, *fields = line.decode("ascii").split()
             if op == "RESET":

@@ -7,9 +7,9 @@ import sys
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from pixvqa_frame import failure, memory, model_binding, read_rgb, run
+from pixvqa_frame import failure, memory, model_binding, model_commands, read_rgb, run
 from pixvqa_simplevqa import PINNED_CHECKPOINT_SHA256, PINNED_COMMIT, SLOWFAST_SHA256
-from pixvqa_simplevqa.stream import Model, Timeline
+from pixvqa_simplevqa.stream import Model, Timeline, set_threads
 
 
 def serve(args, source, reply):
@@ -19,16 +19,11 @@ def serve(args, source, reply):
     except Exception as exc:
         reply("ERROR", reason=failure(exc, "simplevqa"))
         return 1
-    reply("LOADED", **model_binding(args.device, model.device, model.fallback), revision=PINNED_COMMIT,
+    reply("LOADED", threads="adjustable", **model_binding(args.device, model.device, model.fallback), revision=PINNED_COMMIT,
           checkpoint=PINNED_CHECKPOINT_SHA256, backbone=SLOWFAST_SHA256, **memory(model.device))
 
     sides = {}
-    while True:
-        line = source.readline(65)
-        if not line:
-            return 0
-        if not line.endswith(b"\n") or len(line) > 64:
-            raise ValueError("invalid input header")
+    for line in model_commands(source, reply, set_threads):
         op, *fields = line.split()
         if op == b"START":
             step, *mode = fields
@@ -71,6 +66,8 @@ def serve(args, source, reply):
                 del timeline
         else:
             raise ValueError("unknown SimpleVQA command")
+
+    return 0
 
 
 if __name__ == "__main__":

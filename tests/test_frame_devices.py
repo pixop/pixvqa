@@ -1,14 +1,15 @@
 """No Torch install or hardware required for policy tests."""
+import io
 import os
 from pathlib import Path
 import sys
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
 from pixvqa_device import DeviceError, available_devices, device_record, resolve_device, resolve_frame_device
-from pixvqa_frame import model_binding
+from pixvqa_frame import model_binding, model_commands
 
 
 def runtime(cuda=False, mps=False):
@@ -46,6 +47,21 @@ class DeviceTests(unittest.TestCase):
             self.assertEqual(model_binding("cpu", cpu, "none")["auto-reuse"], "no")
             self.assertEqual(model_binding("auto", cpu, "out-of-memory"),
                              {"device": "cpu", "fallback": "out-of-memory", "auto-reuse": "yes"})
+
+    def test_model_thread_controls_reset_to_backend_defaults(self):
+        from pixvqa_cvqahdr import frame_ipc as cvqa
+        from pixvqa_cvvdp import frame_ipc as cvvdp
+        from pixvqa_simplevqa import stream as simple
+
+        for adapter, default in ((cvqa, 8), (cvvdp, 4), (simple, 8)):
+            torch, cv2, reply = Mock(), Mock(), Mock()
+            commands = io.BytesIO(b"THREADS 1\nSTART\nTHREADS 3\nTHREADS 0\n")
+            with patch.dict(sys.modules, torch=torch, cv2=cv2), patch("os.cpu_count", return_value=16):
+                self.assertEqual(list(model_commands(commands, reply, adapter.set_threads)), [b"START\n"])
+            self.assertEqual(torch.set_num_threads.call_args_list, [call(1), call(3), call(default)])
+            self.assertEqual(reply.call_args_list, [call("OK")]*3)
+            if adapter is cvqa:
+                self.assertEqual(cv2.setNumThreads.call_args_list, [call(1), call(3), call(4)])
 
     def test_explicit_accelerators_never_choose_cpu(self):
         for req in ("cuda", "gpu", "mps"):

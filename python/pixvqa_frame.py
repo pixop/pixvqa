@@ -67,6 +67,21 @@ def model_binding(requested, device, fallback):
     return {"device": device.type, "fallback": fallback, "auto-reuse": "yes" if reusable else "no"}
 
 
+def model_commands(source, reply, set_threads):
+    """Apply changes between jobs, before the next image or START."""
+    while line := source.readline(65):
+        if not line.endswith(b"\n") or len(line) > 64:
+            raise ValueError("invalid input header")
+        if not line.startswith(b"THREADS "):
+            yield line
+            continue
+        threads = int(line.split(maxsplit=1)[1])
+        if not 0 <= threads <= 256:
+            raise ValueError("invalid thread budget")
+        set_threads(threads)
+        reply("OK")
+
+
 def memory(device):
     import torch
     from pixvqa_device import peak_rss_bytes
