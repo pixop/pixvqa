@@ -14,10 +14,10 @@
 
 namespace pixvqa {
 
-// CPUID feature bit only. This does not execute AVX2 or AVX-512.
+// The AVX2 SSIM kernel also uses FMA. Check both before entering SIMD code.
 inline bool cpu_has_avx2() {
 #if !defined(PIXVQA_SCALAR_ONLY) && defined(__GNUC__) && (defined(__x86_64__) || defined(__i386__))
-  return __builtin_cpu_supports("avx2");
+  return __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma");
 #else
   return false;
 #endif

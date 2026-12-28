@@ -727,9 +727,11 @@ make cpu LIBVMAF_PREFIX=/path/to/libvmaf-74f930d ZIMG_PREFIX=/path/to/zimg-3.0.6
 and 1,000 nits, native PQ, both SDR depths and parity with the file CLI.
 It also tests visible crops, partial results and concurrent CVQA sampling.
 
-A smaller CMake target uses the same protocol and scalar kernels. It builds
-only the worker, without the POSIX file CLI or x86 SIMD. Install it under
-a separate prefix to avoid overwriting a full PixVQA installation.
+A smaller CMake target builds just the worker. On Linux x86-64, GCC and
+Clang builds use the existing SSIM and MS-SSIM kernels when both AVX2 and
+FMA are available. Other CPUs use the scalar kernels. To build only the
+scalar kernels, set `-DPIXVQA_FRAME_SIMD=OFF`. Use a separate install
+prefix to avoid overwriting a full PixVQA installation.
 
 ```sh
 cmake -S . -B build/portable -DPIXVQA_FRAME_WORKER_ONLY=ON -DCMAKE_BUILD_TYPE=Release
