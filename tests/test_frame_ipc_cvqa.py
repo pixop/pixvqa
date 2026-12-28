@@ -10,7 +10,7 @@ import unittest
 from unittest import mock
 
 from frame_cvqa import BIN, METRIC, ROOT, Worker, crop, mock_config, request
-from test_frame_ipc import header
+from test_frame_ipc import QUIT, begin, end, header
 
 sys.path.insert(0, str(ROOT / 'python'))
 from pixvqa_cvqahdr import adapter, frame_ipc
@@ -27,6 +27,17 @@ class FrameModelTests(unittest.TestCase):
 
     def run_sdr(self, worker, **opts):
         return worker.frame(8, 8, self.a, self.b, ("bt709", "bt709"), depth=8, **opts)
+
+    def test_bad_config_reported_once_and_native_still_works(self):
+        self.config.write_text("[learned]\nbogus_option = 'bad'\n", encoding="utf-8")
+        preload = b"FIPC/3 PRELOAD id=0 metric=cvqa-hdr-nr device=cpu threads=1\n"
+        data = preload + begin(size=8) + header(size=8) + self.a + self.b + end() + QUIT
+        result = subprocess.run([BIN, "--frame-ipc-worker"], input=data, capture_output=True, check=True,
+                                env={**os.environ, "PIXVQA_LEARNED_CONFIG": str(self.config)}, timeout=5)
+        self.assertEqual(result.stderr.count(b"unknown key learned.bogus_option"), 1, result.stderr)
+        self.assertIn(b"reason=invalid-learned-config", result.stdout)
+        self.assertIn(b"metric=psnr value=", result.stdout)
+        self.assertIn(b"status=ok", result.stdout)
 
     def test_preload_reuse_swaps_and_sides(self):
         with Worker(self.config) as worker:

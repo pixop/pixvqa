@@ -1,9 +1,18 @@
 #pragma once
 
+#include "learned_config.hpp"
 #include "model_pipe.hpp"
 #include "pixvqa/fipc_frame.hpp"
 
 namespace pixvqa {
+
+// Read the worker's settings once, before binding the individual backends.
+struct FrameModelConfig {
+  FrameModelConfig();
+  LearnedConfig learned;
+  std::string adapter, error;
+  int idle_seconds = 300;
+};
 
 // Optional learned backends have independent warm sessions and watchdogs.
 // A backend failure never changes native scorers or public pipe framing.
@@ -16,7 +25,7 @@ class FrameModel {
   static std::vector<uint8_t> prepare(const uint8_t* src, size_t stride, const fipc::Picture& p, int threads);
 
  protected:
-  explicit FrameModel(Kind kind);
+  FrameModel(Kind kind, const FrameModelConfig& config);
   fipc::Record exchange(const std::string& line, const uint8_t* data = nullptr, size_t size = 0, bool ack = false,
                         std::vector<float>* logits = nullptr, uint64_t mos_height = 0);
   fipc::Record send_rgb(const std::string& prefix, const uint8_t* src, size_t stride, const fipc::Picture& picture,
@@ -32,12 +41,12 @@ class FrameModel {
   const Kind kind_;
   std::string setup_error_;
   std::vector<std::string> command_;
-  int idle_seconds_ = 300;
+  const int idle_seconds_;
 };
 
 class FrameCvqa final : public FrameModel {
  public:
-  FrameCvqa() : FrameModel(Kind::Cvqa) {}
+  explicit FrameCvqa(const FrameModelConfig& config) : FrameModel(Kind::Cvqa, config) {}
   fipc::Record estimate(const uint8_t* src, size_t stride, const fipc::Picture& picture, int threads,
                          const std::vector<uint8_t>& rendered) {
     return send_rgb("RGB ", src, stride, picture, threads, &rendered);
@@ -47,7 +56,7 @@ class FrameCvqa final : public FrameModel {
 
 class FrameSimple final : public FrameModel {
  public:
-  FrameSimple() : FrameModel(Kind::Simple) {}
+  explicit FrameSimple(const FrameModelConfig& config) : FrameModel(Kind::Simple, config) {}
   fipc::Record start(const std::string& device, int threads, uint64_t step, bool fixed);
   fipc::Record append(const std::string& side, uint64_t index, const uint8_t* src, size_t stride,
                        const fipc::Picture& picture, int threads, const std::vector<uint8_t>* rendered);
@@ -56,7 +65,7 @@ class FrameSimple final : public FrameModel {
 
 class FrameCvvdp final : public FrameModel {
  public:
-  FrameCvvdp() : FrameModel(Kind::Cvvdp) {}
+  explicit FrameCvvdp(const FrameModelConfig& config) : FrameModel(Kind::Cvvdp, config) {}
   fipc::Record start(const fipc::Record& begin, const std::string& display, int depth, int threads);
   fipc::Record append(const std::vector<uint8_t>& pair) {
     return exchange("PAIR\n", pair.data(), pair.size(), true);
@@ -68,7 +77,7 @@ class FrameCvvdp final : public FrameModel {
 
 class FrameChipqa final : public FrameModel {
  public:
-  FrameChipqa() : FrameModel(Kind::Chipqa) {}
+  explicit FrameChipqa(const FrameModelConfig& config) : FrameModel(Kind::Chipqa, config) {}
   fipc::Record start(const fipc::Picture& p, int threads);
   fipc::Record append(const std::vector<uint16_t>& yuv) {
     return exchange("YUV\n", reinterpret_cast<const uint8_t*>(yuv.data()), yuv.size() * sizeof(uint16_t), true);

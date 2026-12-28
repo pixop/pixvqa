@@ -1,6 +1,5 @@
 #include "frame_model.hpp"
 
-#include "learned_config.hpp"
 #include "pixvqa/cpu_dispatch.hpp"
 #include "pixvqa/fipc_sequence.hpp"
 #include "pixvqa/hdr.hpp"
@@ -78,22 +77,15 @@ std::string interpreter(const LearnedConfig& config, const char* key, const std:
   return {};
 }
 
-std::string configure(std::vector<std::string>& command, Kind kind) {
+std::string configure(std::vector<std::string>& command, Kind kind, const FrameModelConfig& settings) {
+  if (!settings.error.empty()) return settings.error;
   const std::string unset = kind == Kind::Cvqa ? "cvqa-not-configured" : std::string(model_name(kind)) + "-not-configured";
+  if (settings.adapter.empty()) return unset;
   using resources::locate_beside_executable;
-  auto path = environment("PIXVQA_LEARNED_CONFIG");
-  if (path == "none") return unset;
-  if (path.empty()) path = locate_beside_executable("config/learned_metrics.local.toml");
-  LearnedConfig config;
-  if (!path.empty() && !learned_config::load_learned_config(fs::absolute(fs::u8path(path)).u8string(), config))
-    return "invalid-learned-config";
-
+  const auto& config = settings.learned;
   const auto root = fs::u8path(config.path).parent_path();
-  const auto adapter = config.adapter_path.empty() ? locate_beside_executable("python")
-                                                   : (root / fs::u8path(config.adapter_path)).u8string();
-  if (adapter.empty()) return "missing-adapter";
   const auto launch = [&](const char* package, const char* env, const std::string& configured) -> std::string {
-    const auto script = (fs::u8path(adapter) / package / "frame_ipc.py").u8string();
+    const auto script = (fs::u8path(settings.adapter) / package / "frame_ipc.py").u8string();
     if (!regular(script)) return "missing-adapter";
     const auto python = interpreter(config, env, configured);
     if (!regular(python)) return "missing-python";
@@ -265,11 +257,31 @@ std::vector<uint8_t> rgb8(const uint8_t* src, size_t stride, const fipc::Picture
 
 }  // namespace
 
-FrameModel::FrameModel(Kind kind) : kind_(kind) {
+FrameModelConfig::FrameModelConfig() {
+  using resources::locate_beside_executable;
   try {
-    setup_error_ = configure(command_, kind_);
-    auto seconds = environment("PIXVQA_FRAME_IDLE_SECONDS");
-    if (!seconds.empty()) idle_seconds_ = static_cast<int>(fipc::number(seconds, 86400));
+    const auto seconds = environment("PIXVQA_FRAME_IDLE_SECONDS");
+    if (!seconds.empty()) idle_seconds = static_cast<int>(fipc::number(seconds, 86400));
+    auto path = environment("PIXVQA_LEARNED_CONFIG");
+    if (path == "none") return;
+    if (path.empty()) path = locate_beside_executable("config/learned_metrics.local.toml");
+    if (!path.empty() && !learned_config::load_learned_config(fs::absolute(fs::u8path(path)).u8string(), learned)) {
+      error = "invalid-learned-config";
+      return;
+    }
+    const auto root = fs::u8path(learned.path).parent_path();
+    adapter = learned.adapter_path.empty() ? locate_beside_executable("python")
+                                           : (root / fs::u8path(learned.adapter_path)).u8string();
+    if (adapter.empty()) error = "missing-adapter";
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "pixvqa: %s\n", e.what());
+    error = "invalid-learned-config";
+  }
+}
+
+FrameModel::FrameModel(Kind kind, const FrameModelConfig& config) : kind_(kind), idle_seconds_(config.idle_seconds) {
+  try {
+    setup_error_ = configure(command_, kind_, config);
   } catch (const std::exception& e) {
     std::fprintf(stderr, "pixvqa %s: %s\n", model_name(kind_), e.what());
     setup_error_ = "invalid-learned-config";

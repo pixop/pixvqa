@@ -434,6 +434,7 @@ bool negotiate_model(const JobRequest& job, const std::string& metric, Input& le
 // to one job. Only the coordinator writes to the public control pipe.
 class ChipWorkers {
  public:
+  explicit ChipWorkers(const FrameModelConfig& config) : left(config), right(config) {}
   FrameChipqa left, right;
 
   void idle() {
@@ -867,10 +868,11 @@ int run_frame_worker(const char* version, const char* build) {
   std::signal(SIGPIPE, SIG_IGN);
 #endif
   try {
-    FrameCvqa model;
-    FrameSimple spatial;
-    FrameCvvdp perceptual;
-    ChipWorkers chips;
+    const FrameModelConfig config;
+    FrameCvqa model(config);
+    FrameSimple spatial(config);
+    FrameCvvdp perceptual(config);
+    ChipWorkers chips(config);
     std::vector<std::string> configured;
     if (model.configured()) configured.push_back(cvqa);
     if (spatial.configured()) configured.push_back(simple);
