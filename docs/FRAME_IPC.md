@@ -1,19 +1,63 @@
 # Frame worker and FIPC/3.4
 
-`pixvqa --frame-ipc-worker` keeps a single native worker alive for a local
-client such as video-compare. It reads private stdin and writes only protocol
-records to stdout. Diagnostics go to stderr. Run the program directly with
-that sole argument. Native jobs require no Python or GPU. Selected
-[optional metrics](LEARNED_METRICS.md) can launch local Python processes.
-Jobs need no network listener or temporary video.
+An application can send decoded frames to a local PixVQA process and read
+scores over two binary pipes. The application handles decoding, frame
+alignment and timestamps. PixVQA handles scoring, pooling and optional
+models. You can reuse one worker for successive jobs.
+
+## Try it with Python
+
+Run the [standalone example](../examples/fipc_demo.py) from a checkout
+after [building the worker](#building-and-checking). For an extracted
+archive, see the [package instructions](FRAME_WORKER.md).
+
+```sh
+python3 examples/fipc_demo.py ./build/portable/pixvqa
+```
+
+The example generates two pairs of 64 × 64 RGB frames at 25 fps using
+only the standard library. The first pair matches exactly. The second
+test frame is slightly brighter. PSNR arrives after each pair. XPSNR
+arrives after the last pair, followed by both summaries and their
+quality consistency scores (QCS).
+
+To use your own frames, call `measure(worker, pairs, width, height)`
+with the executable path and a list of `(reference, test)` pairs. Each
+frame is a byte string of packed BT.709 RGB24 pixels. For other inputs,
+adapt the byte count, [picture metadata](#picture-metadata), frame rate
+and timestamps. For HDR, send RGB48LE and the actual PQ or HLG transfer.
+
+For a single-input [no-reference job](#fipc32-model-extension), select
+only a no-reference metric, request `nr-sides=left` and send zero bytes
+for the unused side. Keep the metadata for both sides.
+
+## Client lifecycle
+
+1. Launch `pixvqa --frame-ipc-worker` directly. Use binary stdin and
+   stdout for FIPC and keep stderr separate. Read `READY` and check
+   the advertised capabilities.
+2. Send `BEGIN`. Read the negotiated plan through `ACCEPT` or a terminal
+   `DONE` if no metric is available.
+3. Send a `FRAME` record followed by the requested pixel blocks. Collect
+   results through `ACK` before sending another frame.
+4. Send `END` and read through `DONE`. Match deferred scores to their
+   original frame indices. The client owns any CSV or JSON export.
+5. Start another job with a higher ID or send `QUIT` and wait for exit.
+
+See the [wire rules](#wire-rules), [full exchange](#exchange) and
+[example transcript](../tests/fixtures/fipc34.golden). The example stops
+on the first metric failure. A production client should handle partial
+results, set deadlines and support cancellation.
+
+[video-compare](https://github.com/pixop/video-compare/blob/578a1c3a9a2b66819b5648b76596ab30bff8fc3b/docs/PIXVQA.md) is one example of an interactive client.
 
 ## Scope
 
 Send aligned, full-range nonlinear RGB after filtering, range expansion and
-per-input gain. Visual left is reference and visual right is test. All
-paired metrics share a comparison region. Each no-reference metric uses its
-own valid picture. Send only the packed rows, excluding
-pitch padding, letterboxing, overlays and display effects. Start a new job
+per-input gain. The left input is the reference and the right input is
+the test. Paired metrics share a comparison region. No-reference metrics
+use each input's own picture region. Send packed rows without padding,
+letterboxing, overlays or display effects. Start a new job
 if geometry, color, levels, reference order or rendition changes.
 
 | IDs | RGB24 | RGB48LE |
@@ -33,157 +77,15 @@ if geometry, color, levels, reference order or rendition changes.
 Native metrics run on CPU, including in CUDA builds. Use `auto`
 or `cpu` for native jobs. VMAF, CAMBI and HDR-ChipQA always run on CPU.
 Other standalone native metrics skip explicit accelerator requests. In a mixed job native metrics
-use CPU and the learned backend honors the device choice. The stream
-envelope carries native per-pair results without pooling. The 3.3 buffer
-and capture modes add per-metric sequence scores and QCS, including
-calibrated CVQA-HDR-NR samples on each side.
+use CPU and the learned backend honors the device choice. Use `mode=stream`
+for native per-pair results without pooling. The [buffer and capture
+modes](#fipc33-sequences) add per-metric sequence scores and QCS,
+including calibrated CVQA-HDR-NR samples on each side.
 The [3.4 extension](#fipc34-temporal-metrics) adds [CAMBI](#cambi), VMAF, XPSNR, SimpleVQA,
 [ColorVideoVDP](#colorvideovdp) and [HDR-ChipQA](#hdr-chipqa).
 
-### Sample-domain scores
-
-The [converter](../src/frame_metrics.cpp) reconstructs limited-range Y′CbCr
-from **converted comparison pixels**. Source matrix, range and depth describe
-the filtered input to the player's conversion. They are never applied again.
-Pair only matching transfers and primaries. Two HLG inputs with different
-display peaks may still have identical code values.
-
-* RGB24 uses BT.709 coefficients (0.2126, 0.7152, 0.0722), 8-bit 4:2:0,
-  Y′ codes 16–235 and Cb/Cr codes 16–240. Average the unquantized chroma
-  over each centered 2 × 2 cell starting at the crop origin.
-* RGB48LE uses BT.2020 non-constant luminance (0.2627, 0.6780, 0.0593) for
-  PQ and HLG, and BT.709 for SDR. Each little-endian 16-bit R, G, B triplet
-  yields one co-sited 16-bit Y′, Cb, Cr sample without subsampling. Y′ spans
-  4096–60160 and Cb/Cr span 4096–61440 around 32768. Odd crops are valid.
-
-For normalized nonlinear RGB, compute `y = Kr*r + Kg*g + Kb*b`,
-`cb = (b-y)/(2*(1-Kb))` and `cr = (r-y)/(2*(1-Kr))`. Scale by
-`219 * 2^(depth-8)` for luma and `224 * 2^(depth-8)` for chroma. Use exact
-integer ratios, rounding each excursion once to nearest with ties away from
-zero before adding black or chroma midpoint. The native kernels weight
-planes by sample count. PSNR pools MSE with peak 255 or 65535. Scores
-may differ from those computed on the original decoded YUV.
-
-### Display-light scores and HLG validation
-
-[PU21](PU21.md) supports PQ/PQ, HLG/HLG and PQ/HLG in BT.2020. A mixed
-SDR/HDR pair returns `mixed-sdr-hdr-use-builtin`. The RGB path transforms
-every submitted pixel once per side. It shares the file encoder, pooled RGB
-MSE for PSNR (nominal peak 256), photometric luminance for SSIM/MS-SSIM and
-clipping diagnostics. PU21-PSNR can be negative. The first 11 × 11 Gaussian
-pass is shared when both structural scores are requested. Each worker uses
-11 rows of scratch for the five moments, with a fixed row reduction order.
-
-The [RGB48 transform](../src/hdr.cpp) follows
-[ITU-R BT.2100-3, Tables 4 and 5](https://www.itu.int/dms_pubrec/itu-r/rec/bt/R-REC-BT.2100-3-202502-I%21%21PDF-E.pdf).
-Decode PQ with ST 2084. For HLG, apply the inverse OETF to R′G′B′, then form
-`Ys = 0.2627*Rs + 0.6780*Gs + 0.0593*Bs`. At ideal black return zero for
-black, otherwise multiply all three scene components by the **same**
-`peak * Ys^(gamma-1)`. Preserve ratios even when a component exceeds the
-nominal peak. Use the submitted system gamma. The player's extended curve
-outside 400–2,000 nits differs from the file CLI's default. Display exposure,
-SDR white and already-applied input gain do not enter this transform.
-
-PU21 consumes these nits directly. For PQ consumers,
-`HdrRgb48::pq` applies inverse ST 2084 to each component, clips to
-0–10,000 nits and rounds to the nearest full-range 16-bit code. It returns
-native PQ triplets unchanged. For the learned backend, `HdrRgb48::pq8`
-classifies nits directly at the equivalent PQ8 half-code boundaries with
-a reference fallback near ties. [The RGB48 test](../tests/test_rgb48.cpp)
-checks equivalence to rounding PQ16, including at the decision boundaries.
-When PU21 and CVQA use the same HLG rectangle, the worker renders display
-light once for both. With different crops it renders the NR region
-independently, even when only the crop origin changes.
-
-[Independent Decimal vectors](../tests/hlg_reference.py) pin black, near
-black, both sides of the knee, white, primaries and mixed colors at ten
-peaks from 1 to 10,000 nits. At an exact 75% HLG neutral, the 1,000- and
-600-nit references give 203.1521 and 137.9489 nits. The nearest input code
-49151 gives 203.1474 and 137.9460 nits, or PQ codes 38060 and 35435.
-The [sweep](../tests/hlg_validation.hpp) checks all 65,536 grays and 4,096
-unequal RGB triplets at each peak against inverse PQ half-code boundaries.
-Acceptance requires monotone grays and at most one PQ code of error.
-The small difference in HLG constants comes from anchoring the logarithmic
-branch at white in PixVQA and at the knee in the independent oracle.
-To regenerate the shared TSV, run `python3 tests/hlg_reference.py --write`.
-
-## CVQA-HDR-NR frame estimates
-
-Select `cvqa-hdr-nr` with `nr-sides=left`, `right` or `both` in a frame or sequence job.
-In video-compare the equivalent is **M** with `--metrics nr` or, for
-combined native and learned scoring, `--hdr --metrics pu21,nr`.
-Neither a native-only request nor the default player requires Python.
-
-### Setup
-
-Use the [learned-metric installation](LEARNED_METRICS.md) or an existing
-environment with matching dependencies and the [pinned NR assets](../python/pixvqa_cvqahdr/__init__.py).
-Keep the upstream Git checkout available and the tracked NR code unchanged.
-The worker checks the upstream revision, checkpoint and four-parameter
-calibration profile before importing the model. It loads the weights
-strictly with `weights_only=True` and never downloads assets during playback.
-
-For a source checkout, a minimal `config/learned_metrics.local.toml` is
-
-```toml
-[learned]
-adapter_path = "../python"
-
-[cvqa-hdr-nr]
-python = "../.venv/bin/python"
-repository = "/opt/models/CompressedVQA-HDR"
-checkpoint = "/opt/models/CompressedVQA-HDR/NR_HDR_VQA.pth"
-profile = "/opt/models/CompressedVQA-HDR/NR_HDR_VQA.npy"
-```
-
-An installed worker looks under `PREFIX/share/pixvqa` for `config` and
-`python`. Omit `adapter_path` to use the bundled adapter. The optional
-`PIXVQA_LEARNED_CONFIG` selects a trusted file, and `none` disables the
-learned models for this worker. `PIXVQA_CVQAHDR_PYTHON` overrides the interpreter.
-Relative paths are resolved from the config file. Use an absolute path for
-a virtual environment outside that tree. Only absolute PATH entries are used
-for bare interpreter names. The launcher passes the script by absolute path
-and ignores Python environment path overrides. The learned setup is read at
-startup, so restart the worker to change model files or paths.
-
-### Interpretation
-
-* Each side uses its own active post-filter picture, or its own visible
-  intersection on request. The model receives packed full-range RGB8.
-  RGB24 passes through. For RGB48 SDR and native PQ, round each code with
-  `(v + 128) / 257` using integer division. For HLG, render BT.2020 display
-  light at the specified peak and gamma, then encode PQ and apply the same
-  rounding. SDR white, preview changes and already-applied gain never
-  change this step. No SDR tone mapping is applied to HDR inputs.
-* [The shared transform](../python/pixvqa_cvqahdr/adapter.py) resizes with
-  OpenCV to a short edge of 384, then applies the upstream center crop,
-  tensor conversion and normalization. File input uses BGR from the
-  decoder. The worker starts with RGB and omits the channel reversal.
-  Comparisons to the file adapter require identical decoded model inputs.
-* [The private backend](../python/pixvqa_cvqahdr/frame_ipc.py) evaluates
-  one FP32 example at a time, always with batch and temporal dimensions
-  of one. A `quality1` hook checks exact agreement with the one-sample
-  pooled output. The official logistic is applied to this sample. Its
-  value can exceed 10 and is never clipped. This **single-frame estimate**
-  is a PixVQA extension. It is neither the published sequence score nor an
-  estimate of subjective MOS. Only a completed CVQA sequence can carry
-  the [optional estimated MOS](#optional-cvqa-estimated-mos).
-  The file adapter still averages raw samples before video-level calibration
-  and separately calibrates the individual samples for temporal analysis.
-* The native executable hosts the coordinator in every build. The optional
-  Python process checks device visibility and performs real inference before
-  reporting success. `cpu` forces CPU, `auto` prefers CUDA and reports any
-  fallback, and `cuda` or `gpu` require a qualified accelerator. MPS remains
-  unqualified and gets `unsupported-device`. A CUDA build of the native
-  executable is unnecessary. The same interpreter can run in a CPU-only
-  environment with CPU PyTorch.
-* A persistent model is reused across jobs. A private pipe deadline bounds
-  model initialization to 90 seconds and an inference exchange to 45 seconds
-  per side. After 300 seconds idle the worker releases the backend.
-  `PIXVQA_FRAME_IDLE_SECONDS` accepts 1–86,400, or 0 to disable eviction.
-  A hung, failed or unavailable model leaves native scoring available.
-  A successful model load is a process-local check, independent of hardware
-  qualification for a release.
+See [input conversion](#input-conversion) for the scoring domains and
+[CVQA frame estimates](#cvqa-hdr-nr-frame-estimates) for model setup.
 
 ## Wire rules
 
@@ -216,12 +118,11 @@ startup, so restart the worker to change model files or paths.
   and configured model list in `READY` depend on the installation. The bytes include NUL, LF,
   CR, Ctrl-Z and 0xff to detect accidental text-mode conversions.
   [The shared header](../include/pixvqa/fipc.hpp) defines the limits,
-  grammar and integer validation. Update the copy and fixture in
-  video-compare together when changing the protocol.
+  grammar and integer validation. Use the fixtures to verify client implementations.
 
 ## Picture metadata
 
-For minor 1 or 2, append the following fields to `BEGIN` for **both** wire
+For FIPC/3.1 and later, append the following fields to `BEGIN` for **both** wire
 formats. The [shared picture types](../include/pixvqa/fipc_frame.hpp)
 define serialization and compatibility. Numbers use the C locale.
 
@@ -230,7 +131,7 @@ define serialization and compatibility. Numbers use the C locale.
 | `canvas` | `width:height` of the common comparison canvas |
 | `roi` | `x:y:width:height` of the paired crop, inside both active pictures. Its size must match the declared paired dimensions. |
 | `left-active`, `right-active` | Independent valid content rectangles in canvas coordinates |
-| `left-nr`, `right-nr` | Independent no-reference rectangles inside the active pictures. `0:0:0:0` means off screen. These describe selection only and add no pixel blocks in 3.1. |
+| `left-nr`, `right-nr` | Independent no-reference rectangles inside the active pictures. `0:0:0:0` means no selected pixels. These describe selection only and add no pixel blocks in 3.1. |
 | `left-color`, `right-color` | `primaries:source-matrix:source-range:source-depth:rgb-range:rgb-depth`. Source range is `full` or `limited` and depth is 1–32. RGB must be `full:8` for `rgb24` or `full:16` for `rgb48le`. |
 | `left-levels`, `right-levels` | `applied-gain:sdr-white:hlg-peak:resolved-gamma`. Positive finite gain, white and peak in 1–10,000 cd/m², gamma above 0 and at most 10. Preserve binary floating-point settings by sending sufficient decimal digits. |
 
@@ -261,7 +162,7 @@ The model extension below specifies the extra fields for learned jobs.
    fps-num fps-den fps-confidence` and the picture metadata above.
    Use increasing nonzero uint64 job IDs.
    `frame` requires count 1. Unpooled streams accept a known count or
-   0 for unknown. See the 3.3 extension for buffer and capture counts. The worker never controls playback. Use `threads=0` for up to
+   0 for unknown. See the 3.3 extension for buffer and capture counts. Use `threads=0` for up to
    four logical CPUs for RGB24 or eight for RGB48LE. Specify 1–256
    explicitly to override. Use distinct source IDs and `reference=left`.
    Use `timebase=1:1000000`. Rate components are nonnegative signed 32-bit
@@ -278,7 +179,7 @@ The model extension below specifies the extra fields for learned jobs.
    right-key left-bytes right-bytes` precedes two contiguous blocks, left
    then right. For native jobs send exactly `width × height × 3` bytes each for RGB24 or
    `width × height × 6` for RGB48LE. No delimiter follows the pixels.
-   Keys are opaque identities. The player supplies `pts:filter-generation`.
+   Keys are opaque frame identifiers, for example `pts:filter-generation`.
    Index starts at zero and increments by one. PTS values are signed
    microseconds or `unknown`.
    Reserve the minimum signed 64-bit value for missing timestamps. Known
@@ -322,8 +223,8 @@ native scoring. Do not infer the learned device from a native build name.
    before the first job. Exactly one `LOADED` or `SKIP id metric reason`
    follows. This exchange has no frame, `ACK` or `DONE`.
 2. Include `cvqa-hdr-nr` in the `BEGIN` list and append
-   `nr-sides=left|right|both` to the 3.1 metadata. The rectangles use
-   visual sides at request time. For sequences see the 3.3 extension. Paired
+   `nr-sides=left|right|both` to the 3.1 metadata. Use each side's
+   own crop. For sequences see the 3.3 extension. Paired
    `width` and `height` may both be zero with `roi=0:0:0:0` when no
    pictures overlap. The other picture can still be scored. Each NR
    crop must fit its active picture and have an aspect ratio between
@@ -370,8 +271,8 @@ independent inspection. Production IPC never writes pictures to disk.
 
 This extension adds chronological buffer and timed capture jobs. The
 [shared schedule](../include/pixvqa/fipc_sequence.hpp) and
-[byte fixture](../tests/fixtures/fipc33.golden) are identical in the player
-and worker. Existing frame and unpooled stream requests retain their
+[byte fixture](../tests/fixtures/fipc33.golden) show how to schedule samples
+and interpret the replies. Existing frame and unpooled stream requests retain their
 layouts. The worker never reopens a source or manufactures missing frames.
 
 1. Require `minor` at least 3, the chosen mode in `modes` and the desired QCS
@@ -409,7 +310,7 @@ layouts. The worker never reopens a source or manufactures missing frames.
 6. Send `END` with the actual pair count. Expect one
    `SUMMARY id metric side samples excluded value raw reason minimum
    worst-index qcs qcs-reason lower upper` per accepted metric, in native
-   order (`side=pair`) then selected visual sides. Counts refer to pairs
+   order (`side=pair`) then selected sides. Counts refer to pairs
    or complete intervals as appropriate. The first minimum wins a tie.
    Missing numeric results use `none`. Only learned pools have a raw
    value. The final `DONE` reports pair count and comparison span through
@@ -442,8 +343,8 @@ no samples. At 30 fps and 0.25 seconds, 50 pairs give indices 4, 12, 20,
 A worker advertising `cvqa-mos` in `READY modes` supports a companion
 1–5 estimate on **pooled CVQA results only**. This token is a capability.
 Keep `mode=buffer` or `mode=capture` and select `cvqa-hdr-nr`. To opt in,
-add both `mos-left-height` and `mos-right-height` to `BEGIN`, in visual
-order. Each is a positive source height up to 2,147,483,647 before fitting
+add both `mos-left-height` and `mos-right-height` to `BEGIN`, for the respective
+inputs. Each is a positive source height up to 2,147,483,647 before fitting
 the comparison canvas or cropping. The usual payload limits still apply.
 Omitting both fields preserves the existing exchange. Never send them
 on a frame, unpooled stream or job without CVQA.
@@ -457,7 +358,7 @@ CVQA `SUMMARY` adds these fields, even if QCS is off.
 | Field | Meaning |
 | --- | --- |
 | `estimated-mos` | Finite estimated MOS in [1, 5], or `none` |
-| `mos-height` | Requested height for this visual side |
+| `mos-height` | Requested height for this side |
 | `mos-method` | `anchor` for 1080 or 2160, `interpolated` between them, `extrapolated` outside, or `none` |
 | `mos-version` | Mapping identifier, including the resolution policy for extended heights, or `none` |
 | `mos-reason` | `none`, the failed pool's reason, or `calibration-unavailable` for a usable score without an estimate |
@@ -558,8 +459,8 @@ metric-local failure.
 | Matching SDR | `vmaf_v1.0.16` | Limited BT.709 4:2:0 at 8 bits for RGB24 or 10 bits for RGB48LE, both color parameters `unset` |
 | BT.2020 PQ or HLG rendered to PQ | `hdr_vmaf_v1.1.8` | Limited 10-bit 4:2:0 with `limited:bt2020:pq:bt2020nc` for both sides |
 
-For HDR each HLG side uses the original display transform described
-above. PU21 consumes the original nits. VMAF encodes those nits as PQ16,
+For HDR, each HLG side uses the [display transform](#display-light-scores-and-hlg-validation).
+PU21 consumes the original nits. VMAF encodes those nits as PQ16,
 passes native PQ through unchanged and applies BT.2020 NCL coefficients.
 Average unrounded chroma over each 2×2 cell before quantization. Luma
 uses codes 64–940 and chroma uses 64–960. BT.2020 constant luminance,
@@ -646,8 +547,8 @@ meter's pooled distortion. Per-pair averages feed QCS at 30 to 50 dB.
 
 #### SimpleVQA
 
-Use the [learned installer](LEARNED_METRICS.md) and a trusted
-`[simplevqa]` configuration alongside the CVQA section above. For example,
+Use the [learned installer](LEARNED_METRICS.md) and add a `[simplevqa]`
+section to the worker configuration. A typical setup looks like this.
 
 ```toml
 [simplevqa]
@@ -707,6 +608,153 @@ the entire trace against the FP32 pool before reporting it. A reset
 discards history after completion or cancellation. The file CLI keeps
 its original pooled-video behavior.
 
+## Input conversion
+
+### Sample-domain scores
+
+The [converter](../src/frame_metrics.cpp) reconstructs limited-range Y′CbCr
+from **converted comparison pixels**. Source matrix, range and depth describe
+the input before the client converted it to RGB. The worker does not apply them again.
+Pair only matching transfers and primaries. Two HLG inputs with different
+display peaks may still have identical code values.
+
+* RGB24 uses BT.709 coefficients (0.2126, 0.7152, 0.0722), 8-bit 4:2:0,
+  Y′ codes 16–235 and Cb/Cr codes 16–240. Average the unquantized chroma
+  over each centered 2 × 2 cell starting at the crop origin.
+* RGB48LE uses BT.2020 non-constant luminance (0.2627, 0.6780, 0.0593) for
+  PQ and HLG, and BT.709 for SDR. Each little-endian 16-bit R, G, B triplet
+  yields one co-sited 16-bit Y′, Cb, Cr sample without subsampling. Y′ spans
+  4096–60160 and Cb/Cr span 4096–61440 around 32768. Odd crops are valid.
+
+For normalized nonlinear RGB, compute `y = Kr*r + Kg*g + Kb*b`,
+`cb = (b-y)/(2*(1-Kb))` and `cr = (r-y)/(2*(1-Kr))`. Scale by
+`219 * 2^(depth-8)` for luma and `224 * 2^(depth-8)` for chroma. Use exact
+integer ratios, rounding each excursion once to nearest with ties away from
+zero before adding black or chroma midpoint. The native kernels weight
+planes by sample count. PSNR pools MSE with peak 255 or 65535. Scores
+may differ from those computed on the original decoded YUV.
+
+### Display-light scores and HLG validation
+
+[PU21](PU21.md) supports PQ/PQ, HLG/HLG and PQ/HLG in BT.2020. A mixed
+SDR/HDR pair returns `mixed-sdr-hdr-use-builtin`. The RGB path transforms
+every submitted pixel once per side. It shares the file encoder, pooled RGB
+MSE for PSNR (nominal peak 256), photometric luminance for SSIM/MS-SSIM and
+clipping diagnostics. PU21-PSNR can be negative. The first 11 × 11 Gaussian
+pass is shared when both structural scores are requested. Each worker uses
+11 rows of scratch for the five moments, with a fixed row reduction order.
+
+The [RGB48 transform](../src/hdr.cpp) follows
+[ITU-R BT.2100-3, Tables 4 and 5](https://www.itu.int/dms_pubrec/itu-r/rec/bt/R-REC-BT.2100-3-202502-I%21%21PDF-E.pdf).
+Decode PQ with ST 2084. For HLG, apply the inverse OETF to R′G′B′, then form
+`Ys = 0.2627*Rs + 0.6780*Gs + 0.0593*Bs`. At ideal black return zero for
+black, otherwise multiply all three scene components by the **same**
+`peak * Ys^(gamma-1)`. Preserve ratios even when a component exceeds the
+nominal peak. Use the submitted system gamma. When comparing
+with the file CLI, pass the same gamma explicitly if your client uses a
+different curve outside 400–2,000 nits. Display exposure, SDR white and
+already-applied input gain do not enter this transform.
+
+PU21 consumes these nits directly. For PQ consumers,
+`HdrRgb48::pq` applies inverse ST 2084 to each component, clips to
+0–10,000 nits and rounds to the nearest full-range 16-bit code. It returns
+native PQ triplets unchanged. For the learned backend, `HdrRgb48::pq8`
+classifies nits directly at the equivalent PQ8 half-code boundaries with
+a reference fallback near ties. [The RGB48 test](../tests/test_rgb48.cpp)
+checks equivalence to rounding PQ16, including at the decision boundaries.
+When PU21 and CVQA use the same HLG rectangle, the worker renders display
+light once for both. With different crops it renders the NR region
+independently, even when only the crop origin changes.
+
+[Independent Decimal vectors](../tests/hlg_reference.py) pin black, near
+black, both sides of the knee, white, primaries and mixed colors at ten
+peaks from 1 to 10,000 nits. At an exact 75% HLG neutral, the 1,000- and
+600-nit references give 203.1521 and 137.9489 nits. The nearest input code
+49151 gives 203.1474 and 137.9460 nits, or PQ codes 38060 and 35435.
+The [sweep](../tests/hlg_validation.hpp) checks all 65,536 grays and 4,096
+unequal RGB triplets at each peak against inverse PQ half-code boundaries.
+Acceptance requires monotone grays and at most one PQ code of error.
+The small difference in HLG constants comes from anchoring the logarithmic
+branch at white in PixVQA and at the knee in the independent oracle.
+To regenerate the shared TSV, run `python3 tests/hlg_reference.py --write`.
+
+## CVQA-HDR-NR frame estimates
+
+Select `cvqa-hdr-nr` with `nr-sides=left`, `right` or `both` in a frame or sequence job.
+Use `mode=frame` for one estimate or [a sequence](#fipc33-sequences)
+for pooled results. Only learned metrics need Python.
+
+### Setup
+
+Use the [learned-metric installation](LEARNED_METRICS.md) or an existing
+environment with matching dependencies and the [pinned NR assets](../python/pixvqa_cvqahdr/__init__.py).
+Keep the upstream Git checkout available and the tracked NR code unchanged.
+The worker checks the upstream revision, checkpoint and four-parameter
+calibration profile before importing the model. It loads the weights
+strictly with `weights_only=True` and never downloads assets during scoring.
+
+For a source checkout, a minimal `config/learned_metrics.local.toml` is
+
+```toml
+[learned]
+adapter_path = "../python"
+
+[cvqa-hdr-nr]
+python = "../.venv/bin/python"
+repository = "/opt/models/CompressedVQA-HDR"
+checkpoint = "/opt/models/CompressedVQA-HDR/NR_HDR_VQA.pth"
+profile = "/opt/models/CompressedVQA-HDR/NR_HDR_VQA.npy"
+```
+
+An installed worker looks under `PREFIX/share/pixvqa` for `config` and
+`python`. Omit `adapter_path` to use the bundled adapter. The optional
+`PIXVQA_LEARNED_CONFIG` selects a trusted file, and `none` disables the
+learned models for this worker. `PIXVQA_CVQAHDR_PYTHON` overrides the interpreter.
+Relative paths are resolved from the config file. Use an absolute path for
+a virtual environment outside that tree. Only absolute PATH entries are used
+for bare interpreter names. The launcher passes the script by absolute path
+and ignores Python environment path overrides. The learned setup is read at
+startup, so restart the worker to change model files or paths.
+
+### Interpretation
+
+* Each side uses its own active post-filter picture, or its own visible
+  intersection on request. The model receives packed full-range RGB8.
+  RGB24 passes through. For RGB48 SDR and native PQ, round each code with
+  `(v + 128) / 257` using integer division. For HLG, render BT.2020 display
+  light at the specified peak and gamma, then encode PQ and apply the same
+  rounding. SDR white, preview changes and already-applied gain never
+  change this step. No SDR tone mapping is applied to HDR inputs.
+* [The shared transform](../python/pixvqa_cvqahdr/adapter.py) resizes with
+  OpenCV to a short edge of 384, then applies the upstream center crop,
+  tensor conversion and normalization. File input uses BGR from the
+  decoder. The worker starts with RGB and omits the channel reversal.
+  Comparisons to the file adapter require identical decoded model inputs.
+* [The private backend](../python/pixvqa_cvqahdr/frame_ipc.py) evaluates
+  one FP32 example at a time, always with batch and temporal dimensions
+  of one. A `quality1` hook checks exact agreement with the one-sample
+  pooled output. The official logistic is applied to this sample. Its
+  value can exceed 10 and is never clipped. This **single-frame estimate**
+  is a PixVQA extension. It is neither the published sequence score nor an
+  estimate of subjective MOS. Only a completed CVQA sequence can carry
+  the [optional estimated MOS](#optional-cvqa-estimated-mos).
+  The file adapter still averages raw samples before video-level calibration
+  and separately calibrates the individual samples for temporal analysis.
+* The native executable hosts the coordinator in every build. The optional
+  Python process checks device visibility and performs real inference before
+  reporting success. `cpu` forces CPU, `auto` prefers CUDA and reports any
+  fallback, and `cuda` or `gpu` require a qualified accelerator. MPS remains
+  unqualified and gets `unsupported-device`. A CUDA build of the native
+  executable is unnecessary. The same interpreter can run in a CPU-only
+  environment with CPU PyTorch.
+* A persistent model is reused across jobs. A private pipe deadline bounds
+  model initialization to 90 seconds and an inference exchange to 45 seconds
+  per side. After 300 seconds idle the worker releases the backend.
+  `PIXVQA_FRAME_IDLE_SECONDS` accepts 1–86,400, or 0 to disable eviction.
+  A hung, failed or unavailable model leaves native scoring available.
+  A successful model load is a process-local check, independent of hardware
+  qualification for a release.
+
 ## Building and checking
 
 The normal `make cpu`, `make swdec`, `make cuda` and `make full` binaries
@@ -755,8 +803,10 @@ dependencies first. Configure with `-DPIXVQA_VMAF=ON` and, for external dependen
 `-DLIBVMAF_PREFIX=/path/to/libvmaf-74f930d` and
 `-DZIMG_PREFIX=/path/to/zimg-3.0.6`. The two static archives and their
 PixVQA stamps must be present. The worker install includes the model
-files under `share/pixvqa/model`. Use a source-tree build under
-`build/<name>` or the installed layout to enable automatic discovery.
+files under `share/pixvqa/model`. Run the VMAF tests from a build
+configured under `build/<name>` in the checkout so the uninstalled
+worker can locate the source models. Once installed, the worker finds
+them relative to its executable.
 The default portable build retains XPSNR and omits VMAF and CAMBI
 from `READY metrics`.
 
@@ -772,221 +822,12 @@ cmake --build build/portable --config Release --target package
 
 The build directory contains a tarball (ZIP on Windows) and a SHA-256
 checksum. Verify the checksum, extract into a new directory and follow the
-[worker instructions](FRAME_WORKER.md). Each package includes the Python
-adapters. Install [optional environments and model assets](LEARNED_METRICS.md)
+[worker instructions](FRAME_WORKER.md). Each package includes the
+[Python example](../examples/fipc_demo.py) and model adapters. Install [optional environments and model assets](LEARNED_METRICS.md)
 separately. A `no-vmaf` package can run the native metrics other than VMAF
 and CAMBI.
 
 ### Reference checks
 
-For independent sequence verification run these commands from a checkout.
-To check an extracted worker set `PIXVQA_BIN` to its absolute path and
-`PIXVQA_FILE_BIN` to a matching full CPU CLI for the VMAF comparison.
-The VMAF test needs NumPy, the file CLI and the pinned libvmaf CLI.
-The SimpleVQA check also needs the configured model environment, the
-pinned FFmpeg reader and a fixture encoder supporting FFV1.
-
-```sh
-export PIXVQA_FILE_BIN="$PWD/build/cpu/pixvqa"
-export PIXVQA_BIN="${PIXVQA_BIN:-$PIXVQA_FILE_BIN}"
-export VMAF_CLI="$PWD/deps/libvmaf-74f930d/bin/vmaf"
-python3 scripts/validate_sequence_vmaf.py --uhd --distances
-.venv/bin/python scripts/validate_sequence_perceptual.py --device cpu --chipqa
-python3 scripts/validate_sequence_simplevqa.py --device cpu --fps 24 \
-  --repo /opt/models/SimpleVQA --checkpoint /opt/models/SimpleVQA/ckpts/UGC_BVQA_model.pth \
-  --config "$PWD/config/learned_metrics.local.toml"
-```
-
-Use the ColorVideoVDP interpreter for `validate_sequence_perceptual.py`.
-It compares the streamed JOD, trace and QCS with a single whole-clip
-prediction on CPU or CUDA. It covers HLG, PQ, both mixed orders, custom
-HLG levels and SDR. `--chipqa` adds comparisons with the file extractor
-and SVR on all three transfers.
-
-Run `scripts/validate_sequence_chipqa.py` with the HDR-ChipQA feature
-interpreter and `PIXVQA_LEARNED_CONFIG` set. It checks the bytes of all
-612 features against the upstream CLI on identical YUV. Buffer and capture
-scores must match upstream `testing.py` exactly. For timings with your own
-clips, add `--inputs reference-hlg.mkv test-pq.mkv --height 1080 --frames 6 --runs 4`.
-This decodes the first frames at 16:9 before timing, then alternates buffer
-and capture jobs in one worker. `--benchmark-only` skips the upstream run.
-
-The VMAF test independently reconstructs limited YUV and compares all
-eight auto models with standalone PixVQA and libvmaf. `--distances`
-adds the eight alternate viewing models. It covers HLG/HLG,
-PQ/PQ and HLG/PQ in both sequence modes, including a labels-only negative
-control. At eight pairs per run the 32 sequence traces matched standalone
-PixVQA exactly on Linux x86-64. The CLI JSON comparisons allow 1e-5 for
-rounding. The SimpleVQA test compares spatial and both SlowFast input
-tensor hashes before comparing pooled scores. Runs at 12, 24 and 60 fps
-covered overlapping windows and partial tails. The largest observed
-absolute difference from the file adapter was below 8.35e-6 on CPU and CUDA.
-
-To compare sampling strategies on real, limited-range BT.709 CFR
-clips with declared frame counts, use the same configured frame worker
-and FFmpeg tools on PATH. Supply at least eight rounded seconds. The
-optional short runs are independent 32-frame and 64-frame jobs.
-
-```sh
-PIXVQA_BIN="$PWD/build/cpu/pixvqa" python3 scripts/compare_simplevqa_sampling.py \
-  --config "$PWD/config/learned_metrics.local.toml" --short clip24.mp4 clip60.mp4
-```
-
-The driver uses RGB24 with the player's default bicubic scaling, full
-horizontal chroma interpolation and accurate rounding. It checks decoded
-RGB hashes, prediction indices, means, minima, QCS and prefix stability.
-Each JSON line contains the two prediction series and the fixed-minus-native
-score difference. For a file-adapter comparison use the same decoded
-inputs and cadence. Different regression batch sizes, particularly a
-short final batch on CUDA, can give numerical differences even when the
-spatial and motion data agree.
-
-In a 1080p SDR check on CUDA, nine scenes provided 29 scene/rate
-combinations at 24, 25, 30, 32, 50 and 60 fps, each encoded with x264
-at CRF 16, 24, 26 and 35. Across the 116 ten-second encodes, the mean
-absolute difference between schedules was 0.025 SimpleVQA points
-(maximum 0.100). Comparing the first 32 or 64 frames with
-the ten-second native score gave larger mean absolute differences of
-0.285 and 0.163, respectively. All 116 short runs at each
-length reproduced the corresponding fixed predictions exactly. These
-figures describe sampling sensitivity on this material. The clips
-had no human quality ratings.
-
-## Checking video-compare reports
-
-Report files belong to the player. A production worker needs no export
-setting, filename, file handle or new protocol feature. In video-compare
-set `--metrics-options export=both` to save schema version 1 CSV and JSON.
-The player retains the comparison clock, original source keys, swap,
-region and color information. It joins them to `SCORE` and `ERROR` by
-job, metric, visual side and original frame index. Deferred scores retain
-their input index even when delivered at `END`.
-
-For an independent check, [validate_player_exports.py](../scripts/validate_player_exports.py)
-can observe the worker's stdout in a local test run. It passes the binary
-input pipe straight through to PixVQA. It saves only control replies in
-a new, exclusively created log. The following example uses a POSIX shell
-from the PixVQA checkout, a configured worker and absolute input paths.
-
-```sh
-verifier="$PWD/scripts/validate_player_exports.py"
-export PIXVQA_REAL_BIN="$PWD/build/cpu/pixvqa"
-out=$(mktemp -d)
-export PIXVQA_REPLY_LOG="$out/replies.fipc"
-cd "$out" || exit 1
-video-compare --hdr --pixvqa "$verifier" --metrics vmaf,cvqa-hdr-nr \
-  --metrics-options roi=full:cvqa-interval=0.25:export=both \
-  /path/to/reference-hlg.mkv /path/to/encode-pq.mkv
-python3 "$verifier" replies.fipc *.csv *.json
-```
-
-Press **Ctrl+M** on a filled buffer, wait for the filenames, then press
-**Alt+M** and let playback advance. Quit after both reports finish. Use
-a fresh log for each worker process, including a restart after a forced
-cancellation. Use the actual worker directly for normal playback.
-
-The check reads each file independently and matches complete exchanges
-through `DONE`. It checks worker and model identity, sample values and
-indices, raw predictions, errors, aggregate scores, minima and QCS.
-It recomputes QCS from each exported trace. A reply log cannot establish
-the original media timestamps on its own. The player tests verify them
-with known frame clocks.
-
-To also check the calibration and raw FP32 pooling, use the CVQA Python
-environment with NumPy and PyTorch. The verifier checks the profile
-digest against `LOADED` before using it.
-
-```sh
-python3 "$verifier" --cvqa-profile /path/to/NR_HDR_VQA.npy \
-  replies.fipc *.csv *.json
-```
-
-## Checking the CVQA model
-
-`make test-cpu` and CTest exercise model negotiation, partial failures,
-checksum rejection, per-side crops, timeouts for idle eviction and
-binary transport without PyTorch. The model path is optional in production.
-
-Use a Python environment with the pinned dependencies for real validation.
-Set `PIXVQA_BIN` to the worker you are testing. The following test also
-requires an FFmpeg encoder supporting FFV1 and the pinned PixVQA learned
-FFmpeg tools for file decoding. Omit `--file` for the worker-only checks.
-
-```sh
-export PIXVQA_BIN="$PWD/build/cpu/pixvqa"
-python scripts/validate_frame_cvqa.py --repo /path/to/CompressedVQA-HDR --device cpu --file
-python scripts/validate_frame_cvqa.py --repo /path/to/CompressedVQA-HDR --device cuda --file
-```
-
-Pass `--rgb48le frame.rgb --size 3840 2160` to check a single packed
-full-range BT.2020 HLG picture. `--benchmark 40` measures warm pairs
-through the pipes. The default generated test is deterministic. The test
-collects the RGB8 presented to a recording backend, compares it to an
-independent float64 PQ rendering, then uses the real worker. The file
-check independently decodes lossless PQ samples, compares the normalized
-tensors to upstream preprocessing, and measures raw and calibrated errors
-against the file adapter with one sample per chunk.
-
-For sequence validation run the following in the same environment.
-
-```sh
-python scripts/validate_sequence_cvqa.py --repo /path/to/CompressedVQA-HDR --device cuda --file
-python scripts/validate_sequence_cvqa.py --repo /path/to/CompressedVQA-HDR --device cpu --file \
-  --peak 600 --frames 50 --interval 0.25 --bounds 6 7
-```
-
-The [test](../scripts/validate_sequence_cvqa.py) compares HLG buffer,
-HLG capture and independently rendered PQ capture. It verifies sample
-IDs, raw and calibrated predictions, raw mean, pool, worst index and
-estimated MOS. It checks QCS with a separate integral of the empirical
-survival curve. With `--file` the adapter independently decodes a lossless
-RGB8 PQ clip and selects midpoints. Use `--size 1920 1080` or
-`--size 3840 2160` to compare MOS against the file adapter too. Other
-heights test that the file adapter retains its original eligibility rules. Use `--rgb48le` for a packed HLG sequence with `--size W H`,
-`--frames N` and `--fps NUM DEN`. Pass `--save-clips NEW_DIRECTORY` to
-create lossless 16-bit HLG and PQ player inputs. The test deliberately
-alters the right image in the middle third. Its purpose is numerical
-agreement and attribution. Synthetic prediction differences do not
-establish perceptual accuracy.
-
-On Linux with the stack below, the 300-pair CUDA run at 30 fps, 1,000 nits
-and bounds 0 to 10 returned 61.523704% left and 64.266734% right. The
-50-pair CPU run with the second command returned 9.466514% and 29.517461%.
-Both agreed with the single-example file adapter to within 0.0001
-percentage points. A separate 127-pair 50 fps HLG excerpt resized to
-384 × 216 at 4,000 nits gave nine samples and ten unused frames with
-the 0.25-second setting. Check `file_error` for the measured differences.
-
-### Local qualification
-
-The local Linux x86-64 check used Python 3.13.5, PyTorch 2.11.0+cu128,
-torchvision 0.26.0+cu128, OpenCV 4.10.0, open_clip 3.1.0 and timm 1.0.19.
-The release installer has a separate [dependency lock](../python/requirements/learned-env.txt)
-that still needs qualification. Each of five pictures was checked at
-three peaks on CPU and one RTX 5080. These are CUDA frame estimates with
-the pinned `76bff6d5` model. The bypass column deliberately treats HLG as
-PQ to test sensitivity to a missing conversion.
-
-| HLG picture | 600 nits | 1,000 nits | 4,000 nits | Bypass |
-|---|---:|---:|---:|---:|
-| Generated 512 × 288 pattern | 6.402352 | 6.402800 | 6.329455 | 6.407774 |
-| video-compare luminance pattern, 960 × 540 | 7.357794 | 7.408392 | 7.564309 | 7.804123 |
-| Haru, 3840 × 2160, 2 s | 10.131515 | 10.132418 | 10.131835 | 10.120290 |
-| UHD Spain HEVC, 3840 × 2160, 87 s | 9.390031 | 9.385887 | 9.379664 | 9.391746 |
-| UHD Spain HEVC, 3840 × 2160, player capture | 9.242928 | 9.233686 | 9.214432 | 9.178501 |
-
-The player capture was a separate frame from a 10-bit limited-range
-BT.2020 HLG clip. The one-sided **M** request contained 49,766,400 bytes
-of full-range RGB48LE and zero bytes for the unselected side. The player
-reported 9.23368603 at 1,000 nits. The independent PQ file check for
-those same comparison pixels gave 9.233686028.
-
-Across the 30 checks the maximum RGB8 code difference, tensor difference,
-raw prediction difference and calibrated difference against the reference
-on the same device were all zero. The largest absolute CPU/CUDA calibrated
-difference was below 0.0000025. Identical, swapped, repeated and one-sided
-requests agreed exactly within each device. These tests validate the
-implementation on these inputs. Adding black lines decreased the estimate
-for the natural scenes but increased it for both synthetic patterns.
-These observations do not establish perceptual accuracy or qualify other
-hardware.
+See [frame worker validation](dev/FRAME_WORKER_VALIDATION.md) for independent
+metric comparisons, CVQA test results and checks of client exports.

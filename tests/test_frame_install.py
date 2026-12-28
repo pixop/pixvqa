@@ -1,5 +1,6 @@
 """Exercise the platform's executable locator and binary pipes from outside the install."""
 from pathlib import Path
+import math
 import os
 import shutil
 import subprocess
@@ -38,6 +39,17 @@ def main(worker, probe, cmake, build, config, vmaf):
         (cwd / "config/learned_metrics.local.toml").write_text("unexpected")
         subprocess.run([target / probe.name], cwd=cwd, check=True, timeout=10)
         version = subprocess.check_output([target / worker.name, "--version"], cwd=cwd, timeout=10).split()[1]
+        demo = subprocess.check_output(
+            [sys.executable, "-I", prefix / "examples/fipc_demo.py", target / worker.name],
+            cwd=cwd, timeout=15, text=True)
+        for metric in ("psnr", "xpsnr"):
+            trace = [line for line in demo.splitlines() if line.startswith(metric + " ")]
+            assert len(trace) == 3 and trace[0] == f"{metric} frame 0 = inf", demo
+            assert trace[1].startswith(f"{metric} frame 1 = ") and math.isfinite(float(trace[1].split()[-1])), demo
+            pooled, qcs = trace[2].split("  QCS = ")
+            assert pooled.startswith(f"{metric} pooled = ") and math.isfinite(float(pooled.split()[-1])), demo
+            assert 0 <= float(qcs) <= 100, demo
+
         for name in ("fipc3.golden", "fipc31.golden", "fipc32.golden", "fipc33.golden", "fipc34.golden"):
             fixture = Path(__file__).parent / "fixtures" / name
             request = b"".join((s[2:] + "\n").encode() if s[0] == ">" else bytes.fromhex(s[2:])
