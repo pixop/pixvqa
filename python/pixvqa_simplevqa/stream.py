@@ -109,8 +109,6 @@ class Model:
         self.spatial_transform, self.motion_transform = image_transforms()
         selected = resolve_frame_device(requested, torch)
         self.fallback = "none"
-        if selected == "cpu" and resolve_frame_device("auto", torch) == "cpu":
-            self.fallback = "no-accelerator"
         try:
             self._probe(selected)
             return

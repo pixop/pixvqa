@@ -311,8 +311,7 @@ Record FrameModel::activate(FrameDevice requested, int threads) {
 
   for (auto* candidate : {&cuda_, &cpu_, &mps_}) {
     if (!candidate->pipe || !matches_device(requested, candidate->info)) continue;
-    // A forced CPU load may not have probed CUDA yet.
-    if (requested == FrameDevice::Auto && candidate == &cpu_ && candidate->info.get("fallback") == "none") continue;
+    if (requested == FrameDevice::Auto && !candidate->auto_reuse) continue;
     if (candidate->pipe->deadline(0)) {
       current_ = candidate;
       auto reply = current_->info;
@@ -327,13 +326,24 @@ Record FrameModel::activate(FrameDevice requested, int threads) {
     auto args = command_;
     args.insert(args.end(), {"--device", device_name(requested), "--threads", to_string(threads)});
     pipe = std::make_unique<ModelPipe>(std::move(args), 90);
-    auto info = validate_load(fipc::parse(pipe->line()), kind_, requested);
+    auto reply = fipc::parse(pipe->line());
+    // Older adapters do not say whether forced CPU is also the auto choice.
+    // Ask them to resolve auto afresh. Never infer eligibility from diagnostics.
+    bool auto_reuse = requested == FrameDevice::Auto;
+    if (reply.op == "LOADED") {
+      auto_reuse |= reply.get("device") == "cuda";
+      if (const auto option = reply.fields.extract("auto-reuse")) {
+        require(option.mapped() == "yes" || option.mapped() == "no", "invalid automatic reuse policy");
+        auto_reuse = option.mapped() == "yes";
+      }
+    }
+    auto info = validate_load(std::move(reply), kind_, requested);
     if (info.op == "ERROR") return info;
     if (!pipe->deadline(0)) return error("load-timeout");
     info.fields["warm"] = "no";
     const auto& device = info.get("device");
     current_ = device == "mps" ? &mps_ : device == "cuda" ? &cuda_ : &cpu_;
-    *current_ = {std::move(pipe), info};
+    *current_ = {std::move(pipe), info, auto_reuse};
     if (requested != FrameDevice::Auto) info.fields["fallback"] = "none";
     return info;
   } catch (const std::exception& e) {

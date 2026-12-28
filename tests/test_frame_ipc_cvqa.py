@@ -131,6 +131,14 @@ class FrameModelTests(unittest.TestCase):
             self.assertEqual(too_wide[0]["reason"], "extreme-aspect-ratio")
             self.assertEqual(too_wide[-1]["status"], "unavailable")
 
+    def test_explicit_cpu_cannot_hide_cuda_from_auto(self):
+        with Worker(self.config, TEST_BACKEND="auto-cuda") as worker:
+            for requested, effective, warm in (("cpu", "cpu", "no"), ("auto", "cuda", "no"),
+                                               ("cpu", "cpu", "yes"), ("auto", "cuda", "yes")):
+                info = worker.preload(requested)
+                self.assertEqual((info["device"], info["warm"]), (effective, warm))
+                self.assertNotIn("auto-reuse", info)
+
     def test_mps_session_does_not_replace_cpu_or_change_auto(self):
         with Worker(self.config, TEST_BACKEND="accelerators") as worker:
             for requested, effective, warm in (("mps", "mps", "no"), ("auto", "cpu", "no"),

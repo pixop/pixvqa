@@ -16,7 +16,7 @@ import sys
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from pixvqa_frame import FrameError, failure, memory, read_rgb, run
+from pixvqa_frame import FrameError, failure, memory, model_binding, read_rgb, run
 
 
 class Scorer:
@@ -41,11 +41,7 @@ class Scorer:
         self.logistic = official.logistic_func
         self.transform = adapter.FrameTransform()
         selected = resolve_frame_device(requested, torch)
-        # Cache the reason an automatic request could reuse this CPU model,
-        # even if the first request forced CPU. Explicit jobs omit it on FIPC.
         self.fallback = "none"
-        if selected == "cpu" and (requested == "auto" or resolve_frame_device("auto", torch) == "cpu"):
-            self.fallback = "no-accelerator"
 
         def probe(name):
             self.device = torch.device(name)
@@ -134,7 +130,7 @@ def serve(args, source, reply):
     except Exception as exc:
         reply("ERROR", reason=failure(exc))
         return 1
-    reply("LOADED", device=scorer.device.type, fallback=scorer.fallback,
+    reply("LOADED", **model_binding(args.device, scorer.device, scorer.fallback),
           revision=scorer.assets["upstream"]["actual_commit"], **scorer.assets["hashes"], **scorer.memory())
     while True:
         line = source.readline(65)

@@ -155,7 +155,9 @@ if mode == "fail":
     sys.exit(1)
 mem = "rss=4096 allocated=0 reserved=0"
 requested = sys.argv[sys.argv.index("--device") + 1]
-backend = "cpu fallback=no-accelerator"
+backend = "cpu fallback=no-accelerator auto-reuse=yes"
+if mode == "auto-cuda":
+    backend = "cpu fallback=none auto-reuse=no" if requested == "cpu" else "cuda fallback=none auto-reuse=yes"
 if mode == "accelerators" and requested in ("mps", "cuda", "gpu"):
     backend = ("mps" if requested == "mps" else "cuda") + " fallback=none"
 elif mode == "wrong-mps":

@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
 from pixvqa_device import DeviceError, available_devices, device_record, resolve_device, resolve_frame_device
+from pixvqa_frame import model_binding
 
 
 def runtime(cuda=False, mps=False):
@@ -34,6 +35,17 @@ class DeviceTests(unittest.TestCase):
         with patch.dict(os.environ, PYTORCH_ENABLE_MPS_FALLBACK="1"):
             with self.assertRaises(DeviceError):
                 resolve_frame_device("mps", mac)
+
+    def test_binding_keeps_policy_separate_from_fallback(self):
+        cpu = SimpleNamespace(type="cpu")
+        with patch.dict(sys.modules, torch=runtime(mps=True)):
+            self.assertEqual(model_binding("cpu", cpu, "none"),
+                             {"device": "cpu", "fallback": "no-accelerator", "auto-reuse": "yes"})
+            self.assertEqual(model_binding("mps", SimpleNamespace(type="mps"), "none")["auto-reuse"], "no")
+        with patch.dict(sys.modules, torch=runtime(cuda=True)):
+            self.assertEqual(model_binding("cpu", cpu, "none")["auto-reuse"], "no")
+            self.assertEqual(model_binding("auto", cpu, "out-of-memory"),
+                             {"device": "cpu", "fallback": "out-of-memory", "auto-reuse": "yes"})
 
     def test_explicit_accelerators_never_choose_cpu(self):
         for req in ("cuda", "gpu", "mps"):

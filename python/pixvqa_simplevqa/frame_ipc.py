@@ -7,7 +7,7 @@ import sys
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from pixvqa_frame import failure, memory, read_rgb, run
+from pixvqa_frame import failure, memory, model_binding, read_rgb, run
 from pixvqa_simplevqa import PINNED_CHECKPOINT_SHA256, PINNED_COMMIT, SLOWFAST_SHA256
 from pixvqa_simplevqa.stream import Model, Timeline
 
@@ -19,7 +19,7 @@ def serve(args, source, reply):
     except Exception as exc:
         reply("ERROR", reason=failure(exc, "simplevqa"))
         return 1
-    reply("LOADED", device=model.device.type, fallback=model.fallback, revision=PINNED_COMMIT,
+    reply("LOADED", **model_binding(args.device, model.device, model.fallback), revision=PINNED_COMMIT,
           checkpoint=PINNED_CHECKPOINT_SHA256, backbone=SLOWFAST_SHA256, **memory(model.device))
 
     sides = {}

@@ -10,7 +10,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from pixvqa_cvvdp import DISPLAY_MODELS, PINNED_COMMIT, PINNED_VERSION
-from pixvqa_frame import failure, memory, run
+from pixvqa_frame import failure, memory, model_binding, run
 
 
 class Pair:
@@ -137,7 +137,7 @@ def load(requested, threads):
         raise RuntimeError("ColorVideoVDP version or revision does not match PixVQA")
     torch.set_num_threads(threads or min(os.cpu_count() or 1, 4))
     selected = resolve_frame_device(requested, torch)
-    fallback = "no-accelerator" if selected == "cpu" and requested == "auto" else "none"
+    fallback = "none"
 
     def probe(name):
         device = torch.device(name)
@@ -166,7 +166,7 @@ def serve(args, source, reply):
     except Exception as exc:
         reply("ERROR", reason=failure(exc, "cvvdp"))
         return 1
-    reply("LOADED", device=device.type, fallback=fallback, revision=PINNED_COMMIT, **memory(device))
+    reply("LOADED", **model_binding(args.device, device, fallback), revision=PINNED_COMMIT, **memory(device))
     stream = metric = None
     display = None
     for line in iter(source.readline, b""):

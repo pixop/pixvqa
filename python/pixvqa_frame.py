@@ -53,6 +53,20 @@ def failure(exc: Exception, metric="cvqa-hdr-nr") -> str:
     return "inference-failed"
 
 
+def model_binding(requested, device, fallback):
+    """Describe the loaded model and its eligibility for later automatic jobs."""
+    import torch
+    from pixvqa_device import resolve_frame_device
+
+    reusable = device.type == "cuda" or requested == "auto"
+    if device.type == "cpu":
+        # Explicit CPU loads may be reused only if auto would also choose CPU.
+        reusable = requested == "auto" or resolve_frame_device("auto", torch) == "cpu"
+        if reusable and fallback == "none":
+            fallback = "no-accelerator"
+    return {"device": device.type, "fallback": fallback, "auto-reuse": "yes" if reusable else "no"}
+
+
 def memory(device):
     import torch
     from pixvqa_device import peak_rss_bytes

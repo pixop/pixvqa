@@ -44,6 +44,7 @@ class FrameModel {
   struct Session {
     std::unique_ptr<ModelPipe> pipe;
     fipc::Record info;
+    bool auto_reuse = false;
   };
   Session cpu_, cuda_, mps_;
   Session* current_ = nullptr;
