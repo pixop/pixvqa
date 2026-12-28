@@ -562,8 +562,12 @@ void finish_simple(const std::string& id, FrameSequence& sequence, FrameSimple& 
   Record result;
   std::vector<float> logits;
   if (reason.empty()) {
-    if (sequence.trace_simple) logits.resize(windows);
-    result = model.finish(input.side, count, sequence.trace_simple ? &logits : nullptr);
+    if (sequence.trace_simple) {
+      logits.resize(windows);
+      result = model.trace(input.side, count, logits);
+    } else {
+      result = model.finish(input.side, count);
+    }
     if (result.op == "ERROR") reason = result.get("reason");
   }
   if (!reason.empty()) partial = true;

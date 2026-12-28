@@ -24,6 +24,9 @@ for line in iter(data.readline, b""):
     if op == "RESET":
         count = 0
     elif op == "START":
+        if os.environ.get("TEST_WRONG_ACK"):
+            print("FIPC/3 VALUE value=5 " + stats, flush=True)
+            continue
         assert count == 0
         if chip:
             width, height, bits, color, threads = args
@@ -95,6 +98,13 @@ feature_python = '{sys.executable}'
 inference_python = '{sys.executable}'
 repository = 'repo'
 """, encoding="utf-8")
+
+    def test_start_requires_ack_before_acceptance(self):
+        with Worker(self.config, TEST_WRONG_ACK="yes") as w:
+            result = sequence(w, 64, 64, 5, image, metrics="pu21-psnr,cvvdp")
+            self.assertEqual(records(result, "SKIP", "cvvdp")[0]["reason"], "backend-exited")
+            self.assertEqual(records(result, "ACCEPT")[0]["metrics"], "pu21-psnr")
+            self.assertEqual(result[-1]["status"], "partial")
 
     def test_preload_and_reset(self):
         with Worker(self.config) as w:

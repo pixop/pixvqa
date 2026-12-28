@@ -26,8 +26,15 @@ class FrameModel {
 
  protected:
   FrameModel(Kind kind, const FrameModelConfig& config);
-  fipc::Record exchange(const std::string& line, const uint8_t* data = nullptr, size_t size = 0, bool ack = false,
-                        std::vector<float>* logits = nullptr, uint64_t mos_height = 0);
+  struct Payload {
+    const uint8_t* data;
+    size_t size;
+  };
+  template <class Read>
+  fipc::Record exchange(const std::string& line, Payload payload, Read read);
+  fipc::Record request_ack(const std::string& line, Payload payload = {});
+  fipc::Record request_value(const std::string& line, Payload payload = {});
+  fipc::Record request_trace(const std::string& line, std::vector<float>& scores);
   fipc::Record send_rgb(const std::string& prefix, const uint8_t* src, size_t stride, const fipc::Picture& picture,
                         int threads, const std::vector<uint8_t>* rendered);
 
@@ -60,7 +67,8 @@ class FrameSimple final : public FrameModel {
   fipc::Record start(const std::string& device, int threads, uint64_t step, bool fixed);
   fipc::Record append(const std::string& side, uint64_t index, const uint8_t* src, size_t stride,
                        const fipc::Picture& picture, int threads, const std::vector<uint8_t>* rendered);
-  fipc::Record finish(const std::string& side, uint64_t count, std::vector<float>* logits);
+  fipc::Record finish(const std::string& side, uint64_t count);
+  fipc::Record trace(const std::string& side, uint64_t count, std::vector<float>& logits);
 };
 
 class FrameCvvdp final : public FrameModel {
@@ -68,10 +76,10 @@ class FrameCvvdp final : public FrameModel {
   explicit FrameCvvdp(const FrameModelConfig& config) : FrameModel(Kind::Cvvdp, config) {}
   fipc::Record start(const fipc::Record& begin, const std::string& display, int depth, int threads);
   fipc::Record append(const std::vector<uint8_t>& pair) {
-    return exchange("PAIR\n", pair.data(), pair.size(), true);
+    return request_ack("PAIR\n", {pair.data(), pair.size()});
   }
   fipc::Record finish(std::vector<float>& scores) {
-    return exchange("FINISH " + std::to_string(scores.size()) + "\n", nullptr, 0, false, &scores);
+    return request_trace("FINISH " + std::to_string(scores.size()) + "\n", scores);
   }
 };
 
@@ -80,9 +88,9 @@ class FrameChipqa final : public FrameModel {
   explicit FrameChipqa(const FrameModelConfig& config) : FrameModel(Kind::Chipqa, config) {}
   fipc::Record start(const fipc::Picture& p, int threads);
   fipc::Record append(const std::vector<uint16_t>& yuv) {
-    return exchange("YUV\n", reinterpret_cast<const uint8_t*>(yuv.data()), yuv.size() * sizeof(uint16_t), true);
+    return request_ack("YUV\n", {reinterpret_cast<const uint8_t*>(yuv.data()), yuv.size() * sizeof(uint16_t)});
   }
-  fipc::Record finish(uint64_t count) { return exchange("FINISH " + std::to_string(count) + "\n"); }
+  fipc::Record finish(uint64_t count) { return request_value("FINISH " + std::to_string(count) + "\n"); }
 };
 
 }  // namespace pixvqa

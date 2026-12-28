@@ -175,53 +175,58 @@ bool matches_device(const std::string& requested, const Record& info) {
   return device == "cpu" && (requested == "auto" || requested == "cpu");
 }
 
-Record validate(Record reply, Kind kind, const std::string& requested, bool ack = false, uint64_t mos_height = 0) {
-  if (reply.op == "ERROR") {
-    reply.check("ERROR", {"reason"});
-    require(reply.get("reason").size() <= 80, "invalid backend error");
-  } else if (!requested.empty()) {
-    const auto* asset = kind == Kind::Simple ? "backbone" : kind == Kind::Chipqa ? "scaler" : "profile";
-    if (kind == Kind::Cvvdp) reply.check("LOADED", {"device", "fallback", "revision", "rss", "allocated", "reserved"});
-    else reply.check("LOADED", {"device", "fallback", "revision", "checkpoint", asset, "rss", "allocated", "reserved"});
-    require(reply.get("fallback").size() <= 80, "invalid fallback reason");
-    require(matches_device(requested, reply), "unexpected learned device");
-    for (const auto* key : {"revision", "checkpoint", asset}) {
-      if (kind == Kind::Cvvdp && std::string(key) != "revision") continue;
-      const auto& hash = reply.get(key);
-      require(hash.size() == (std::string(key) == "revision" ? 40 : 64) &&
-              hash.find_first_not_of("0123456789abcdef") == std::string::npos, "invalid model identifier");
-    }
-    memory(reply);
-  } else if (ack) {
-    reply.check("OK", {});
-  } else {
-    if (kind != Kind::Cvqa) reply.check("VALUE", {"value", "rss", "allocated", "reserved"});
-    else if (mos_height && reply.fields.count("estimated-mos"))
-      reply.check("VALUE", {"raw", "value", "rss", "allocated", "reserved", "estimated-mos", "mos-method", "mos-version"});
-    else reply.check("VALUE", {"raw", "value", "rss", "allocated", "reserved"});
-    for (const auto* key : {"raw", "value"}) {
-      if (kind != Kind::Cvqa && std::string(key) == "raw") continue;
-      require(reply.get(key).size() <= 64, "oversized learned value");
-      std::istringstream input(reply.get(key));
-      input.imbue(std::locale::classic());
-      double number;
-      input >> std::noskipws >> number;
-      require(input && input.eof() && std::isfinite(number), "nonfinite learned result");
-    }
-    if (reply.fields.count("estimated-mos")) {
-      std::istringstream input(reply.get("estimated-mos"));
-      input.imbue(std::locale::classic());
-      double estimate;
-      input >> std::noskipws >> estimate;
-      // Preserve a valid CVQA pool if the optional calibration is damaged.
-      if (!(input && input.eof() && estimate >= 1 && estimate <= 5 &&
-            reply.get("mos-method") == fipc::cvqa_mos_method(mos_height) &&
-            reply.get("mos-version") != "none" && reply.get("mos-version").size() <= 96)) {
-        for (const auto* key : {"estimated-mos", "mos-method", "mos-version"}) reply.fields.erase(key);
-      }
-    }
-    memory(reply);
+bool backend_error(const Record& reply) {
+  if (reply.op != "ERROR") return false;
+  reply.check("ERROR", {"reason"});
+  require(reply.get("reason").size() <= 80, "invalid backend error");
+  return true;
+}
+
+Record validate_load(Record reply, Kind kind, const std::string& requested) {
+  if (backend_error(reply)) return reply;
+  const auto* asset = kind == Kind::Simple ? "backbone" : kind == Kind::Chipqa ? "scaler" : "profile";
+  if (kind == Kind::Cvvdp) reply.check("LOADED", {"device", "fallback", "revision", "rss", "allocated", "reserved"});
+  else reply.check("LOADED", {"device", "fallback", "revision", "checkpoint", asset, "rss", "allocated", "reserved"});
+  require(reply.get("fallback").size() <= 80, "invalid fallback reason");
+  require(matches_device(requested, reply), "unexpected learned device");
+  for (const auto* key : {"revision", "checkpoint", asset}) {
+    if (kind == Kind::Cvvdp && std::string(key) != "revision") continue;
+    const auto& hash = reply.get(key);
+    require(hash.size() == (std::string(key) == "revision" ? 40 : 64) &&
+            hash.find_first_not_of("0123456789abcdef") == std::string::npos, "invalid model identifier");
   }
+  memory(reply);
+  return reply;
+}
+
+Record validate_value(Record reply, Kind kind, uint64_t mos_height = 0) {
+  if (backend_error(reply)) return reply;
+  if (kind != Kind::Cvqa) reply.check("VALUE", {"value", "rss", "allocated", "reserved"});
+  else if (mos_height && reply.fields.count("estimated-mos"))
+    reply.check("VALUE", {"raw", "value", "rss", "allocated", "reserved", "estimated-mos", "mos-method", "mos-version"});
+  else reply.check("VALUE", {"raw", "value", "rss", "allocated", "reserved"});
+  for (const auto* key : {"raw", "value"}) {
+    if (kind != Kind::Cvqa && std::string(key) == "raw") continue;
+    require(reply.get(key).size() <= 64, "oversized learned value");
+    std::istringstream input(reply.get(key));
+    input.imbue(std::locale::classic());
+    double number;
+    input >> std::noskipws >> number;
+    require(input && input.eof() && std::isfinite(number), "nonfinite learned result");
+  }
+  if (reply.fields.count("estimated-mos")) {
+    std::istringstream input(reply.get("estimated-mos"));
+    input.imbue(std::locale::classic());
+    double estimate;
+    input >> std::noskipws >> estimate;
+    // Preserve a valid CVQA pool if the optional calibration is damaged.
+    if (!(input && input.eof() && estimate >= 1 && estimate <= 5 &&
+          reply.get("mos-method") == fipc::cvqa_mos_method(mos_height) &&
+          reply.get("mos-version") != "none" && reply.get("mos-version").size() <= 96)) {
+      for (const auto* key : {"estimated-mos", "mos-method", "mos-version"}) reply.fields.erase(key);
+    }
+  }
+  memory(reply);
   return reply;
 }
 
@@ -312,7 +317,7 @@ Record FrameModel::activate(const std::string& requested, int threads) {
     auto args = command_;
     args.insert(args.end(), {"--device", requested, "--threads", to_string(threads)});
     pipe = std::make_unique<ModelPipe>(std::move(args), 90);
-    auto info = validate(fipc::parse(pipe->line()), kind_, requested);
+    auto info = validate_load(fipc::parse(pipe->line()), kind_, requested);
     if (info.op == "ERROR") return info;
     if (!pipe->deadline(0)) return error("load-timeout");
     info.fields["warm"] = "no";
@@ -335,8 +340,10 @@ Record FrameCvqa::pool(const std::vector<float>& samples, const std::string& tra
   // Private pipe on one host. Use native-endian FP32 to match the hook.
   static_assert(sizeof(float) == 4 && std::numeric_limits<float>::is_iec559, "CVQA requires binary32");
   const auto route = mos_height ? " " + transfer + " " + to_string(mos_height) : "";
-  return exchange("POOL " + to_string(samples.size()) + route + "\n",
-                  reinterpret_cast<const uint8_t*>(samples.data()), samples.size() * sizeof(float), false, nullptr, mos_height);
+  const Payload payload{reinterpret_cast<const uint8_t*>(samples.data()), samples.size() * sizeof(float)};
+  return exchange("POOL " + to_string(samples.size()) + route + "\n", payload, [mos_height](ModelPipe& pipe) {
+    return validate_value(fipc::parse(pipe.line()), Kind::Cvqa, mos_height);
+  });
 }
 
 Record FrameModel::send_rgb(const std::string& prefix, const uint8_t* src, size_t stride, const fipc::Picture& p,
@@ -353,21 +360,24 @@ Record FrameModel::send_rgb(const std::string& prefix, const uint8_t* src, size_
       src = converted.data();
     }
     const auto line = prefix + to_string(p.nr.w) + " " + to_string(p.nr.h) + "\n";
-    return exchange(line, src, row * p.nr.h, kind_ == Kind::Simple);
+    const Payload pixels{src, row * p.nr.h};
+    return kind_ == Kind::Simple ? request_ack(line, pixels) : request_value(line, pixels);
   } catch (const std::bad_alloc&) {
     return error("out-of-memory");
   }
 }
 
-Record FrameModel::exchange(const std::string& line, const uint8_t* data, size_t size, bool ack,
-                            std::vector<float>* logits, uint64_t mos_height) {
+// All commands share transport, deadline and recovery. Each operation reads
+// and validates its own reply before the session can be reused.
+template <class Read>
+Record FrameModel::exchange(const std::string& line, Payload payload, Read read) {
   if (!current_) return error("backend-exited");
   auto& pipe = *current_->pipe;
   try {
     pipe.deadline(45);
     pipe.write(reinterpret_cast<const uint8_t*>(line.data()), line.size());
-    if (size) pipe.write(data, size);
-    auto result = validate(logits ? read_logits(pipe, *logits) : fipc::parse(pipe.line()), kind_, {}, ack, mos_height);
+    if (payload.size) pipe.write(payload.data, payload.size);
+    auto result = read(pipe);
     require(pipe.deadline(0), "model timed out");
     if (result.op == "VALUE") {
       for (const auto* key : {"rss", "allocated", "reserved"}) current_->info.fields[key] = result.get(key);
@@ -382,10 +392,30 @@ Record FrameModel::exchange(const std::string& line, const uint8_t* data, size_t
   }
 }
 
+Record FrameModel::request_ack(const std::string& line, Payload payload) {
+  return exchange(line, payload, [](ModelPipe& pipe) {
+    auto reply = fipc::parse(pipe.line());
+    if (!backend_error(reply)) reply.check("OK", {});
+    return reply;
+  });
+}
+
+Record FrameModel::request_value(const std::string& line, Payload payload) {
+  return exchange(line, payload, [this](ModelPipe& pipe) {
+    return validate_value(fipc::parse(pipe.line()), kind_);
+  });
+}
+
+Record FrameModel::request_trace(const std::string& line, std::vector<float>& scores) {
+  return exchange(line, {}, [&](ModelPipe& pipe) {
+    return validate_value(read_logits(pipe, scores), kind_);
+  });
+}
+
 Record FrameSimple::start(const std::string& device, int threads, uint64_t step, bool fixed) {
   const auto info = activate(device, threads);
   if (info.op == "ERROR") return info;
-  const auto started = exchange("START " + to_string(step) + (fixed ? " fixed\n" : "\n"), nullptr, 0, true);
+  const auto started = request_ack("START " + to_string(step) + (fixed ? " fixed\n" : "\n"));
   return started.op == "OK" ? info : started;
 }
 
@@ -394,9 +424,12 @@ Record FrameSimple::append(const std::string& side, uint64_t index, const uint8_
   return send_rgb("RGB " + side + " " + to_string(index) + " ", src, stride, p, threads, rendered);
 }
 
-Record FrameSimple::finish(const std::string& side, uint64_t count, std::vector<float>* logits) {
-  return exchange((logits ? "TRACE " : "FINISH ") + side + " " + to_string(count) + "\n",
-                  nullptr, 0, false, logits);
+Record FrameSimple::finish(const std::string& side, uint64_t count) {
+  return request_value("FINISH " + side + " " + to_string(count) + "\n");
+}
+
+Record FrameSimple::trace(const std::string& side, uint64_t count, std::vector<float>& logits) {
+  return request_trace("TRACE " + side + " " + to_string(count) + "\n", logits);
 }
 
 Record FrameCvvdp::start(const Record& begin, const std::string& display, int depth, int threads) {
@@ -404,7 +437,7 @@ Record FrameCvvdp::start(const Record& begin, const std::string& display, int de
   if (info.op == "ERROR") return info;
   const auto line = "START " + display + " " + begin.get("width") + " " + begin.get("height") + " " +
                     to_string(depth) + " " + begin.get("fps-num") + " " + begin.get("fps-den") + "\n";
-  const auto reply = exchange(line, nullptr, 0, true);
+  const auto reply = request_ack(line);
   return reply.op == "OK" ? info : reply;
 }
 
@@ -413,13 +446,13 @@ Record FrameChipqa::start(const fipc::Picture& p, int threads) {
   if (info.op == "ERROR") return info;
   const auto line = "START " + to_string(p.nr.w) + " " + to_string(p.nr.h) +
                     (p.rgb_depth == 16 ? " 10 " : " 8 ") + (p.hdr() ? "BT2020 " : "BT709 ") + to_string(threads) + "\n";
-  const auto reply = exchange(line, nullptr, 0, true);
+  const auto reply = request_ack(line);
   return reply.op == "OK" ? info : reply;
 }
 
 void FrameModel::idle() {
   // Drop per-job history on cancellation as well as normal completion.
-  if (kind_ != Kind::Cvqa && current_) exchange("RESET\n", nullptr, 0, true);
+  if (kind_ != Kind::Cvqa && current_) request_ack("RESET\n");
   if (current_) current_->pipe->deadline(idle_seconds_);
   current_ = nullptr;
 }
