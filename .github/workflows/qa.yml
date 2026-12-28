@@ -2,7 +2,7 @@ name: QA
 
 on:
   push:
-    branches: [main]
+    branches: [main, feature/frame-ipc]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -44,6 +44,7 @@ jobs:
           python scripts/test_learned_config_path_migration.py
 
   cpu-hosted:
+    if: github.event_name != 'push' || github.ref != 'refs/heads/feature/frame-ipc'
     name: CPU build and hosted tests
     runs-on: ubuntu-24.04
     steps:
