@@ -35,8 +35,8 @@ bash -n scripts/ensure_learned_ffmpeg_cli.sh
 bash -n scripts/build_learned_ffmpeg_cli.sh
 grep -q 'learned_venv_helpers.sh' scripts/setup_learned_env.sh ||
   fail 'setup_learned_env.sh must source learned_venv_helpers.sh'
-grep -q 'pytorchvideo==' python/requirements/learned-env.txt ||
-  fail 'learned-env.txt must pin pytorchvideo for SimpleVQA'
+grep -q 'pytorchvideo==' python/requirements/learned-common.txt ||
+  fail 'learned-common.txt must pin pytorchvideo for SimpleVQA'
 grep -q 'SimpleVQA' docs/LEARNED_METRICS.md || fail 'LEARNED_METRICS.md must mention SimpleVQA'
 grep -q 'refusing to create a virtualenv under NTFS' scripts/install_learned_metrics.sh &&
   fail 'install_learned_metrics.sh must not blanket-refuse NTFS; use venv --copies instead'
@@ -128,6 +128,14 @@ EOF
   chmod +x "$fake_root/scripts/setup_hdr_chipqa_envs.sh"
 }
 
+# Offline setup must never bootstrap an interpreter or clone a checkout.
+if PIXVQA_LEARNED_INSTALL_OFFLINE=1 PIXVQA_LEARNED_ENV_DIR="$work/missing" \
+    bash "$fake_root/scripts/install_learned_metrics.sh" >"$work/offline.log" 2>&1; then
+  fail 'offline setup accepted an empty environment'
+fi
+grep -q 'offline mode requires a completed environment' "$work/offline.log" || fail 'missing offline setup diagnostic'
+[[ ! -e "$work/missing" ]] || fail 'offline setup created a new environment'
+
 # 1) Fresh tree: pinned .venv, offline asset pass creates config paths.
 make_pinned_venv "$fake_root/.venv"
 make_chipqa_infer "$fake_root/.venv-chipqa-inference"
@@ -170,6 +178,14 @@ chmod +x "$stub_bin/findmnt"
 # shellcheck source=learned_venv_helpers.sh
 # shellcheck disable=SC1091
 source "$ROOT/scripts/learned_venv_helpers.sh"
+for entry in cpu:cpu cuda:env macos:macos; do
+  lock="$(PIXVQA_LEARNED_BACKEND=${entry%:*} learned_lockfile "$ROOT")"
+  [[ "$lock" == "$ROOT/python/requirements/learned-${entry#*:}.txt" && -f "$lock" ]] ||
+    fail "wrong learned profile for $entry"
+done
+if PIXVQA_LEARNED_BACKEND=unknown learned_lockfile "$ROOT" 2>/dev/null; then
+  fail 'unknown profile accepted'
+fi
 mkdir -p "$work/wsl-layout"
 wsl_venv="$work/wsl-layout/.venv"
 flags="$(PATH="$stub_bin:$PATH" learned_venv_create_flags "$wsl_venv")"

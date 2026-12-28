@@ -49,7 +49,8 @@ PY
 )"
 if [[ -n "$missing" ]]; then
   [[ -z "${PIXVQA_LEARNED_INSTALL_OFFLINE:-}" ]] || { echo 'CVVDP setup: missing declared packages in offline mode' >&2; exit 1; }
-  mapfile -t packages <<< "$missing"
+  packages=()
+  while IFS= read -r spec; do packages+=("$spec"); done <<< "$missing"
   "$py" -m pip --disable-pip-version-check install --no-cache-dir "${packages[@]}" >&2
 fi
 "$py" - <<'PY'

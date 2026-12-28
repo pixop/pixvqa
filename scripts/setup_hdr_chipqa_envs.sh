@@ -64,6 +64,10 @@ for entry in "${feature_requirements[@]}"; do
   fi
 done
 if (( ${#missing_feature[@]} )); then
+  if [[ -n "${PIXVQA_LEARNED_INSTALL_OFFLINE:-}" ]]; then
+    echo "$0: missing HDR-ChipQA feature packages in offline mode" >&2
+    exit 2
+  fi
   printf '%s: installing missing HDR-ChipQA feature packages: %s\n' \
     "$0" "${missing_feature[*]}" >&2
   "${pip_feature[@]}" install --no-cache-dir "${missing_feature[@]}" >&2
@@ -73,9 +77,11 @@ fi
   exit 1
 }
 
-host_py310="$(bash "$_script_dir/ensure_chipqa_inference_python.sh")"
 if [[ -x "$infer_dir/bin/python" && -f "$stamp" && "$(cat "$stamp")" == "$sklearn_pin" ]]; then
   printf 'Learned setup: reusing HDR-ChipQA inference env: %s\n' "$infer_dir" >&2
+elif [[ -n "${PIXVQA_LEARNED_INSTALL_OFFLINE:-}" ]]; then
+  echo "$0: offline mode requires a completed inference environment at $infer_dir" >&2
+  exit 2
 elif [[ -x "$infer_dir/bin/python" ]]; then
   # Resume a prior interrupted create (venv without SKLEARN_PIN stamp).
   printf 'Learned setup: completing HDR-ChipQA inference env at %s\n' "$infer_dir" >&2
@@ -89,6 +95,7 @@ else
     echo "Set PIXVQA_HDR_CHIPQA_INFERENCE_ENV_DIR to a new path or remove the partial directory." >&2
     exit 2
   fi
+  host_py310="$(bash "$_script_dir/ensure_chipqa_inference_python.sh")"
   venv_flags="$(learned_venv_create_flags "$infer_dir")"
   if [[ -n "$venv_flags" ]]; then
     echo "$0: creating inference venv with $venv_flags" >&2

@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Create the shared learned-metrics environment (cvvdp, cvqa-hdr-nr, SimpleVQA deps)
-# from python/requirements/learned-env.txt.
+# Select PIXVQA_LEARNED_BACKEND=cpu, cuda or macos for the platform pins.
 # See docs/LEARNED_METRICS.md for defaults, WSL2/NTFS notes, and checkpoint handling.
 #
 #   scripts/setup_learned_env.sh ENV_DIR COLORVIDEOVDP_CHECKOUT
 #
-# ENV_DIR must not exist. The ColorVideoVDP checkout is read, not modified: pip
-# clones the pinned commit from it. Model checkpoints are never downloaded.
+# Use a new ENV_DIR or resume an interrupted setup with --resume.
+# Export the pinned ColorVideoVDP commit locally. No checkpoints are downloaded.
 set -euo pipefail
 
 _script_dir="$(cd "$(dirname "$0")" && pwd)"
@@ -26,8 +26,13 @@ env_dir=$1
 cvvdp_src=$(cd "$2" && pwd)
 cvvdp_commit=166f5ae95ecbd841ae727984cd237de213875399
 root=$(cd "$(dirname "$0")/.." && pwd)
-lock=$root/python/requirements/learned-env.txt
+lock="$(learned_lockfile "$root")"
 python=${PYTHON:-python3.12}
+if [[ -n "${PIXVQA_LEARNED_INSTALL_OFFLINE:-}" ]]; then
+  echo "Learned setup: offline mode requires a completed environment. Use the installer to reuse it." >&2
+  exit 2
+fi
+"$python" -c 'import sys; sys.exit(0 if sys.version_info[:2] == (3, 12) else "Learned setup requires Python 3.12")'
 
 if [ -e "$env_dir" ]; then
   if (( ! resume )); then
@@ -57,12 +62,18 @@ fi
 assert_learned_venv_isolated "$env_dir" || exit 2
 pip_cache="$(learned_pip_cache_flag)"
 pip=("$env_dir/bin/python" -m pip --disable-pip-version-check)
-# PyTorch wheels from the cu130 index; PyPI extra-index supplies setuptools and other pins.
-# shellcheck disable=SC2086
-"${pip[@]}" install $pip_cache \
-  --index-url https://download.pytorch.org/whl/cu130 \
-  --extra-index-url https://pypi.org/simple \
-  -c "$lock" torch torchvision
+# Select only the two PyTorch wheels from the platform index. Resolve the
+# remaining pins from the standard index with those wheels already installed.
+case "${lock##*/}" in
+  learned-cpu.txt) index=cpu ;;
+  learned-env.txt) index=cu130 ;;
+  learned-macos.txt) index="" ;;
+esac
+if [[ -n "$index" ]]; then
+  # shellcheck disable=SC2086
+  "${pip[@]}" install $pip_cache --no-deps --index-url "https://download.pytorch.org/whl/$index" \
+    "$(grep '^torch==' "$lock")" "$(grep '^torchvision==' "$lock")"
+fi
 # shellcheck disable=SC2086
 "${pip[@]}" install $pip_cache -r "$lock"
 # pip's git+file:// install fetches the commit by hash, which a shallow checkout
@@ -72,12 +83,12 @@ trap 'rm -rf "$export_dir"' EXIT
 git -C "$cvvdp_src" archive --format=tar "$cvvdp_commit" | tar -x -C "$export_dir"
 # shellcheck disable=SC2086
 "${pip[@]}" install $pip_cache --no-deps "$export_dir"
-printf '%s\n' "$cvvdp_commit" > "$env_dir/COLORVIDEOVDP_COMMIT"
 # Pinned CVVDP v0.5.7 (--no-deps above) declares a conflicting `ffmpeg` PyPI
 # distribution and optional plot/EXR packages. Reconcile metadata and install
 # matplotlib + PyEXR so `pip check` exits 0 before any import smoke test.
 bash "$_script_dir/ensure_cvvdp_dependencies.sh" \
   "$env_dir/bin/python" "$cvvdp_src" "$cvvdp_commit"
+bash "$_script_dir/verify_learned_env_pins.sh" "$env_dir/bin/python" "$lock"
 "$env_dir/bin/python" - <<'EOF'
 import torch, pycvvdp, open_clip, timm, cv2
 import pytorchvideo  # SimpleVQA SlowFast hub
@@ -85,3 +96,4 @@ print("torch", torch.__version__, "cuda", torch.version.cuda, "available", torch
 print("pycvvdp", pycvvdp.__file__)
 print("pytorchvideo", pytorchvideo.__file__)
 EOF
+printf '%s\n' "$cvvdp_commit" > "$env_dir/COLORVIDEOVDP_COMMIT"

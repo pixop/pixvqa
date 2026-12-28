@@ -1,4 +1,20 @@
 # Shared helpers for creating the learned-metrics venv (sourced by setup and tests).
+# Keep the existing Linux CUDA default. CPU and macOS never use a CUDA wheel index.
+learned_lockfile() {
+  local profile="${PIXVQA_LEARNED_BACKEND:-}"
+  if [[ -z "$profile" ]]; then
+    case "$(uname -s)" in
+      Darwin) profile=macos ;;
+      *) profile=cuda ;;
+    esac
+  fi
+  case "$profile" in
+    cuda) echo "$1/python/requirements/learned-env.txt" ;;
+    cpu|macos) echo "$1/python/requirements/learned-$profile.txt" ;;
+    *) echo 'PIXVQA_LEARNED_BACKEND must be cpu, cuda or macos' >&2; return 2 ;;
+  esac
+}
+
 # On WSL, repos on Windows-backed mounts (9p/drvfs/fuse) can break default venv symlinks;
 # use `python -m venv --copies` unless PIXVQA_LEARNED_VENV_USE_SYMLINKS is set.
 

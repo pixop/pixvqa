@@ -1,0 +1,4 @@
+# Apple Silicon, PyPI wheels. See scripts/setup_learned_env.sh.
+-r learned-common.txt
+torch==2.13.0
+torchvision==0.28.0

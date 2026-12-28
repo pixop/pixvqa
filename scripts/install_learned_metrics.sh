@@ -81,7 +81,14 @@ warn_config_python_mismatch() {
   fi
 }
 
-lock="$root/python/requirements/learned-env.txt"
+lock="$(learned_lockfile "$root")"
+if [[ -n "$offline" ]]; then
+  export PIP_NO_INDEX=1 PIP_DISABLE_PIP_VERSION_CHECK=1
+  if [[ ! -x "$env_dir/bin/python" || ! -f "$env_dir/COLORVIDEOVDP_COMMIT" ]]; then
+    echo "Learned setup: offline mode requires a completed environment at $env_dir" >&2
+    exit 2
+  fi
+fi
 
 # --- Shared learned .venv (CVVDP + NR + SimpleVQA deps) ---
 if [[ -x "$env_dir/bin/python" && -f "$env_dir/COLORVIDEOVDP_COMMIT" ]] &&
@@ -157,7 +164,7 @@ bash "$root/scripts/ensure_cvvdp_dependencies.sh" \
 # The old venv stamp proves only the CVVDP bootstrap version, not that every
 # learned backend was provisioned. Repair SimpleVQA imports on every rerun.
 bash "$root/scripts/ensure_simplevqa_dependencies.sh" \
-  "$selected_python" "$root/python/requirements/learned-env.txt"
+  "$selected_python" "$root/python/requirements/learned-common.txt"
 
 # --- HDR-ChipQA dual interpreters ---
 feature_python="$selected_python"
