@@ -35,7 +35,8 @@ if exist "%archive%" (
 curl.exe -q -fsSL --retry 3 --connect-timeout 20 --max-time 300 "https://github.com/astral-sh/uv/releases/download/@UV_VERSION@/uv-@UV_PLATFORM@.zip" -o "%archive%" || exit /b 1
 call :verify || (echo The uv download failed verification. Run setup again. & exit /b 1)
 :extract
-tar.exe -xf "%archive%" -C ai uv.exe || exit /b 1
+rem Git Bash can put GNU tar first on PATH. The Windows tar supports ZIP.
+"%SystemRoot%\System32\tar.exe" -xf "%archive%" -C ai uv.exe || exit /b 1
 ai\uv.exe venv --quiet --managed-python --python 3.12 --relocatable --allow-existing ai\env || exit /b 1
 ai\env\Scripts\python.exe -I -X utf8 -B -u share\pixvqa\install_ai.py
 exit /b %errorlevel%

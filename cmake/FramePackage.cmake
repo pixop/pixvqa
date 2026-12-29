@@ -20,6 +20,11 @@ if(WIN32)
     # libvmaf uses pthreads. Keep winpthreads and the GCC runtimes in the
     # executable so the worker also works without MSYS2 on PATH.
     target_link_options(pixvqa PRIVATE -static "$<$<CONFIG:Release>:-s>")
+    get_filename_component(compiler_bin "${CMAKE_CXX_COMPILER}" DIRECTORY)
+    foreach(component IN ITEMS crt gcc winpthreads)
+      install(DIRECTORY "${compiler_bin}/../share/licenses/${component}"
+              DESTINATION share/licenses/pixvqa OPTIONAL FILES_MATCHING PATTERN "COPYING*")
+    endforeach()
   endif()
 endif()
 set(CPACK_SYSTEM_NAME "${CMAKE_SYSTEM_NAME}-${CMAKE_SYSTEM_PROCESSOR}")

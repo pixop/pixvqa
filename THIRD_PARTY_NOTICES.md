@@ -13,7 +13,9 @@ See `docs/LICENSING.md`.
 The CPU worker ships without FFmpeg, CUDA, Python environments or learned
 weights. The VMAF build includes the model files and statically links the
 pinned libvmaf and zimg. Its archive includes their notices next to PixVQA's
-license and the PU21 notice. The sections below also cover other CLI builds.
+license and the PU21 notice. The Windows UCRT64 package also includes the
+MinGW-w64 runtime, GCC and winpthreads notices under `share/licenses/pixvqa`.
+The sections below also cover other CLI builds.
 
 ## FFmpeg
 

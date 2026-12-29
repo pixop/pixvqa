@@ -76,7 +76,7 @@ jobs:
           ctest --test-dir build/portable -C Release --output-on-failure --no-tests=error
           cmake --build build/portable --config Release --target package
       - name: Time a clean install and verify offline inference
-        # Leave MSYS2 so the installer runs under the regular Windows environment.
+        # Git Bash on Windows exercises the launcher with GNU tar first on PATH.
         shell: bash
         run: python -u scripts/ci/test_portable_ai.py build/portable
       - name: Save the tested archive and checksum

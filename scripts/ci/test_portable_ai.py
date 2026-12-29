@@ -33,19 +33,32 @@ def check_windows_worker(executable):
 
 def check_native(root):
     """Run the extracted worker without Python, MSYS2 or learned models."""
+    notices = ["netflix-vmaf/LICENSE", "netflix-vmaf/NOTICE", "zimg/COPYING"]
+    if os.name == "nt":
+        notices.extend(("crt/COPYING", "gcc/COPYING.RUNTIME", "gcc/COPYING3", "winpthreads/COPYING"))
+    for name in notices:
+        assert (root / "share/licenses/pixvqa" / name).stat().st_size > 0, name
+
+    models = root / "share/pixvqa/model"
+    # macOS tar archives can contain AppleDouble metadata alongside each file.
+    files = [p for p in models.rglob("*.json") if not p.name.startswith("._")]
+    assert len(files) == 16, files
+    for path in files:
+        assert path.read_bytes() == (ROOT / "model" / path.relative_to(models)).read_bytes(), path
+
     binary = root / "bin" / ("pixvqa.exe" if os.name == "nt" else "pixvqa")
     with Worker("none", binary=binary, PATH=SYSTEM_PATH) as worker:
         assert {"vmaf", "cambi"} <= worker.available, worker.available
-        models = root / "share/pixvqa/model"
-        # macOS tar archives can contain AppleDouble metadata alongside each file.
-        files = [p for p in models.rglob("*.json") if not p.name.startswith("._")]
-        assert len(files) == 16, files
-        for path in files:
-            assert path.read_bytes() == (ROOT / "model" / path.relative_to(models)).read_bytes(), path
 
         # A flat reference and a stepped gray ramp exercise both CAMBI sides
         # and VMAF's independent SDR and HDR model selection.
-        for depth, trc, model in ((8, "bt709", "vmaf_v1.0.16_3d0h"), (16, "pq", "hdr_vmaf_v1.1.8_3d0h")):
+        # Expected means from the pinned vmaf CLI on limited-range 4:2:0,
+        # with CAMBI run separately using its default SDR or PQ settings.
+        cases = (
+            (8, "bt709", "vmaf_v1.0.16_3d0h", 86.718437, 13.960432),
+            (16, "pq", "hdr_vmaf_v1.1.8_3d0h", 87.906890, 12.924039),
+        )
+        for depth, trc, model, vmaf, cambi in cases:
             row = bytes(32 + x * 191 // 1920 for x in range(1920) for _ in range(3 * (depth // 8)))
             images = {"left": bytes([128]) * len(row) * 1080, "right": row * 1080}
             result = sequence(worker, 1920, 1080, 2, lambda i, side: images[side], metrics="vmaf,cambi",
@@ -54,8 +67,11 @@ def check_native(root):
             metadata = next(r for r in result if r["op"] == "MODEL" and r["metric"] == "vmaf")
             assert metadata["text-id"] == model, metadata
             scores = {(r["metric"], r["side"]): float(r["value"]) for r in result if r["op"] == "SUMMARY"}
-            assert 0 < scores["vmaf", "pair"] < 100, scores
-            assert scores["cambi", "left"] == 0 < scores["cambi", "right"], scores
+            # The PQ result differs by 0.00087 between arm64 and x86-64.
+            tolerance = 0.001 if trc == "pq" else 1e-5
+            assert math.isclose(scores["vmaf", "pair"], vmaf, abs_tol=tolerance), scores
+            assert scores["cambi", "left"] == 0, scores
+            assert math.isclose(scores["cambi", "right"], cambi, abs_tol=1e-5), scores
             print("Native", model, scores)
 
 
