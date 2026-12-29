@@ -1,0 +1,34 @@
+name: Portable AI setup
+
+on:
+  push:
+    branches: [feature/portable-ai-setup]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    name: CPU models (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build and test the standalone worker
+        run: |
+          cmake -S . -B build/portable -DPIXVQA_FRAME_WORKER_ONLY=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/portable --config Release --parallel
+          ctest --test-dir build/portable -C Release --output-on-failure --no-tests=error
+          cmake --build build/portable --config Release --target package
+      - name: Time a clean install and verify offline inference
+        run: python -u scripts/ci/test_portable_ai.py build/portable

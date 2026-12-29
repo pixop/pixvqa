@@ -8,5 +8,6 @@ PINNED_CHECKPOINT_SHA256 = (
 )
 GOOGLE_DRIVE_FILE_ID = "137XJdq3reNMJ9tkBNqKUYTY_dTlcwXc3"
 
+SLOWFAST_URL = "https://dl.fbaipublicfiles.com/pytorchvideo/model_zoo/kinetics/SLOWFAST_8x8_R50.pyth"
 SLOWFAST_NAME = "SLOWFAST_8x8_R50.pyth"
 SLOWFAST_SHA256 = "454f39e1c1f985df2bee2aa27887ed53ff56e74ed8b8cca11203a1a1264d7cc2"

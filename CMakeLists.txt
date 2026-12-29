@@ -56,8 +56,9 @@ if(PIXVQA_FRAME_WORKER_ONLY)
     pixvqa_enable_vmaf(pixvqa)
   endif()
   include(cmake/FramePackage.cmake)
+  include(cmake/PortableAI.cmake)
   install(TARGETS pixvqa RUNTIME DESTINATION bin)
-  install(FILES python/pixvqa_device.py python/pixvqa_frame.py DESTINATION share/pixvqa/python)
+  install(FILES python/pixvqa_device.py python/pixvqa_frame.py python/pixvqa_sources.py DESTINATION share/pixvqa/python)
   install(DIRECTORY python/pixvqa_video python/pixvqa_cvqahdr python/pixvqa_simplevqa
                     python/pixvqa_cvvdp python/pixvqa_hdr_chipqa DESTINATION share/pixvqa/python
           FILES_MATCHING PATTERN "*.py" PATTERN "__pycache__" EXCLUDE)

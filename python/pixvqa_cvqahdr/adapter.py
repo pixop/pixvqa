@@ -128,8 +128,15 @@ def inspect_assets(repository: str, checkpoint: str, profile: str, *, pinned=Fal
     for name, path in (("checkpoint", checkpoint), ("profile", profile)):
         if not os.path.isfile(path):
             raise AssetError("missing-" + name, f"{name} not found: {path}")
-    upstream = verify_upstream(repository)
-    if pinned:
+    from pixvqa_sources import CVQA, verified_export
+
+    exported = pinned and verified_export(Path(repository), PINNED_COMMIT, CVQA, {"NR_HDR_VQA.pth", "NR_HDR_VQA.npy"})
+    if exported:
+        upstream = {"repository": repository, "expected_commit": PINNED_COMMIT, "actual_commit": PINNED_COMMIT,
+                    "commit_verified": True, "working_tree_clean": True}
+    else:
+        upstream = verify_upstream(repository)
+    if pinned and not exported:
         if not upstream["commit_verified"]:
             raise AssetError("upstream-mismatch", f"expected CompressedVQA-HDR {PINNED_COMMIT}")
         # The weights themselves can be untracked in the upstream checkout.

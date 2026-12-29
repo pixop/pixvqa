@@ -719,15 +719,13 @@ def frame_demo(repo: Path):
     """Stage only the two verified source files. No user checkout on sys.path."""
     from .worker_process import load_staged
 
-    hashes = {
-        "test_demo.py": "ed09d19ba224094900cad9a09dedba27c0a7c847c01f4f9d4271465a91b4ff4b",
-        "model/UGC_BVQA_model.py": "dc13a07c3c55a5e57cc0b524fda9b548f2b24ca8462ee1a7dce94d405ae5b486",
-    }
+    from pixvqa_sources import SIMPLEVQA
+
     with tempfile.TemporaryDirectory(prefix="pixvqa_simplevqa_frame_") as tmp:
         root = Path(tmp)
         (root / "model").mkdir()
         (root / "model/__init__.py").touch()
-        for name, expected in hashes.items():
+        for name, expected in SIMPLEVQA.items():
             source = (repo / name).read_bytes().replace(b"\r\n", b"\n")
             if hashlib.sha256(source).hexdigest() != expected:
                 raise FrameAssetError("invalid-simplevqa-source", f"unverified SimpleVQA source {name}")
@@ -746,7 +744,9 @@ def frame_models(repo: Path, checkpoint: Path):
     os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
     import torch
 
-    backbone = Path(torch.hub.get_dir()) / "checkpoints" / SLOWFAST_NAME
+    backbone = checkpoint.parent / SLOWFAST_NAME
+    if not backbone.is_file():
+        backbone = Path(torch.hub.get_dir()) / "checkpoints" / SLOWFAST_NAME
     if not backbone.is_file():
         raise FrameAssetError("missing-backbone", f"SlowFast cache missing at {backbone}")
     if digest(backbone) != SLOWFAST_SHA256:

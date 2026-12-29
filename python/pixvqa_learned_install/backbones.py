@@ -14,9 +14,7 @@ import tempfile
 import urllib.request
 from pathlib import Path
 
-from pixvqa_simplevqa import SLOWFAST_NAME, SLOWFAST_SHA256
-
-SLOWFAST_URL = 'https://dl.fbaipublicfiles.com/pytorchvideo/model_zoo/kinetics/SLOWFAST_8x8_R50.pyth'
+from pixvqa_simplevqa import SLOWFAST_NAME, SLOWFAST_SHA256, SLOWFAST_URL
 
 
 def digest(path: Path) -> str:

@@ -11,15 +11,18 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from pixvqa_frame import failure, run
-from pixvqa_hdr_chipqa import PINNED_UPSTREAM_COMMIT, SCALER_SHA256, SVR_SHA256
+from pixvqa_hdr_chipqa import PINNED_UPSTREAM_COMMIT, SCALER_NAME, SCALER_SHA256, SVR_NAME, SVR_SHA256
+from pixvqa_sources import CHIPQA, verified_export
 from pixvqa_hdr_chipqa.inference import git_revision, validate_repo
 
 
 def load(repo):
     validate_repo(repo)
-    if git_revision(repo) != PINNED_UPSTREAM_COMMIT or subprocess.run(
-        ["git", "-C", str(repo), "diff", "--quiet", "HEAD", "--", "hdr_chipqa.py", "ChipQA", "utils"]
-    ).returncode:
+    if not verified_export(repo, PINNED_UPSTREAM_COMMIT, CHIPQA, {SCALER_NAME, SVR_NAME}) and (
+        git_revision(repo) != PINNED_UPSTREAM_COMMIT or subprocess.run(
+            ["git", "-C", str(repo), "diff", "--quiet", "HEAD", "--", "hdr_chipqa.py", "ChipQA", "utils"]
+        ).returncode
+    ):
         raise RuntimeError("HDR-ChipQA requires the pinned upstream checkout")
     import pixvqa_hdr_chipqa.numpy_legacy_shim  # noqa: F401
     import cv2
