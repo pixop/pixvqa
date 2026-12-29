@@ -46,8 +46,8 @@ inline std::vector<fipc::Field> describe(const fipc::MetricContract& m, const st
           {"kind", kind}, {"pooling", m.pooling}, {"delivery", delivery}, {"model", model}, {"flags", fipc::join(flags)},
           {"lower", m.has_qcs_range() ? fipc::decimal(m.qcs.first) : "none"},
           {"upper", m.has_qcs_range() ? fipc::decimal(m.qcs.second) : "none"},
-          {"min", std::isfinite(m.minimum()) ? fipc::decimal(m.minimum()) : "none"},
-          {"max", std::isfinite(m.maximum()) ? fipc::decimal(m.maximum()) : "none"}};
+          {"min", m.minimum() == fipc::lowest_score ? "none" : fipc::decimal(m.minimum())},
+          {"max", m.maximum() == fipc::highest_score ? "none" : fipc::decimal(m.maximum())}};
 }
 
 // Presets are ordered lists. Explicit names remain selectable even when

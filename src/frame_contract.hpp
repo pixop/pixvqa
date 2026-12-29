@@ -138,13 +138,13 @@ struct MetricContract {
   double minimum() const {
     if (scale == Similarity) return -1.00001;
     if (scale == Psnr || scale == Banding) return 0;
-    return -std::numeric_limits<double>::infinity();
+    return lowest_score;
   }
 
   double maximum() const {
     if (scale == Similarity) return 1.00001;
     if (scale == Jod) return 10;
-    return std::numeric_limits<double>::infinity();
+    return highest_score;
   }
 
   bool accepts(double value) const {

@@ -22,7 +22,8 @@ static void test_metric_contracts() {
     require(metric.side.minimum && advertised.minimum == metric.minimum() && advertised.maximum == metric.maximum(),
             "wrong score bounds");
     require((metric.reply == fipc::MetricContract::Clamped) == fipc::pu21(metric.name), "wrong clamp layout");
-    require(!metric.accepts(NAN) && !metric.accepts(INFINITY), "nonfinite numeric score");
+    require(!metric.accepts(NAN) && !metric.accepts(INFINITY) &&
+            !advertised.accepts(NAN) && !advertised.accepts(INFINITY), "nonfinite numeric score");
   }
   fipc::Picture picture;
   picture.transfer = "hlg";
