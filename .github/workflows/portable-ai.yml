@@ -69,6 +69,8 @@ jobs:
           set -euo pipefail
           if [[ "$RUNNER_OS" == Windows ]]; then
             export CMAKE_GENERATOR=Ninja CXX=g++
+            # Only the upstream reference CLI needs the MSYS2 runtime DLLs.
+            echo "VMAF_CLI_RUNTIME=$(cygpath -w "$MINGW_PREFIX/bin")" >> "$GITHUB_ENV"
           fi
           cmake -S . -B build/portable -DPIXVQA_FRAME_WORKER_ONLY=ON -DPIXVQA_VMAF=ON \
             -DCMAKE_BUILD_TYPE=Release -DPython3_EXECUTABLE="${{ steps.python.outputs.python-path }}"

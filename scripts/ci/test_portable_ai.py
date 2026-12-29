@@ -1,5 +1,7 @@
 """Exercise the same archive, launcher and real CPU predictions as a new user."""
+from array import array
 import hashlib
+import json
 import math
 import re
 from importlib.metadata import distributions
@@ -31,6 +33,43 @@ def check_windows_worker(executable):
     assert not imports, imports
 
 
+def reference_vmaf(model, hdr, ramp):
+    """Score independently generated limited-range 4:2:0 with the pinned CLI."""
+    tools = ROOT / "deps/libvmaf-74f930d/bin"
+    cli = os.environ.get("VMAF_CLI", tools / ("vmaf.exe" if os.name == "nt" else "vmaf"))
+    env = os.environ.copy()
+    if "VMAF_CLI_RUNTIME" in env:
+        env["PATH"] = env["VMAF_CLI_RUNTIME"] + os.pathsep + env["PATH"]
+
+    scale, dtype = (4, "H") if hdr else (1, "B")
+    chroma = array(dtype, [128 * scale]).tobytes() * (1920 * 1080 // 2)
+
+    def frames(row):
+        luma = array(dtype, (16 * scale + round(219 * scale * value / 255) for value in row))
+        return (luma.tobytes() * 1080 + chroma) * 2
+
+    colors = []
+    folder = Path("model")
+    if hdr:
+        folder /= "hdr_vmaf_v1.1.8"
+        for side in ("ref", "dist"):
+            colors.extend([f"--color_range_{side}", "limited", f"--color_primaries_{side}", "bt2020",
+                           f"--color_trc_{side}", "pq", f"--color_matrix_{side}", "bt2020nc"])
+
+    with tempfile.TemporaryDirectory() as tmp:
+        ref, dist, result = (Path(tmp) / name for name in ("ref.yuv", "dist.yuv", "result.json"))
+        ref.write_bytes(frames([128] * 1920))
+        dist.write_bytes(frames(ramp))
+        # A drive-letter colon would be parsed as a model option on Windows.
+        command = [cli, "-r", ref, "-d", dist, "-w", "1920", "-h", "1080", "-p", "420",
+                   "-b", "10" if hdr else "8", *colors, "--model", f"path={folder.as_posix()}/{model}.json",
+                   "--quiet", "--json", "-o", result]
+        # A flat reference produces expected singular-covariance warnings.
+        process = subprocess.run(command, cwd=ROOT, env=env, stderr=subprocess.PIPE, timeout=60)
+        assert process.returncode == 0, process.stderr
+        return json.loads(result.read_bytes())["pooled_metrics"]["vmaf"]["mean"]
+
+
 def check_native(root):
     """Run the extracted worker without Python, MSYS2 or learned models."""
     notices = ["netflix-vmaf/LICENSE", "netflix-vmaf/NOTICE", "zimg/COPYING"]
@@ -52,14 +91,14 @@ def check_native(root):
 
         # A flat reference and a stepped gray ramp exercise both CAMBI sides
         # and VMAF's independent SDR and HDR model selection.
-        # Expected means from the pinned vmaf CLI on limited-range 4:2:0,
-        # with CAMBI run separately using its default SDR or PQ settings.
+        # CAMBI means from the pinned CLI with its default SDR or PQ settings.
+        ramp = [32 + x * 191 // 1920 for x in range(1920)]
         cases = (
-            (8, "bt709", "vmaf_v1.0.16_3d0h", 86.718437, 13.960432),
-            (16, "pq", "hdr_vmaf_v1.1.8_3d0h", 87.906890, 12.924039),
+            (8, "bt709", "vmaf_v1.0.16_3d0h", 13.960432),
+            (16, "pq", "hdr_vmaf_v1.1.8_3d0h", 12.924039),
         )
-        for depth, trc, model, vmaf, cambi in cases:
-            row = bytes(32 + x * 191 // 1920 for x in range(1920) for _ in range(3 * (depth // 8)))
+        for depth, trc, model, cambi in cases:
+            row = bytes(value for value in ramp for _ in range(3 * (depth // 8)))
             images = {"left": bytes([128]) * len(row) * 1080, "right": row * 1080}
             result = sequence(worker, 1920, 1080, 2, lambda i, side: images[side], metrics="vmaf,cambi",
                               depth=depth, transfers=(trc, trc), threads=2)
@@ -67,9 +106,9 @@ def check_native(root):
             metadata = next(r for r in result if r["op"] == "MODEL" and r["metric"] == "vmaf")
             assert metadata["text-id"] == model, metadata
             scores = {(r["metric"], r["side"]): float(r["value"]) for r in result if r["op"] == "SUMMARY"}
-            # The PQ result differs by 0.00087 between arm64 and x86-64.
-            tolerance = 0.001 if trc == "pq" else 1e-5
-            assert math.isclose(scores["vmaf", "pair"], vmaf, abs_tol=tolerance), scores
+            # HDR scores vary across builds, so compare on the same runner.
+            expected = reference_vmaf(model, trc == "pq", ramp)
+            assert math.isclose(scores["vmaf", "pair"], expected, abs_tol=1e-5), (scores, expected)
             assert scores["cambi", "left"] == 0, scores
             assert math.isclose(scores["cambi", "right"], cambi, abs_tol=1e-5), scores
             print("Native", model, scores)
