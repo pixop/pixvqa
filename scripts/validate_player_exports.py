@@ -143,11 +143,7 @@ def validate(report, ready, jobs):
         check(number(job["span_us"]), number(done["span-us"]), "span")
         check(len(report["timeline"]), count, "pair count")
     if done["status"] == "ok":
-        short = job["coverage"] == "partial-eof" or any(
-            row["qcs_status"] == "unavailable" and
-            not (row["metric"] == "simplevqa" and row["qcs_reason"] == "need-two-samples" and int(row["samples"]) == 1)
-            for row in report["summaries"])
-        check(job["status"], "partial" if short else "complete", "status")
+        check(job["status"], "partial" if job["coverage"] == "partial-eof" else "complete", "status")
     elif done["status"] not in ("partial", "unavailable") or job["status"] not in ("partial", "unavailable"):
         raise ValueError(f"unexpected DONE/report status: {done['status']}/{job['status']}")
 

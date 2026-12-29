@@ -71,6 +71,7 @@ class Sequences(unittest.TestCase):
             for mode in ("buffer", "capture"):
                 for transfers, heights, methods, expected in (
                         (("hlg", "pq"), (1080, 2160), ("anchor", "anchor"), ("3.25", "3.25")),
+                        (("bt709", "pq"), (720, 1080), ("extrapolated", "anchor"), ("2.75", "3.25")),
                         (("bt709", "hlg"), (720, 1440), ("extrapolated", "interpolated"), ("2.75", "3.25")),
                         (("pq", "srgb"), (4320, 540), ("extrapolated", "extrapolated"), ("3.25", "2.75"))):
                     opts = dict(mode=mode, transfers=transfers, interval=.25)
@@ -78,7 +79,10 @@ class Sequences(unittest.TestCase):
                     r = sequence(w, 12, 12, 32, image, mos_heights=heights, **opts)
                     self.assertEqual(r[-1]["status"], "ok")
                     self.assertFalse(any("estimated-mos" in s for s in r if s["op"] != "SUMMARY"))
+                    model = next(row for row in r if row["op"] == "MODEL")
                     for i, side in enumerate(("left", "right")):
+                        note = None if methods[i] == "anchor" else f"{heights[i]}p,_provisional"
+                        self.assertEqual(model.get("text-mos-note-" + side), note)
                         summary = summaries(r)[METRIC, side]
                         self.assertEqual(summary.pop("mos-height"), str(heights[i]))
                         self.assertEqual(summary.pop("mos-method"), methods[i])
@@ -149,7 +153,9 @@ class Sequences(unittest.TestCase):
             self.assertEqual(len((self.root / "loads").read_text().splitlines()), 1)
         with Worker("none") as w:
             r = sequence(w, 12, 12, 60, image, metrics="pu21-psnr,"+METRIC)
-            self.assertEqual([s["reason"] for s in r if s["op"] == "SKIP"], ["cvqa-not-configured"]*2)
+            skipped = [s for s in r if s["op"] == "SKIP"]
+            self.assertEqual([s["reason"] for s in skipped], ["cvqa-not-configured"]*2)
+            self.assertEqual([s["hint"] for s in skipped], ["is_not_configured_in_PixVQA"]*2)
             self.assertEqual(summaries(r)["pu21-psnr", "pair"]["samples"], "60")
 
     def test_cadence_checks_and_side_failure(self):
@@ -157,6 +163,9 @@ class Sequences(unittest.TestCase):
         with Worker(self.config) as w:
             for fps, delta, reason in (((0, 1), 0, "unknown-cadence"), ((25, 1), 5000, "irregular-cadence")):
                 pts = [k*40000 + (delta if k == 17 else 0) for k in range(60)]
+                r = sequence(w, 12, 12, 60, image, metrics="pu21-psnr", fps=fps, timestamps=pts)
+                self.assertEqual(r[-1]["status"], "ok")
+                self.assertEqual(summaries(r)["pu21-psnr", "pair"]["qcs-reason"], reason)
                 r = sequence(w, 12, 12, 60, image, metrics=metrics, fps=fps, timestamps=pts)
                 self.assertEqual(r[-1]["status"], "partial")
                 self.assertEqual(summaries(r)["pu21-psnr", "pair"]["qcs-reason"], reason)

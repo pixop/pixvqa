@@ -328,6 +328,10 @@ no samples. At 30 fps and 0.25 seconds, 50 pairs give indices 4, 12, 20,
 Each accepted CVQA side uses the source height from `BEGIN` for a 1–5
 estimate on pooled CVQA results. Single frames have no MOS.
 
+A `MODEL` may carry `text-mos-note-left` or `text-mos-note-right`, for
+example `720p,_provisional`. Show the note only alongside a successful
+estimate for that side. Decode underscores as spaces.
+
 After verifying the model pins, PixVQA maps the calibrated sequence score once.
 The effective route is SDR or PQ. Rendered HLG uses PQ. A valid pool
 retains its original `raw`, `value`, sample trace and QCS. Each negotiated

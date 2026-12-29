@@ -214,8 +214,10 @@ inline void check_model(const Record& info, const std::string& metric, const std
 }
 
 // The method describes the requested source height, independently of the ROI.
+inline bool mos_anchor(uint64_t height) { return height == 1080 || height == 2160; }
+
 inline bool valid_mos(const Record& info, uint64_t height, double estimate) {
-  const auto* method = height == 1080 || height == 2160 ? "anchor" :
+  const auto* method = mos_anchor(height) ? "anchor" :
                        height < 1080 || height > 2160 ? "extrapolated" : "interpolated";
   const auto& version = info.get("mos-version");
   return estimate >= 1 && estimate <= 5 && info.get("mos-method") == method &&

@@ -173,6 +173,12 @@ class WorkerTests(unittest.TestCase):
             run = subprocess.run(verifier + [log, json_path], capture_output=True, timeout=5)
             self.assertNotEqual(run.returncode, 0)
             self.assertIn(b"QCS from exported samples", run.stderr)
+            # Missing QCS alone still leaves a complete measurement.
+            summaries[0].update(qcs=None, qcs_status="unavailable", qcs_reason="unknown-cadence")
+            json_path.write_text(json.dumps(report))
+            log.write_bytes(process.stdout.replace(b"qcs=100 qcs-reason=none", b"qcs=none qcs-reason=unknown-cadence", 1))
+            run = subprocess.run(verifier + [log, json_path], capture_output=True, timeout=5)
+            self.assertEqual(run.returncode, 0, run.stderr)
 
     def test_stream_cancel_and_reuse(self):
         pair = bytes(32*32*6)

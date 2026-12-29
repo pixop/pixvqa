@@ -317,6 +317,13 @@ struct Input {
 void skip(const JobRequest& job, const std::string& metric, const std::string& side,
           const std::string& reason, const FrameSequence* sequence) {
   static const std::map<std::string, std::string> hints = {
+      {"missing-python", "requires_Python._Check_the_PixVQA_configuration"},
+      {"invalid-learned-config", "needs_a_valid_PixVQA_configuration"},
+      {"backend-start-failed", "could_not_start_the_model"},
+      {"load-timeout", "timed_out_loading_the_model"},
+      {"unknown-cadence", "requires_a_known_frame_rate"},
+      {"unsupported-cadence", "cannot_use_this_frame_rate"},
+      {"invalid-sampling-period", "cannot_use_this_sampling_interval"},
       {"unsupported-transfer", "requires_SDR,_PQ_or_HLG"},
       {"unsupported-sdr-matrix", "needs_a_valid_SDR_color_matrix"},
       {"unsupported-sdr-primaries", "needs_valid_SDR_color_primaries"},
@@ -349,8 +356,11 @@ void skip(const JobRequest& job, const std::string& metric, const std::string& s
       {"need-eight-spatial-samples", "needs_eight_full_intervals"},
   };
   const auto it = hints.find(reason);
-  std::string hint = it == hints.end() ? "none" : it->second;
-  if (sequence && reason == "need-two-complete-intervals")
+  std::string hint = "none";
+  if (it != hints.end()) hint = it->second;
+  else if (reason.find("not-configured") != std::string::npos || reason.find("missing-") == 0)
+    hint = "is_not_configured_in_PixVQA";
+  else if (sequence && reason == "need-two-complete-intervals")
     hint = "needs_" + to_string(sequence->schedule.step * fipc::contract(metric).side.minimum) + "_frames_at_this_sampling_interval";
   const auto& a = job.left.active;
   const auto& b = job.right.active;
@@ -519,6 +529,18 @@ void CambiScores::score(const std::string& id, uint64_t index, const Input& inpu
   }
 }
 
+std::vector<fipc::Field> mos_notes(const JobRequest& job, const std::string& metric, const FrameSequence* sequence) {
+  if (metric != cvqa || !sequence) return {};
+
+  std::vector<fipc::Field> fields;
+  for (const std::string side : {"left", "right"}) {
+    const auto height = sequence->mos_height(side);
+    if (job.includes(side) && !fipc::mos_anchor(height))
+      fields.emplace_back("text-mos-note-" + side, to_string(height) + "p,_provisional");
+  }
+  return fields;
+}
+
 // Each model loads at most once per request. A rejected side must leave the
 // other side and the already accepted native crop intact.
 template <class Load>
@@ -536,7 +558,7 @@ bool negotiate_model(const JobRequest& job, const std::string& metric, JobSide& 
     if (reason.empty()) {
       if (info.op.empty()) {
         info = load();
-        if (info.op == "LOADED") loaded(job.id, info, metric);
+        if (info.op == "LOADED") loaded(job.id, info, metric, mos_notes(job, metric, sequence));
       }
       if (info.op == "ERROR") reason = info.get("reason");
     }
