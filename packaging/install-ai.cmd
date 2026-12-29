@@ -33,5 +33,5 @@ ai\env\Scripts\python.exe -I -B -u share\pixvqa\python\pixvqa_learned_install\po
 exit /b %errorlevel%
 
 :verify
-powershell.exe -NoProfile -NonInteractive -Command "$ErrorActionPreference='Stop'; if ((Get-FileHash -LiteralPath $env:archive -Algorithm SHA256).Hash -ne '@UV_SHA256@') { exit 1 }"
+powershell.exe -NoProfile -NonInteractive -Command "$ErrorActionPreference='Stop'; $file=[IO.File]::OpenRead($env:archive); $hash=[Security.Cryptography.SHA256]::Create().ComputeHash($file); if ([BitConverter]::ToString($hash).Replace('-','') -ne '@UV_SHA256@') { exit 1 }"
 exit /b %errorlevel%

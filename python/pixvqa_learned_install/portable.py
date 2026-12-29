@@ -6,6 +6,7 @@ from contextlib import redirect_stdout
 import io
 import math
 import os
+import random
 from pathlib import Path
 import subprocess
 import sys
@@ -43,8 +44,8 @@ PACKAGES = {
 CVVDP_ZIP_SHA256 = "6a3ce7f1fe2d6ae832d429707fdb4d41a3d33056c4f464aeb74e8495aba84b8b"
 
 
-def run(*args, timeout=600):
-    subprocess.run(args, check=True, timeout=timeout, cwd=ROOT)
+def run(*args, env=None):
+    subprocess.run(args, check=True, timeout=600, cwd=ROOT, env=env)
 
 
 def fetch(path, expected, url=None):
@@ -58,7 +59,10 @@ def fetch(path, expected, url=None):
             run("curl.exe" if WINDOWS else "curl", "-fsSL", "--retry", "2", "--connect-timeout", "20",
                 "--output", part, url)
         else:
-            run(sys.executable, "-I", "-m", "gdown", "--no-cookies", "--id", SIMPLEVQA_GDRIVE_ID, "-O", part)
+            # gdown creates ~/.cache/gdown at import even with cookies disabled.
+            home = str(AI / "cache")
+            run(sys.executable, "-I", "-m", "gdown", "--no-cookies", "--quiet", SIMPLEVQA_GDRIVE_ID,
+                "-O", part, env=dict(os.environ, HOME=home, USERPROFILE=home))
         if sha256_file(part) != expected:
             raise RuntimeError(f"Incorrect SHA-256 for {path.name}")
         part.replace(path)
@@ -133,7 +137,8 @@ inference_python = "../../../ai/regression/{INTERPRETER}"
 def score(metric):
     """Require a real finite pooled score via the installed binary and adapters."""
     count = {"cvqa-hdr-nr": 50, "simplevqa": 32, "cvvdp": 2, "hdr-chipqa": 5}[metric]
-    frame = bytes(range(256)) * 48
+    # Texture in both axes avoids flat gradient windows in HDR-ChipQA.
+    frame = random.Random(42).randbytes(64 * 64 * 3)
     pairs = [(frame, frame[i+1:] + frame[:i+1]) for i in range(count)]
     with redirect_stdout(io.StringIO()):
         result = measure(WORKER, pairs, 64, 64, (metric,), sides="right")
@@ -149,8 +154,6 @@ def main():
     for key in list(os.environ):
         if key.startswith("PIXVQA_"):
             del os.environ[key]
-    os.environ.update(MPLCONFIGDIR=str(AI / "cache/matplotlib"), HF_HOME=str(AI / "cache/huggingface"),
-                      TORCH_HOME=str(AI / "cache/torch"), MPLBACKEND="Agg")
     failed = []
     print("Downloading verified models and installing CPU packages. This can take several minutes.")
     with ThreadPoolExecutor(max_workers=4) as pool:

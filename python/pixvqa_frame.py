@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import os
+from pathlib import Path
 import re
 import sys
 import threading
@@ -104,6 +105,14 @@ def read_rgb(source, width, height):
 
 
 def run(serve, description, *, profile=False, assets=("repository", "checkpoint")):
+    # Keep model and font caches private after setup too, including when
+    # a desktop client launches the worker with its own environment.
+    runtime = Path(sys.prefix).resolve()
+    if runtime == Path(__file__).resolve().parent.parent.parent.parent / "ai/env":
+        cache = runtime.parent / "cache"
+        os.environ.update(MPLCONFIGDIR=str(cache / "matplotlib"), HF_HOME=str(cache / "huggingface"),
+                          TORCH_HOME=str(cache / "torch"), MPLBACKEND="Agg", HF_HUB_OFFLINE="1")
+
     parser = argparse.ArgumentParser(description=description)
     for key in (*assets, "device"):
         parser.add_argument("--" + key, required=True)

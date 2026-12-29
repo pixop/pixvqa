@@ -18,10 +18,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - name: Build and test the standalone worker
@@ -32,3 +32,9 @@ jobs:
           cmake --build build/portable --config Release --target package
       - name: Time a clean install and verify offline inference
         run: python -u scripts/ci/test_portable_ai.py build/portable
+      - name: Save the tested archive and checksum
+        uses: actions/upload-artifact@v7
+        with:
+          name: pixvqa-worker-${{ matrix.os }}
+          path: build/portable/pixvqa-worker-*
+          if-no-files-found: error
