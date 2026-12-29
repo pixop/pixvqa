@@ -16,6 +16,30 @@ def snapshot():
     return sorted((dist.name, dist.version) for dist in distributions())
 
 
+def check_windows_worker(executable):
+    # Hosted runners already have the Visual C++ redistributable installed.
+    # Check the imported names in the extracted executable before setup.
+    imports = re.findall(rb"(?:MSVCP|VCRUNTIME|CONCRT)14\w*\.dll", executable.read_bytes(), re.I)
+    assert not imports, imports
+
+
+def check_windows_python(root, python, env):
+    probe = """import ctypes, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from pixvqa_frame import private_dlls
+with private_dlls():
+    for name in ('msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll'):
+        library = ctypes.WinDLL(name)
+        path = ctypes.create_unicode_buffer(32768)
+        assert ctypes.windll.kernel32.GetModuleFileNameW(ctypes.c_void_p(library._handle), path, len(path))
+        assert Path(path.value).resolve().is_relative_to(Path(sys.argv[2])), path.value
+        print('Private runtime', path.value)
+"""
+    subprocess.run([python, "-I", "-B", "-c", probe, root / "share/pixvqa/python", root / "ai"],
+                   env=env, check=True, timeout=30)
+
+
 def install(root, env, label):
     launcher, = root.glob("install-ai.*")
     start = time.monotonic()
@@ -49,6 +73,8 @@ def offline(root):
             [venv / python, "-I", "-c", probe], text=True, env=env).splitlines()
         assert actual.startswith(version + ".") and Path(base).is_relative_to(ai / "python")
         assert Path(prefix) == venv
+        if windows:
+            check_windows_python(root, venv / python, env)
         site = venv / ("Lib/site-packages" if windows else f"lib/python{version}/site-packages")
         with (site / "sitecustomize.py").open("x", encoding="utf-8") as out:
             out.write(f"""import sys
@@ -83,6 +109,8 @@ def main(build):
         shutil.unpack_archive(archive, base)
         folder, = base.iterdir()
         root = folder.rename(base / "PixVQA Å")
+        if os.name == "nt":
+            check_windows_worker(root / "bin/pixvqa.exe")
         unrelated = base / "existing"
         unrelated.mkdir()
         (unrelated / "sentinel").write_text("unchanged")

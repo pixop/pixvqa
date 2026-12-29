@@ -167,4 +167,7 @@ def _serve(repo: Path) -> None:
 
 
 if __name__ == "__main__":
-    _serve(Path(sys.argv[1]))
+    from pixvqa_frame import private_dlls
+
+    with private_dlls():
+        _serve(Path(sys.argv[1]))

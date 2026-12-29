@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import nullcontext
 import os
 from pathlib import Path
 import re
@@ -104,6 +105,15 @@ def read_rgb(source, width, height):
     return data
 
 
+def private_dlls():
+    """Make the private C++ runtime available to native Python extensions."""
+    if os.name == "nt":
+        ai = Path(__file__).resolve().parents[3] / "ai"
+        if Path(sys.prefix).resolve() in (ai / "env", ai / "regression"):
+            return os.add_dll_directory(str(ai / "env/Scripts"))
+    return nullcontext()
+
+
 def run(serve, description, *, profile=False, assets=("repository", "checkpoint")):
     # Keep model and font caches private after setup too, including when
     # a desktop client launches the worker with its own environment.
@@ -130,7 +140,7 @@ def run(serve, description, *, profile=False, assets=("repository", "checkpoint"
         threading.Thread(target=watch_parent, daemon=True).start()
 
     # Third-party prints, including native stdout, cannot corrupt the pipe.
-    with os.fdopen(os.dup(1), "wb") as out:
+    with private_dlls(), os.fdopen(os.dup(1), "wb") as out:
         os.dup2(2, 1)
         def reply(op, **fields):
             line = "FIPC/3 " + op + "".join(f" {key}={value}" for key, value in fields.items())

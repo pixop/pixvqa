@@ -12,6 +12,11 @@ set(CPACK_PACKAGE_CHECKSUM SHA256)
 set(CPACK_GENERATOR TGZ)
 if(WIN32)
   set(CPACK_GENERATOR ZIP)
+  # The standalone worker must start on machines without Visual Studio
+  # or the redistributable, even before the optional Python setup.
+  if(MSVC AND NOT PIXVQA_VMAF)
+    set_property(TARGET pixvqa PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+  endif()
 endif()
 set(CPACK_SYSTEM_NAME "${CMAKE_SYSTEM_NAME}-${CMAKE_SYSTEM_PROCESSOR}")
 if(PIXVQA_VMAF)

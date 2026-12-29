@@ -102,7 +102,10 @@ def dependencies(metric):
     mac = sys.platform == "darwin"
     pins = PYTHON / "requirements" / ("learned-macos.txt" if mac else "learned-cpu.txt")
     backend = [] if mac else ["--torch-backend", "cpu"]
-    run(UV, "pip", "install", "--quiet", "--python", sys.executable, *backend, "-c", pins, *PACKAGES[metric])
+    # Both Python environments use the DLLs installed in ai/env/Scripts.
+    runtime = ["msvc-runtime==14.51.36231"] if WINDOWS else []
+    run(UV, "pip", "install", "--quiet", "--python", sys.executable, *backend, "-c", pins,
+        *runtime, *PACKAGES[metric])
     if metric == "hdr-chipqa":
         regression = AI / "regression"
         run(UV, "venv", "--quiet", "--managed-python", "--python", "3.10", "--relocatable",

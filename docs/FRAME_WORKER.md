@@ -20,6 +20,8 @@ a short folder path on Windows. The launcher needs curl and tar. It
 downloads a verified copy of uv, private Python runtimes, packages and
 model files. You do not need to install Python, Git, CUDA or FFmpeg.
 There is no need to activate an environment or change PATH.
+The Windows `no-vmaf` worker links the C++ runtime statically. Setup
+installs the runtime DLLs for Python extensions inside `ai`.
 
 Setup checks each model by scoring generated frames on CPU. When it
 finishes, pass the path it prints to video-compare. For example, from
