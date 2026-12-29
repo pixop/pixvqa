@@ -124,7 +124,7 @@ repository = 'repo'
         with Worker(self.config, TEST_WRONG_ACK="yes") as w:
             result = sequence(w, 64, 64, 5, image, metrics="pu21-psnr,cvvdp")
             self.assertEqual(records(result, "SKIP", "cvvdp")[0]["reason"], "backend-exited")
-            self.assertEqual(records(result, "ACCEPT")[0]["metrics"], "pu21-psnr")
+            self.assertEqual(records(result, "PLAN")[0]["metric"], "pu21-psnr")
             self.assertEqual(result[-1]["status"], "partial")
 
     def test_device_validation_precedes_cpu_only_dispatch(self):
@@ -135,39 +135,39 @@ repository = 'repo'
                 self.assertEqual(result[-1]["status"], "unavailable")
                 self.assertCountEqual([(r["metric"], r["reason"]) for r in records(result, "SKIP")],
                                       [(m, "unsupported-device") for m in selection.split(",")])
-                self.assertFalse(records(result, "LOADED"))
+                self.assertFalse(records(result, "MODEL"))
             for device in ("cpu", "auto", "mps", "gpu", "cuda"):
                 result = sequence(w, 64, 64, 5, image, metrics="pu21-psnr,hdr-chipqa", device=device)
-                self.assertEqual(records(result, "LOADED")[0]["device"], "cpu")
+                self.assertEqual(records(result, "MODEL")[0]["device"], "cpu")
                 self.assertEqual(result[-1]["status"], "ok")
 
     def test_warm_session_applies_each_job_budget(self):
         log = self.config.with_suffix(".threads")
         with Worker(self.config, THREAD_LOG=str(log)) as w:
-            w.write(b"FIPC/3 PRELOAD id=0 metric=cvvdp device=cpu threads=4\n")
-            self.assertEqual(w.read("CVVDP")["warm"], "no")
+            w.write(b"FIPC/3 PRELOAD id=0 metric=cvvdp device=cpu threads=4 nr-sides=none\n")
+            self.assertEqual(w.read("MODEL")["warm"], "no")
             for threads in (1, 3, 3, 0):
                 result = sequence(w, 64, 64, 2, image, metrics="cvvdp", threads=threads)
-                self.assertEqual(records(result, "CVVDP")[0]["warm"], "yes")
+                self.assertEqual(records(result, "MODEL")[0]["warm"], "yes")
                 self.assertEqual(result[-1]["status"], "ok")
         self.assertEqual(log.read_text().split(), ["1", "3", "3", "0"])
 
     def test_preload_and_reset(self):
         with Worker(self.config) as w:
-            self.assertIn("cvvdp", w.ready["qcs"].split(","))
-            self.assertNotIn("hdr-chipqa", w.ready["qcs"].split(","))
-            w.write(b"FIPC/3 PRELOAD id=0 metric=cvvdp device=cpu threads=1\n")
-            self.assertEqual(w.read("CVVDP")["warm"], "no")
+            self.assertIn("cvvdp", w.qcs)
+            self.assertNotIn("hdr-chipqa", w.qcs)
+            w.write(b"FIPC/3 PRELOAD id=0 metric=cvvdp device=cpu threads=1 nr-sides=none\n")
+            self.assertEqual(w.read("MODEL")["warm"], "no")
             aborted = sequence(w, 64, 64, 6, image, mode="capture", metrics="cvvdp,hdr-chipqa", cancel=3)
             self.assertEqual(aborted[-1]["status"], "cancelled")
             for mode in ("buffer", "capture"):
                 result = sequence(w, 64, 64, 6, image, metrics="cvvdp,hdr-chipqa", mode=mode,
                                   ranges="cvvdp:5:9", roi="1:2:33:29", sides="right")
-                self.assertEqual(records(result, "CVVDP")[0]["warm"], "yes")
-                self.assertEqual(records(result, "ACCEPT")[0]["chip-sides"], "right")
-                pooled, = records(result, "POOLED", "hdr-chipqa")
-                self.assertEqual((pooled["side"], pooled["value"], pooled["samples"]), ("right", "117.5", "6"))
-                self.assertNotIn("qcs", pooled)
+                self.assertEqual(records(result, "MODEL")[0]["warm"], "yes")
+                self.assertEqual(records(result, "ACCEPT")[0]["next"], "right")
+                pooled, = records(result, "SUMMARY", "hdr-chipqa")
+                self.assertEqual((pooled["side"], pooled["value"], pooled["samples"]), ("right", "117.5", "0"))
+                self.assertEqual(pooled["qcs-reason"], "not-applicable")
                 self.assertFalse(records(result, "SCORE", "hdr-chipqa"))
                 summary, = records(result, "SUMMARY", "cvvdp")
                 self.assertEqual((summary["worst-index"], summary["value"]), ("5", "6.25"))
@@ -190,9 +190,9 @@ repository = 'repo'
                 skip, = records(result, "SKIP")
                 self.assertEqual((skip["metric"], skip["side"], skip["reason"]),
                                  ("hdr-chipqa", "left", "requires-even-dimensions"))
-                pooled, = records(result, "POOLED")
-                self.assertEqual((pooled["side"], pooled["value"], pooled["samples"]), ("right", "117.5", "5"))
-                summaries = records(result, "SUMMARY")
+                pooled, = records(result, "SUMMARY", "hdr-chipqa")
+                self.assertEqual((pooled["side"], pooled["value"], pooled["samples"]), ("right", "117.5", "0"))
+                summaries = [r for r in records(result, "SUMMARY") if r["metric"] != "hdr-chipqa"]
                 self.assertEqual([r["metric"] for r in summaries], [m for m in order if m != "hdr-chipqa"])
                 by_name = {r["metric"]: r for r in summaries}
                 self.assertEqual(by_name["cvvdp"]["value"], "6.25")
@@ -201,18 +201,18 @@ repository = 'repo'
 
     def test_chip_preload_partial_reuse_and_reset(self):
         with Worker(self.config) as w:
-            self.assertIn("chipqa-preload", w.ready["modes"].split(","))
+            self.assertEqual(w.metrics["hdr-chipqa"]["model"], "cpu")
             w.write(b"FIPC/3 PRELOAD id=0 metric=hdr-chipqa device=cpu threads=1 nr-sides=right\n")
-            self.assertEqual(w.read("LOADED")["warm"], "no")
+            self.assertEqual(w.read("MODEL")["warm"], "no")
             for sides, threads, warm in [("right", 1, "yes"), ("both", 4, "no"), ("both", 1, "yes")]:
                 result = sequence(w, 64, 64, 7, image, mode="capture", metrics="hdr-chipqa", sides=sides, threads=threads)
-                self.assertEqual(records(result, "LOADED")[0]["warm"], warm)
+                self.assertEqual(records(result, "MODEL")[0]["warm"], warm)
                 self.assertEqual(result[-1]["status"], "ok")
             result = sequence(w, 64, 64, 6, image, metrics="hdr-chipqa", cancel=3)
             self.assertEqual(result[-1]["status"], "cancelled")
             result = sequence(w, 64, 64, 5, image, metrics="hdr-chipqa")
-            self.assertEqual(records(result, "LOADED")[0]["warm"], "yes")
-            self.assertEqual([r["side"] for r in records(result, "POOLED")], ["left", "right"])
+            self.assertEqual(records(result, "MODEL")[0]["warm"], "yes")
+            self.assertEqual([r["side"] for r in records(result, "SUMMARY", "hdr-chipqa")], ["left", "right"])
 
     def test_chip_concurrent_sides_share_budget(self):
         with Worker(self.config, CHIP_BARRIER=str(self.config.parent)) as w:
@@ -225,21 +225,21 @@ repository = 'repo'
             for status, warm in [("partial", "no"), ("ok", "no"), ("ok", "yes")]:
                 result = sequence(w, 64, 64, 5, image, metrics="pu21-psnr,hdr-chipqa")
                 self.assertEqual(result[-1]["status"], status)
-                self.assertEqual(records(result, "LOADED")[0]["warm"], warm)
+                self.assertEqual(records(result, "MODEL")[0]["warm"], warm)
                 self.assertEqual(len(records(result, "SCORE", "pu21-psnr")), 5)
-                scores = sorted(r["value"] for r in records(result, "POOLED"))
+                scores = sorted(r["value"] for r in records(result, "SUMMARY", "hdr-chipqa"))
                 self.assertEqual(scores, ["117.5", "none" if status == "partial" else "117.5"])
 
     def test_hlg_signal_and_display_pixels_in_one_job(self):
         with Worker(self.config, TEST_HLG="1") as w:
-            vmaf = "vmaf" in w.ready["metrics"].split(",")
+            vmaf = "vmaf" in w.available
             width, height = (1920, 1080) if vmaf else (64, 64)
             gray = (32768).to_bytes(2, "little") * (width * height * 3)
             metrics = "cvvdp,hdr-chipqa" + (",vmaf" if vmaf else "")
             result = sequence(w, width, height, 5, lambda i, side: gray, sides="left",
                               transfers=("hlg", "hlg"), metrics=metrics, cvvdp_display="standard_hdr_pq")
             self.assertEqual(result[-1]["status"], "ok", result)
-            self.assertEqual(len(records(result, "POOLED", "hdr-chipqa")), 1)
+            self.assertEqual(len(records(result, "SUMMARY", "hdr-chipqa")), 1)
             if vmaf:
                 self.assertEqual(len(records(result, "SCORE", "vmaf")), 5)
 
@@ -249,10 +249,10 @@ repository = 'repo'
                                    ("pq", "hlg", "standard_hdr_pq"), ("pq", "pq", "standard_hdr_pq"),
                                    ("bt709", "bt709", "standard_fhd")):
                 result = sequence(w, 64, 64, 2, image, transfers=(a, b), metrics="cvvdp")
-                self.assertEqual(records(result, "CVVDP")[0]["display"], expected)
+                self.assertEqual(records(result, "MODEL")[0]["text-display"], expected)
             result = sequence(w, 64, 64, 2, image, transfers=("hlg", "hlg"), metrics="cvvdp",
                               levels=("1:100:600:1.1", "1:100:1000:1.2"))
-            self.assertEqual(records(result, "CVVDP")[0]["display"], "standard_hdr_pq")
+            self.assertEqual(records(result, "MODEL")[0]["text-display"], "standard_hdr_pq")
             for opts, reason in ((dict(cvvdp_display="standard_hdr_hlg"), "incompatible-cvvdp-display"),
                                  (dict(roi="0:0:15:32"), "cvvdp-needs-16x16"),
                                  (dict(fps=(0, 1)), "unknown-cadence"),
@@ -281,18 +281,18 @@ repository = 'repo'
     def test_unknown_length_and_cadence(self):
         with Worker(self.config) as w:
             short = sequence(w, 64, 64, 4, image, metrics="hdr-chipqa", mode="capture")
-            self.assertEqual([r["reason"] for r in records(short, "POOLED")], ["need-five-frames"]*2)
+            self.assertEqual([r["reason"] for r in records(short, "SUMMARY", "hdr-chipqa")], ["need-five-frames"]*2)
             result = sequence(w, 64, 64, 5, image, metrics="cvvdp,hdr-chipqa",
                               timestamps=[0, 33333, 66667, 100000, 200000])
-            self.assertEqual([r["reason"] for r in records(result, "POOLED")], ["irregular-cadence"]*2)
+            self.assertEqual([r["reason"] for r in records(result, "SUMMARY", "hdr-chipqa")], ["irregular-cadence"]*2)
             self.assertEqual(records(result, "SUMMARY")[0]["reason"], "irregular-cadence")
             result = sequence(w, 64, 64, 5, image, metrics="hdr-chipqa", rects=("0:0:64:64", "0:0:63:64"))
             self.assertEqual(records(result, "SKIP")[0]["reason"], "requires-even-dimensions")
-            self.assertEqual(records(result, "POOLED")[0]["side"], "left")
+            self.assertEqual(records(result, "SUMMARY", "hdr-chipqa")[0]["side"], "left")
 
     def test_vmaf_distance_requires_matching_geometry(self):
         with Worker("none") as w:
-            if "vmaf" not in w.ready["metrics"].split(","):
+            if "vmaf" not in w.available:
                 self.skipTest("build without VMAF")
             for size, distance in ((1, "1.5h"), (2, "5h")):
                 result = sequence(w, 1920 * size, 1080 * size, 2, image, metrics="vmaf", vmaf_distance=distance)

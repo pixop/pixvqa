@@ -76,9 +76,9 @@ def check(worker, directory, device, transfers, display, *, fps=(30, 1), peaks=(
                            mode=mode, fps=fps, metrics="cvvdp", transfers=transfers, levels=levels, device=device,
                            depth=depth, ranges="cvvdp:2:10", cvvdp_display=override, origin=-1000000)
         assert records[-1]["status"] == "ok", records
-        meta, = (r for r in records if r["op"] == "CVVDP")
+        meta, = (r for r in records if r["op"] == "MODEL")
         check_device(meta, device)
-        assert meta["display"] == display
+        assert meta["text-display"] == display
         values = [float(r["value"]) for r in records if r["op"] == "SCORE"]
         summary, = (r for r in records if r["op"] == "SUMMARY")
         assert int(summary["samples"]) == count and int(summary["worst-index"]) == np.argmin(values)
@@ -134,9 +134,9 @@ def check_chipqa(worker, directory, config, transfer, depth):
         records = sequence(worker, 192, 108, count, lambda i, s: rgb[s == "right"][i].tobytes(),
                            mode=mode, metrics="hdr-chipqa", sides="right", depth=depth, transfers=(transfer,) * 2)
         assert records[-1]["status"] == "ok", records
-        result, = (r for r in records if r["op"] == "POOLED")
-        assert result["side"] == "right" and int(result["samples"]) == count
-        assert all(r["op"] not in ("SUMMARY", "SCORE") for r in records)
+        result, = (r for r in records if r["op"] == "SUMMARY")
+        assert result["side"] == "right" and result["samples"] == "0" and int(records[-1]["count"]) == count
+        assert all(r["op"] != "SCORE" for r in records)
         assert float(result["value"]) == expected, (result, expected)
     print(f"PASS HDR-ChipQA {transfer} {count} pairs score {expected:.8f}", flush=True)
 

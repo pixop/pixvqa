@@ -127,22 +127,24 @@ def main():
     with Worker(args.config) as worker:
         for mode in ("buffer", "capture"):
             settings = dict(mode=mode, transfers=("bt709", "bt709"), device=args.device, depth=8,
-                            metrics="simplevqa", fps=(args.fps, 1), qcs="off")
+                            metrics="simplevqa", fps=(args.fps, 1), qcs="off", simple_step="native")
             records = sequence(worker, W, H, 8*args.fps-1, source, **settings)
             assert all(r.get("reason") == "need-eight-spatial-samples" for r in records
-                       if r["op"] in ("SKIP", "POOLED")) and records[-1]["status"] in ("partial", "unavailable")
+                       if r["op"] in ("SKIP", "SUMMARY")) and records[-1]["status"] in ("partial", "unavailable")
             if mode == "capture":
                 settings.update(metrics="psnr,xpsnr,simplevqa", qcs="on")
             r = sequence(worker, W, H, count, source, **settings)
             assert r[-1]["status"] == "ok", r[-6:]
-            info, = (s for s in r if s["op"] == "LOADED")
+            info, = (s for s in r if s["op"] == "MODEL")
             check_device(info, args.device)
-            assert info["checkpoint"] == PINNED_CHECKPOINT_SHA256 and info["backbone"] == SLOWFAST_SHA256
-            assert not any(s.get("metric") == "simplevqa" and s["op"] in ("SCORE", "SUMMARY") for s in r)
-            pooled = {s["side"]: s for s in r if s["op"] == "POOLED"}
+            assert info["hash-checkpoint-sha256"] == PINNED_CHECKPOINT_SHA256 and info["hash-backbone-sha256"] == SLOWFAST_SHA256
+            pooled = {s["side"]: s for s in r if s["op"] == "SUMMARY" and s["metric"] == "simplevqa"}
             assert set(pooled) == set(sides)
             for side, item in pooled.items():
-                assert int(item["samples"]) == args.samples and "qcs" not in item
+                samples = [s for s in r if s["op"] == "SCORE" and s["metric"] == "simplevqa" and s["side"] == side]
+                assert len(samples) == int(item["samples"]) == args.samples
+                assert [int(s["index"]) for s in samples] == list(range(0, args.samples * args.fps, args.fps))
+                assert item["qcs-reason"] == ("disabled" if mode == "buffer" else "none")
                 score = float(item["value"])
                 delta = abs(expected[side] - score)
                 print(f"{args.device} {mode} {side} {args.samples} samples, {args.fps} fps, "

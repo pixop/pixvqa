@@ -46,19 +46,18 @@ def serve(args, source, reply):
                 reply("ERROR", reason=failure(exc, "simplevqa"))
             finally:
                 del data
-        elif op in (b"FINISH", b"TRACE"):
+        elif op == b"TRACE":
             side, count = fields
             timeline = sides.pop(side)
             try:
                 score = timeline.finish(int(count))
                 stats = memory(model.device)
-                if op == b"TRACE":
-                    # Stay well below the 4096-byte control-record limit,
-                    # including long captures. All values come from the
-                    # same FP32 regression outputs used for torch.mean.
-                    for offset in range(0, len(timeline.logits), 64):
-                        batch = timeline.logits[offset:offset+64]
-                        reply("LOGITS", offset=offset, values=",".join(map(str, batch)))
+                # Stay well below the 4096-byte control-record limit,
+                # including long captures. All values come from the
+                # same FP32 regression outputs used for torch.mean.
+                for offset in range(0, len(timeline.logits), 64):
+                    batch = timeline.logits[offset:offset+64]
+                    reply("LOGITS", offset=offset, values=",".join(map(str, batch)))
                 reply("VALUE", value=score, **stats)
             except Exception as exc:
                 reply("ERROR", reason=failure(exc, "simplevqa"))

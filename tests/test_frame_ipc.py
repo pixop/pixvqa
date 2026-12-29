@@ -15,15 +15,21 @@ from frame_reference import pq_light, psnr, pu, pu_luma, similarity, yuv444
 
 ROOT = Path(__file__).resolve().parents[1]
 BIN = Path(os.environ.get("PIXVQA_BIN", ROOT / "build/cpu/pixvqa")).resolve()
-FIXTURE = ROOT / "tests/fixtures/fipc3.golden"
+FIXTURE = ROOT / "tests/fixtures/fipc35.golden"
 QUIT = b"FIPC/3 QUIT\n"
 
 
 def begin(job=1, mode="frame", count=1, metrics="psnr", device="auto", size=32):
+    full = f"0:0:{size}:{size}"
+    side = "both" if set(metrics.split(",")) & {"cvqa-hdr-nr", "simplevqa", "hdr-chipqa", "cambi"} else "none"
+    seq = f" qcs=on ranges=none tick-us=1 left-height={size} right-height={size}" if mode in ("buffer", "capture") else ""
     return (f"FIPC/3 BEGIN id={job} mode={mode} count={count} metrics={metrics} device={device} "
             f"threads=2 width={size} height={size} format=rgb24 left=left right=right-1 "
-            "left-trc=sdr right-trc=sdr reference=left timebase=1:1000000 "
-            "fps-num=25 fps-den=1 fps-confidence=exact\n").encode()
+            "left-trc=bt709 right-trc=bt709 reference=left timebase=1:1000000 "
+            f"fps-num=25 fps-den=1 fps-confidence=exact canvas={size}:{size} roi={full} "
+            f"left-active={full} right-active={full} left-nr={full} right-nr={full} "
+            "left-color=bt709:rgb:full:8:full:8 right-color=bt709:rgb:full:8:full:8 "
+            f"left-levels=1:100:1000:1.2 right-levels=1:100:1000:1.2 nr-sides={side}{seq}\n").encode()
 
 
 def header(job=1, index=0, pts=0, size=32):
@@ -67,7 +73,7 @@ def begin48(w, h, metrics=PU, left="hlg", right="pq", levels=("1:100:1000:1.2", 
             f"fps-num=0 fps-den=1 fps-confidence=unknown canvas={w+4}:{h+2} roi=2:1:{w}:{h} "
             f"left-active=0:0:{w+4}:{h+2} right-active=1:0:{w+2}:{h+2} "
             f"left-nr=0:1:{w+3}:{h} right-nr=1:1:{w+2}:{h} "
-            f"left-color={color(left)} right-color={color(right)} left-levels={levels[0]} right-levels={levels[1]}\n").encode()
+            f"left-color={color(left)} right-color={color(right)} left-levels={levels[0]} right-levels={levels[1]} nr-sides=none\n").encode()
 
 
 def payload48(a, b, job=1):
@@ -88,13 +94,7 @@ class WorkerTests(unittest.TestCase):
         return reply.stdout.decode("ascii").splitlines()
 
     def test_wire_fixture(self):
-        self.check_fixture(FIXTURE.with_name("fipc34.golden"))
-        self.check_fixture(FIXTURE.with_name("fipc33.golden"), legacy=True)
-        self.check_fixture(FIXTURE.with_name("fipc32.golden"), legacy=True)
-        self.check_fixture(FIXTURE.with_name("fipc31.golden"), legacy=True)
-        self.check_fixture(FIXTURE, legacy=True)
-
-    def check_fixture(self, path, legacy=False):
+        path = FIXTURE
         requests = bytearray()
         expected = []
         for entry in path.read_text().splitlines():
@@ -106,15 +106,13 @@ class WorkerTests(unittest.TestCase):
                 self.assertTrue(entry.startswith("< "))
                 expected.append(entry[2:])
         actual = self.exchange(requests)
-        if path.name == "fipc34.golden":
-            self.check_player_reports(requests, actual)
+        self.check_player_reports(requests, actual)
         actual[0] = re.sub(r"version=\S+ build=\S+", "version=fixture build=cpu", actual[0])
-        if ",vmaf," not in actual[0]:
-            expected[0] = expected[0].replace(",vmaf,", ",").replace(",cambi,", ",")
-        if legacy:
-            self.assertEqual(actual[1:], expected[1:])
-        else:
-            self.assertEqual(actual, expected)
+        if any("name=vmaf " in row and ",unavailable " in row for row in actual):
+            expected = [row.replace(" lower=", ",unavailable lower=")
+                        if row.startswith(("FIPC/3 METRIC name=vmaf ", "FIPC/3 METRIC name=cambi ")) else row
+                        for row in expected]
+        self.assertEqual(actual, expected)
 
     def check_player_reports(self, requests, replies):
         verifier = [sys.executable, ROOT / "scripts/validate_player_exports.py"]
@@ -129,19 +127,23 @@ class WorkerTests(unittest.TestCase):
             hello = dict(item.split("=", 1) for item in replies[0].split()[2:])
             job = dict(job_id=1, mode="buffer", status="complete", coverage="complete",
                        processed_pairs=2, span_us=80000)
-            worker = dict(protocol="FIPC/3.4", version=hello["version"], build=hello["build"])
+            worker = dict(protocol="FIPC/3.5", version=hello["version"], build=hello["build"])
             timeline = [dict(index=i, pts_us=t, left_pts_us=t, right_pts_us=t,
                              left_key=f"{t}:0", right_key=f"{t}:0") for i, t in enumerate((0, 40000))]
-            summaries, samples = [], []
+            summaries, samples, sampling = [], [], {}
             for metric in ("psnr", "xpsnr"):
-                score = dict(metric=metric, side="pair", status="positive-infinity",
+                plan = next(dict(item.split("=", 1) for item in line.split()[2:]) for line in replies
+                            if " PLAN " in line and f"metric={metric} " in line)
+                sampling[metric] = dict(strategy="frame", step=1, offset=0, window=None, minimum=1, intervals=2, tail_frames=0)
+                score = dict(metric=metric, side="pair", status="positive-infinity", input=plan["input"],
+                             kind="per-frame", experimental=False, effective_transfer="bt709",
                              value=None, raw=None, reason=None)
                 samples.extend(dict(**score, **t) for t in timeline)
                 summaries.append(dict(**score, minimum_status="positive-infinity", minimum=None,
                                       samples=2, excluded=0, worst_index=0, worst_pts_us=0,
                                       qcs=100, qcs_lower=30, qcs_upper=50, qcs_status="ok"))
-            report = dict(schema_version=1, job=job, worker=worker, timeline=timeline,
-                          summaries=summaries, samples=samples)
+            report = dict(schema_version=2, job=job, worker=worker, timeline=timeline,
+                          summaries=summaries, samples=samples, sampling=sampling)
             json_path = Path(folder) / "job.json"
             json_path.write_text(json.dumps(report))
             csv_path = Path(folder) / "job.csv"
@@ -151,10 +153,13 @@ class WorkerTests(unittest.TestCase):
                 writer.writeheader()
                 for kind in ("job", "worker"):
                     for key, value in report[kind].items():
-                        writer.writerow(dict(schema_version=1, record=kind, field=key, data=value))
+                        writer.writerow(dict(schema_version=2, record=kind, field=key, data=value))
+                for metric, schedule in sampling.items():
+                    for field, value in schedule.items():
+                        writer.writerow(dict(schema_version=2, record="sampling", metric=metric, field=field, data=value))
                 for kind, rows in (("pair", timeline), ("sample", samples), ("summary", summaries)):
                     for row in rows:
-                        writer.writerow(dict(schema_version=1, record=kind, **row))
+                        writer.writerow(dict(schema_version=2, record=kind, **row))
             run = subprocess.run(verifier + [log, json_path, csv_path], capture_output=True, timeout=5)
             self.assertEqual(run.returncode, 0, run.stderr)
             # A syntactically valid report can still disagree with the original worker.
@@ -173,31 +178,33 @@ class WorkerTests(unittest.TestCase):
         pair = bytes(32*32*6)
         for mode, count in (("stream", 2), ("buffer", 2), ("capture", 0)):
             data = (begin(1, mode, count) + header(1, 0, -40000) + pair + header(1, 1, 0) + pair + end(1, 2) +
-                    begin(2, mode, 0) + header(2, 0) + pair + b"FIPC/3 CANCEL id=2\n" +
+                    begin(2, mode, count if mode == "buffer" else 0) + header(2, 0) + pair + b"FIPC/3 CANCEL id=2\n" +
                     begin(3) + header(3, pts="unknown") + pair + end(3) + QUIT)
             lines = self.exchange(data)[1:]
+            summary = "" if mode == "stream" else "SUMMARY "
             self.assertEqual([x.split()[1] for x in lines],
-                             "ACCEPT SCORE ACK SCORE ACK DONE ACCEPT SCORE ACK DONE ACCEPT SCORE ACK DONE".split())
-            self.assertEqual(lines[3], "FIPC/3 SCORE id=1 index=1 metric=psnr value=inf")
-            self.assertEqual(lines[5], "FIPC/3 DONE id=1 count=2 span-us=80000 status=ok")
-            self.assertEqual(lines[9], "FIPC/3 DONE id=2 count=1 span-us=40000 status=cancelled")
+                             ("PLAN ACCEPT SCORE ACK SCORE ACK " + summary +
+                              "DONE PLAN ACCEPT SCORE ACK DONE PLAN ACCEPT SCORE ACK DONE").split())
+            self.assertEqual(lines[4], "FIPC/3 SCORE id=1 index=1 metric=psnr side=pair value=inf")
+            self.assertIn("FIPC/3 DONE id=1 count=2 span-us=80000 status=ok", lines)
+            self.assertIn("FIPC/3 DONE id=2 count=1 span-us=40000 status=cancelled", lines)
             self.assertEqual(lines[-1], "FIPC/3 DONE id=3 count=1 span-us=unknown status=ok")
 
     def test_unsupported_jobs_do_not_read_pixels(self):
         for request, reason in [
-            (begin(metrics="cvqa-hdr-nr,simplevqa,vmaf"), "unsupported-metric"),
+            (begin(metrics="unknown-metric"), "unsupported-metric"),
             (begin(size=31), "requires-even-dimensions"),
             (begin(metrics="ssim,msssim", size=20), "requires-22x22"),
-            (begin().replace(b"left-trc=sdr", b"left-trc=hlg"), "requires-sdr-rgb24"),
-            (begin().replace(b"right-trc=sdr", b"right-trc=pq"), "requires-sdr-rgb24"),
-            (begin().replace(b"rgb24", b"rgb48"), "requires-sdr-rgb24"),
+            (begin().replace(b"left-trc=bt709", b"left-trc=hlg"), "requires-rgb48le-for-hdr"),
+            (begin().replace(b"right-trc=bt709", b"right-trc=pq"), "requires-rgb48le-for-hdr"),
+            (begin().replace(b"rgb24", b"rgb48"), "unsupported-wire-format"),
             (begin(metrics="psnr,simplevqa", device="mps"), "unsupported-device"),
             *((begin(device=d), "unsupported-device") for d in ("gpu", "cuda", "mps")),
         ]:
             with self.subTest(request=request):
                 lines = self.exchange(request + begin(2) + b"FIPC/3 CANCEL id=2\n" + QUIT)[1:]
                 self.assertIn("reason=" + reason, lines[0])
-                self.assertEqual(lines[-3], "FIPC/3 DONE id=1 count=0 span-us=0 status=unavailable")
+                self.assertEqual(lines[-4], "FIPC/3 DONE id=1 count=0 span-us=0 status=unavailable")
                 self.assertEqual(lines[-1], "FIPC/3 DONE id=2 count=0 span-us=0 status=cancelled")
 
     def test_native_cli_parity(self):
@@ -342,7 +349,7 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(scores[:3], scores[6:])
         self.assertIn("value=inf clamp=none", scores[2])
         for before, after in zip(scores[:3], scores[3:6]):
-            self.assertNotEqual(before.split()[1], after.split()[1])
+            self.assertNotEqual(before.split()[2], after.split()[2])
             self.assertIn("clamp=right", after)
 
     def test_rgb48_retains_every_pixel_above_hd(self):
@@ -374,7 +381,7 @@ class WorkerTests(unittest.TestCase):
             with self.subTest(request=request):
                 lines = self.exchange(request + begin(2) + b"FIPC/3 CANCEL id=2\n" + QUIT)
                 self.assertIn("reason=" + reason, lines[1])
-                self.assertTrue(lines[-3].endswith("status=unavailable"))
+                self.assertTrue(lines[-4].endswith("status=unavailable"))
         valid = begin48(5, 7)
         for old, bad in [
             (b"roi=2", b"roi=1:2"), (b"roi=2", b"roi=0"), (b"roi=2", b"roi=2147483647"),
@@ -393,6 +400,11 @@ class WorkerTests(unittest.TestCase):
     def test_reject_unnegotiated_fields_before_accept(self):
         for request, extra in [
             (begin(), b"future=on"),
+            (begin(), b"opt-cvqa-interval=1"),
+            (begin(metrics="cvqa-hdr-nr"), b"opt-cvqa-interval=nan"),
+            (begin(metrics="vmaf"), b"opt-vmaf-distance=2h"),
+            (begin(), b"deferred=on"),
+            (begin(), b"opt-unadvertised=1"),
             (begin(), b"nr-sides=left"),
             (begin48(32, 32, "psnr", left="pq"), b"nr-sides=both"),
             (begin48(32, 32, "cvqa-hdr-nr"), b"nr-sides=none"),

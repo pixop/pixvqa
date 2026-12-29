@@ -38,7 +38,9 @@ def main(worker, probe, cmake, build, config, vmaf):
         (cwd / "config").mkdir()
         (cwd / "config/learned_metrics.local.toml").write_text("unexpected")
         subprocess.run([target / probe.name], cwd=cwd, check=True, timeout=10)
-        version = subprocess.check_output([target / worker.name, "--version"], cwd=cwd, timeout=10).split()[1]
+        banner = subprocess.check_output([target / worker.name, "--version"], cwd=cwd, timeout=10)
+        assert b"FIPC/3.5" in banner, banner
+        version = banner.split()[1]
         demo = subprocess.check_output(
             [sys.executable, "-I", prefix / "examples/fipc_demo.py", target / worker.name],
             cwd=cwd, timeout=15, text=True)
@@ -50,21 +52,20 @@ def main(worker, probe, cmake, build, config, vmaf):
             assert pooled.startswith(f"{metric} pooled = ") and math.isfinite(float(pooled.split()[-1])), demo
             assert 0 <= float(qcs) <= 100, demo
 
-        for name in ("fipc3.golden", "fipc31.golden", "fipc32.golden", "fipc33.golden", "fipc34.golden"):
-            fixture = Path(__file__).parent / "fixtures" / name
-            request = b"".join((s[2:] + "\n").encode() if s[0] == ">" else bytes.fromhex(s[2:])
-                               for s in fixture.read_text().splitlines() if s[0] in ">#")
-            result = subprocess.run([target / worker.name, "--frame-ipc-worker"], input=request,
-                                    env={**os.environ, "PIXVQA_LEARNED_CONFIG": "none"},
-                                    cwd=cwd, stdout=subprocess.PIPE, check=True, timeout=10)
-            ready = result.stdout.splitlines()[0].split()
-            assert b"version=" + version in ready
-            metrics = next(field for field in ready if field.startswith(b"metrics=")).split(b"=")[1].split(b",")
-            assert (b"vmaf" in metrics) == (b"cambi" in metrics) == (vmaf == "ON")
-            final = next(s[2:] for s in fixture.read_text().splitlines() if s.startswith("< FIPC/3 DONE "))
-            if not result.stdout.endswith((final + "\n").encode()):
-                raise RuntimeError(result.stdout)
-
+        fixture = Path(__file__).parent / "fixtures" / "fipc35.golden"
+        request = b"".join((s[2:] + "\n").encode() if s[0] == ">" else bytes.fromhex(s[2:])
+                           for s in fixture.read_text().splitlines() if s[0] in ">#")
+        result = subprocess.run([target / worker.name, "--frame-ipc-worker"], input=request,
+                                env={**os.environ, "PIXVQA_LEARNED_CONFIG": "none"},
+                                cwd=cwd, stdout=subprocess.PIPE, check=True, timeout=10)
+        ready = result.stdout.splitlines()[0].split()
+        assert b"version=" + version in ready
+        for name in (b"vmaf", b"cambi"):
+            description = next(row for row in result.stdout.splitlines() if b"METRIC name=" + name + b" " in row)
+            assert (b",unavailable " not in description) == (vmaf == "ON")
+        final = next(s[2:] for s in fixture.read_text().splitlines() if s.startswith("< FIPC/3 DONE "))
+        if not result.stdout.endswith((final + "\n").encode()):
+            raise RuntimeError(result.stdout)
         # Exercise the actual model loader after moving to a Unicode path.
         if vmaf == "ON":
             black = bytes(1920 * 1080 * 6)
@@ -86,11 +87,11 @@ def main(worker, probe, cmake, build, config, vmaf):
             encoding="utf-8")
         env = {**os.environ, "PIXVQA_LEARNED_CONFIG": "", "PIXVQA_CVQAHDR_PYTHON": "",
                "PIXVQA_SIMPLEVQA_PYTHON": ""}
-        request = "".join(f"FIPC/3 PRELOAD id=0 metric={m} device=cpu threads=1\n" for m in metrics)
+        request = "".join(f"FIPC/3 PRELOAD id=0 metric={m} device=cpu threads=1 nr-sides=both\n" for m in metrics)
         result = subprocess.run([target / worker.name, "--frame-ipc-worker"], input=(request + "FIPC/3 QUIT\n").encode(),
                                 cwd=cwd, env=env, stdout=subprocess.PIPE, check=True, timeout=10)
         for metric in metrics:
-            if f"FIPC/3 LOADED id=0 metric={metric} device=cpu ".encode() not in result.stdout:
+            if f"FIPC/3 MODEL id=0 metric={metric} device=cpu ".encode() not in result.stdout:
                 raise RuntimeError(result.stdout)
 
 

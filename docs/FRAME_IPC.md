@@ -1,4 +1,4 @@
-# Frame worker and FIPC/3.4
+# Frame worker and FIPC/3.5
 
 An application can send decoded frames to a local PixVQA process and read
 scores over two binary pipes. The application handles decoding, frame
@@ -27,139 +27,153 @@ frame is a byte string of packed BT.709 RGB24 pixels. For other inputs,
 adapt the byte count, [picture metadata](#picture-metadata), frame rate
 and timestamps. For HDR, send RGB48LE and the actual PQ or HLG transfer.
 
-For a single-input [no-reference job](#fipc32-model-extension), select
-only a no-reference metric, request `nr-sides=left` and send zero bytes
-for the unused side. Keep the metadata for both sides.
+To measure just one input, pass `metrics=("cambi",), sides="left"`
+and use `(image, b"")` pairs with a worker built with libvmaf. The
+example uses full pictures for both paired and independent metrics.
+It stops at the first rejection or scoring error.
 
 ## Client lifecycle
 
-1. Launch `pixvqa --frame-ipc-worker` directly. Use binary stdin and
-   stdout for FIPC and keep stderr separate. Read `READY` and check
-   the advertised capabilities.
-2. Send `BEGIN`. Read the negotiated plan through `ACCEPT` or a terminal
-   `DONE` if no metric is available.
-3. Send a `FRAME` record followed by the requested pixel blocks. Collect
-   results through `ACK` before sending another frame.
-4. Send `END` and read through `DONE`. Match deferred scores to their
-   original frame indices. The client owns any CSV or JSON export.
-5. Start another job with a higher ID or send `QUIT` and wait for exit.
+1. Launch `pixvqa --frame-ipc-worker` with binary stdin and stdout. Keep
+   diagnostics on stderr. Require `FIPC/3 READY minor=5`. The PixVQA
+   product version is independent of the protocol.
+2. Send `FIPC/3 DESCRIBE` once. Read the catalog through `ENDINFO`. You can
+   preload selected models before the first job.
+3. Send `BEGIN` and read the plan through `ACCEPT`. A job with no usable
+   metrics ends immediately with `DONE`.
+4. Send one `FRAME` and its requested pixels. Collect results through
+   `ACK`. Repeat for every timestamp, including those without pixels.
+5. Send `END` and collect the remaining results through `DONE`. Match
+   scores by job, metric, side and original frame index.
+6. Reuse the process with a larger job ID or send `QUIT` and wait for exit.
 
-See the [wire rules](#wire-rules), [full exchange](#exchange) and
-[example transcript](../tests/fixtures/fipc34.golden). The example stops
-on the first metric failure. A production client should handle partial
-results, set deadlines and support cancellation.
-
-[video-compare](https://github.com/pixop/video-compare/blob/578a1c3a9a2b66819b5648b76596ab30bff8fc3b/docs/PIXVQA.md) is one example of an interactive client.
-
-## Scope
-
-Send aligned, full-range nonlinear RGB after filtering, range expansion and
-per-input gain. The left input is the reference and the right input is
-the test. Paired metrics share a comparison region. No-reference metrics
-use each input's own picture region. Send packed rows without padding,
-letterboxing, overlays or display effects. Start a new job
-if geometry, color, levels, reference order or rendition changes.
-
-| IDs | RGB24 | RGB48LE |
-|---|---|---|
-| `psnr` | Even axes, at least 2 × 2 | At least 1 × 1 |
-| `ssim`, `msssim` | Even axes, at least 22 × 22 | At least 11 × 11 |
-| `pu21-psnr` | Unavailable | PQ or HLG, at least 1 × 1 |
-| `pu21-ssim`, `pu21-msssim` | Unavailable | PQ or HLG, at least 11 × 11 |
-| `cvqa-hdr-nr` | SDR, per side | SDR or BT.2020 PQ or HLG, per side |
-| `cambi` | BT.709 SDR, per side | BT.709 SDR, PQ or HLG rendered to PQ, per side, at least 216 × 216 |
-| `vmaf` | SDR, exact HD or UHD | SDR, PQ or validated HLG → PQ, exact HD or UHD |
-| `xpsnr` | SDR, even axes | Matching signal domains, even axes at high resolution |
-| `simplevqa` | SDR sequences, per side | SDR sequences, per side |
-| `cvvdp` | SDR pairs, at least 16 × 16 | Matching SDR or two HDR inputs, at least 16 × 16 |
-| `hdr-chipqa` | BT.709 sequences, per side | BT.709, PQ or experimental HLG sequences, per side |
-
-Native metrics run on CPU, including in CUDA builds. Use `auto`
-or `cpu` for native jobs. VMAF, CAMBI and HDR-ChipQA always run on CPU.
-Other standalone native metrics skip explicit accelerator requests. In a mixed job native metrics
-use CPU and the learned backend honors the device choice. Use `mode=stream`
-for native per-pair results without pooling. The [buffer and capture
-modes](#fipc33-sequences) add per-metric sequence scores and QCS,
-including calibrated CVQA-HDR-NR samples on each side.
-The [3.4 extension](#fipc34-temporal-metrics) adds [CAMBI](#cambi), VMAF, XPSNR, SimpleVQA,
-[ColorVideoVDP](#colorvideovdp) and [HDR-ChipQA](#hdr-chipqa).
-
-See [input conversion](#input-conversion) for the scoring domains and
-[CVQA frame estimates](#cvqa-hdr-nr-frame-estimates) for model setup.
+The [complete exchange](../tests/fixtures/fipc35.golden) runs in both
+the worker and client tests. `>` marks client records, `<` worker records
+and `#` hexadecimal payloads. These markers never go on the wire.
 
 ## Wire rules
 
-* Use binary pipes on every platform. A control record consists of ASCII
-  `FIPC/3`, an uppercase opcode, then zero or more `key=value` fields,
-  separated by one space and terminated with LF. No CR, leading or trailing
-  whitespace, quoting, escaping or empty fields. Field order is immaterial.
-  Keys contain lowercase ASCII letters, digits and hyphens. Values may use
-  ASCII letters, digits and `-_.+:,`. Reject unknown, missing and repeated
-  fields. Unsigned integers use decimal digits only.
-* A record is at most 4,096 bytes before LF. A list has 1–32 distinct
-  comma-separated names of 1–64 lowercase letters, digits or hyphens.
-  Each payload has axes in 1–8,192 and at most 8,847,360 pixels per side,
-  or 26,542,080 bytes for RGB24 and 53,084,160 bytes for RGB48LE. Check the
-  product in 64 bits before allocation. Each job has at most 1,000,000
-  pairs. Transfer at most one pair before waiting for its acknowledgement.
-* The worker emits `READY` immediately. Require major 3 and
-  minor 2 or later for CVQA, 3 for sequence pooling and 4 for VMAF,
-  XPSNR and SimpleVQA. Flush complete records, read exact payload lengths
-  and handle partial pipe operations. Drain or inherit stderr.
-* [The RGB48 fixture](../tests/fixtures/fipc31.golden) specifies exact
-  bytes for a swapped HLG/PQ crop. The [3.0 fixture](../tests/fixtures/fipc3.golden)
-  retains the old greeting and SDR exchange for compatibility checks.
-  `> ` denotes a client record, `< `
-  a worker record and `# ` raw hex without an appended newline. The version, build
-  and configured model list in `READY` depend on the installation. The bytes include NUL, LF,
-  CR, Ctrl-Z and 0xff to detect accidental text-mode conversions.
-  [The shared header](../include/pixvqa/fipc.hpp) defines the limits,
-  grammar and integer validation. Use the fixtures to verify client implementations.
+* Use ASCII `FIPC/3`, an uppercase opcode and zero or more `key=value`
+  fields separated by one space, followed by LF. Field order is immaterial.
+  No CR, quoting, escaping, empty fields or extra whitespace. Reject
+  missing, duplicate and unexpected fields.
+* Keys and identifiers use lowercase ASCII letters, digits and hyphens.
+  Identifiers are 1–64 characters. Values may use ASCII letters, digits
+  and `-_.+:,`. Numbers use a decimal point and may use exponents.
+  Unsigned integers use decimal digits only.
+* A line is at most 4,096 bytes before LF. A list has 1–32 distinct
+  comma-separated identifiers. Each side can carry up to 8,847,360
+  pixels, with each axis at most 8,192. Use 64-bit arithmetic to check
+  the byte count. Each job has at most 1,000,000 pairs.
+* Flush complete records and handle partial reads and writes. Keep one
+  pair in flight. Drain or inherit stderr. Set deadlines for startup,
+  loading, transfers and scoring in production clients.
 
-[Metric contracts](../include/pixvqa/fipc_sequence.hpp) describe each
-metric's input, reply layout, sampling, model fields, pooling and score
-domain. They also identify frame estimates, experimental transfers and
-preload requirements. Use `READY` to check availability. QCS bounds
-normalize scores for consistency analysis and do not limit valid scores.
+C++14 clients can use [wire primitives](../include/pixvqa/fipc.hpp),
+[picture types](../include/pixvqa/fipc_frame.hpp) and the
+[catalog reader](../include/pixvqa/fipc_catalog.hpp). All three headers
+use only the standard library. The wire version is exactly FIPC/3.5.
 
-The [input rules](../include/pixvqa/metric_inputs.hpp) cover VMAF geometry
-and color, conversion depth and XPSNR temporal order. These headers are
-for C++ clients. They add no fields to FIPC/3.4.
+## Discovery
 
-Check sample indices and counts against the submitted timeline. A failed
-deferred or windowed trace contains no successful samples. A failed CVQA
-pool can still have valid midpoints sent before `END`. Use the reported
-pool. The worker verifies model identity and model-specific score limits.
-Treat model identifiers as opaque when interpreting scores.
+`READY` carries `minor version build formats modes max-side max-bytes
+max-frames max-pixels`. Enforce the advertised limits even when they are
+lower than the protocol maxima. `build` identifies the executable.
+Device selection happens per model.
 
-### Compatibility
+While idle, `DESCRIBE` returns the following records without loading
+weights or starting Python. Cache them for the lifetime of that process.
 
-The 3.4 worker still accepts 3.0–3.3 requests. Clients should check the
-protocol major and `READY minor` before sending a job and reject versions
-they do not implement. The PixVQA product version is independent of FIPC.
+| Record | Fields | Meaning |
+|---|---|---|
+| `METRIC` | `name label brief unit decimals kind pooling delivery model flags lower upper min max` | Select by name. Use label or brief for display, `unit=none` for a unitless score, and decimals for display precision. Preserve kind and pooling as worker-defined identifiers. |
+| `PRESET` | `name sdr hdr help` | Expand the ordered SDR or HDR list locally. Use HDR if either input is HDR. |
+| `OPTION` | `name metric type default choices help` | A setting for one named metric. `positive` accepts a finite number above zero and uses `choices=none`. `choice` accepts one item in a comma-separated list. |
+| `ENDINFO` | None | End of this catalog. |
 
-Within a minor version, advertise optional features as names in existing
-`READY` lists such as `metrics`, `modes` and `qcs`. Clients can ignore
-unfamiliar names. Send extension fields only when both sides opt in.
-For example, without the SimpleVQA trace request the worker still sends
-`POOLED`. An unexpected field in a record is a protocol error.
+A catalog has 1–32 metrics, up to 16 presets and up to 64 options.
+Each referenced metric must have appeared already. Metric and preset
+names share a namespace. Decode underscores as spaces in `help` and
+`hint`. Pass selected option values as `opt-<name>=<value>` on `BEGIN`.
+Omit settings to use their declared defaults.
 
-Use a new minor for a new layout that preserves earlier requests and a
-new major for incompatible changes. Keep the earlier exchanges as fixtures
-and test the new layout on both sides before enabling it.
+`delivery` specifies when to read the score. `live` arrives before the
+acknowledgement of each complete interval, `deferred` after `END`, and
+`pooled` provides only a sequence summary. `min` and `max` bound finite
+scores inclusively. `none` leaves that end unbounded. `lower` and `upper`
+are default [QCS](QCS.md) bounds, both `none` when QCS is inapplicable.
+
+| Flags | Meaning |
+|---|---|
+| `sdr`, `hdr` | Supported input families. The job plan decides eligibility for the actual pictures. |
+| `side` | One independent result per requested side. Other metrics compare the pair. |
+| `sequence` | Requires a buffer or capture. Omit from frame presets. |
+| `estimate`, `featured` | Label single-frame estimates and highlight selected results in compact views. |
+| `perfect`, `lower` | A perfect score can be `inf`. For lower-is-better metrics the worst sample is the maximum. |
+| `raw`, `clamp`, `mos` | Expect a raw value, clamp state or estimated MOS as described below. |
+| `complete` | A successful pool requires every scheduled sample. |
+| `unavailable`, `unconfigured` | The build lacks a dependency or a model setup is missing. A configured model still needs runtime validation. |
+
+### Models
+
+`model=none` needs no model record. `native` runs on CPU.
+`cpu` and `device` allow an optional `PRELOAD id=0 metric=... device=...
+threads=... nr-sides=...` before the first job. Use `cpu` for CPU-only
+models and the selected device otherwise. Expect one `MODEL` or a
+`SKIP id metric reason`. A preload failure leaves other metrics usable.
+
+A `MODEL` always carries `id metric device`. A preloadable model adds
+`warm fallback revision rss allocated reserved`. Warm is `yes` or `no`.
+Fallback is a reason or `none`. Revision is a 40-digit lowercase hex ID.
+The three memory counters are bytes. Some scores and summaries update
+all three together. Keep the highest observed values for the job.
+
+Additional properties are typed by their key prefix. `text-` carries a
+token, `uint-` an unsigned integer, `real-` a finite number, `bool-`
+`yes` or `no` and `hash-` a 64-digit lowercase SHA-256 digest. Strip
+the prefix to get the property name. Preserve unfamiliar properties.
+Names must be unique after stripping the prefix. PixVQA validates
+the model, its assets and metric-specific constraints.
+
+## Starting a job
+
+`BEGIN` always includes the following fields and the picture metadata.
+
+| Fields | Values |
+|---|---|
+| `id` | Increasing, nonzero unsigned 64-bit job ID |
+| `mode count` | `frame` requires 1. An unpooled `stream` accepts a count or 0 if unknown. A `buffer` has a known positive count. A `capture` starts with 0. |
+| `metrics` | Ordered list of individual metric names. Expand presets and remove duplicates first. |
+| `device threads` | `auto`, `cpu`, `cuda`, `gpu` or `mps`. Threads are 1–256, or 0 for automatic. |
+| `left right reference` | Distinct opaque source IDs and `reference=left` |
+| `timebase` | `1:1000000` |
+| `fps-num fps-den fps-confidence` | Positive rational rate with `exact` or `estimated` confidence, or `0`, `1`, `unknown`. Each component fits a signed 32-bit integer. |
+| `width height format` | Paired crop dimensions and `rgb24` or `rgb48le`. Use zero dimensions and an empty ROI if there is no overlap. |
+| `nr-sides` | `left`, `right` or `both` if any selected metric is independent, otherwise `none` |
+
+Only `buffer` and `capture` add these five fields.
+
+* `qcs=on|off` and `ranges=none` or a comma-separated list of
+  `metric:lower:upper` overrides. Each override requires enabled QCS, a
+  selected metric with QCS support and finite increasing bounds.
+* `tick-us` gives the comparison clock resolution in microseconds, 1–1,000,000.
+* `left-height` and `right-height` give each source height before fitting
+  or cropping, 1–2,147,483,647.
 
 ## Picture metadata
 
-For FIPC/3.1 and later, append the following fields to `BEGIN` for **both** wire
-formats. The [shared picture types](../include/pixvqa/fipc_frame.hpp)
-define serialization and compatibility. Numbers use the C locale.
+Send aligned full-range nonlinear RGB after filtering, range expansion
+and per-input gain. Exclude canvas padding, overlays and display effects.
+Start a new job when geometry, levels, color, order or rendition changes.
+Both inputs need metadata even for a single-sided measurement.
 
 | Fields | Values |
 |---|---|
 | `canvas` | `width:height` of the common comparison canvas |
 | `roi` | `x:y:width:height` of the paired crop, inside both active pictures. Its size must match the declared paired dimensions. |
 | `left-active`, `right-active` | Independent valid content rectangles in canvas coordinates |
-| `left-nr`, `right-nr` | Independent no-reference rectangles inside the active pictures. `0:0:0:0` means no selected pixels. These describe selection only and add no pixel blocks in 3.1. |
+| `left-nr`, `right-nr` | Independent no-reference rectangles inside the active pictures. `0:0:0:0` means no selected pixels. |
+| `left-trc`, `right-trc` | Transfer of each submitted picture |
 | `left-color`, `right-color` | `primaries:source-matrix:source-range:source-depth:rgb-range:rgb-depth`. Source range is `full` or `limited` and depth is 1–32. RGB must be `full:8` for `rgb24` or `full:16` for `rgb48le`. |
 | `left-levels`, `right-levels` | `applied-gain:sdr-white:hlg-peak:resolved-gamma`. Positive finite gain, white and peak in 1–10,000 cd/m², gamma above 0 and at most 10. Preserve binary floating-point settings by sending sufficient decimal digits. |
 
@@ -167,197 +181,94 @@ Use `left-trc` and `right-trc` to specify the actual transfer on each
 side. PQ (`pq`) and HLG (`hlg`) require `bt2020` primaries and `bt2020nc`
 or `rgb` matrix. The `sdr` capability covers `bt709`, `srgb`, `smpte170m`,
 `gamma22` and `gamma28` transfers, with `bt709`, `bt470bg` or `smpte170m`
-primaries and one of these matrices or `rgb`. The legacy 3.0 request omits
-the entire extension and uses `sdr` for both transfers with `rgb24`.
-Unsupported interpretations receive a reason before transfer. Invalid
-numbers or impossible geometry are framing errors.
+primaries and one of these matrices or `rgb`. Unsupported interpretations
+receive a reason before transfer. Invalid numbers or impossible geometry
+are framing errors.
 
-## Exchange
+## Negotiation and pixels
 
-The model extension below specifies the extra fields for learned jobs.
+Before accepting a job the worker sends one `PLAN` or `SKIP` per requested
+metric and side, plus one `MODEL` per accepted metric that uses a model.
+A paired metric uses `side=pair`. A metric marked `side` uses `left`,
+`right` or both separately. The order of records can differ from the
+request. Never send pixels until `ACCEPT`.
 
-1. **Discovery** — `READY` carries `minor version build formats modes
-   max-side max-bytes max-frames devices metrics models loaded qcs transfer
-   alignment min-psnr min-ssim min-msssim max-pixels alignment48 min48-psnr
-   min48-ssim min48-msssim`. The two model fields describe
-   models available to this profile and the subset loaded in memory.
-   Model paths are checked without starting Python. Each minimum applies to both axes. RGB24 requires
-   even axes for paired scores. RGB48LE uses alignment 1 and shares each minimum across
-   sample-domain and PU21 scores with the same suffix. The build identifier
-   and the scoring device are independent.
-2. **Planning** — `BEGIN` supplies `id mode count metrics device threads
-   width height format left right left-trc right-trc reference timebase
-   fps-num fps-den fps-confidence` and the picture metadata above.
-   Use increasing nonzero uint64 job IDs.
-   `frame` requires count 1. Unpooled streams accept a known count or
-   0 for unknown. See the 3.3 extension for buffer and capture counts. Use `threads=0` for up to
-   four logical CPUs for RGB24 or eight for RGB48LE. Specify 1–256
-   explicitly to override. Use distinct source IDs and `reference=left`.
-   Use `timebase=1:1000000`. Rate components are nonnegative signed 32-bit
-   integers with a positive denominator. Positive rates use `exact` or
-   `estimated` confidence. Use `0/1` and `unknown` for unspecified rate.
-3. **Acceptance** — Each unavailable metric gets `SKIP id metric reason`.
-   Reasons include `unsupported-metric`, `unsupported-device`,
-   `different-sample-domains`, `requires-hdr-pair`, `requires-even-dimensions`,
-   `requires-11x11` and `requires-22x22`.
-   If no metrics remain, expect `DONE` with `status=unavailable` and zero
-   count and span. Otherwise `ACCEPT id metrics device` lists the remaining
-   native IDs in request order and the actual device. Send no pixels before it.
-4. **Sample** — `FRAME id index pts duration left-pts right-pts left-key
-   right-key left-bytes right-bytes` precedes two contiguous blocks, left
-   then right. For native jobs send exactly `width × height × 3` bytes each for RGB24 or
-   `width × height × 6` for RGB48LE. No delimiter follows the pixels.
-   Keys are opaque frame identifiers, for example `pts:filter-generation`.
-   Index starts at zero and increments by one. PTS values are signed
-   microseconds or `unknown`.
-   Reserve the minimum signed 64-bit value for missing timestamps. Known
-   comparison PTS values must be nondecreasing. Duration is nonnegative
-   microseconds within signed 64-bit range, with 0 for unknown.
-5. **Results** — Expect one `SCORE id index metric value` or `ERROR id
-   index metric reason` per accepted metric, then `ACK id index`. Scores
-   use a decimal point and may use exponent notation. Both PSNR metrics
-   use `inf` for a perfect match.
-   Every PU21 score also includes `clamp=none|left|right|both` for display
-   components or luminance outside the encoder range 0.005–10,000 nits.
-   A scoring error preserves other results. The acknowledgement means
-   this pair has been consumed and is the progress signal. Send another
-   frame only after it arrives.
-6. **Completion** — `END id count` must match the positive processed count
-   and any declared count. There is one terminal `DONE id count span-us
-   status` per valid job. A successful status is `ok` or `partial` if any
-   metric was skipped or failed. The span runs from the first PTS to the
-   last PTS plus its duration, or `unknown` when required timing is absent.
-7. **Cancellation** — At a frame boundary after acceptance or an ACK, send
-   `CANCEL id` instead of a frame or END. Expect `DONE` with the consumed
-   count and `status=cancelled`. Reuse the connection for the next job.
-   The worker clears the job history and can keep loaded models warm.
-   After sending `END`, drain the reply through `DONE` before reuse.
-   Never inject a command into an unfinished pixel block. If the exchange
-   stalls or is interrupted mid-transfer, terminate and reap that worker
-   before retrying with a new one. Send `QUIT` only while idle. It has no
-   response and exits with status 0. Clean idle EOF also exits normally.
+* `SKIP id metric side reason hint retry` excludes this result. Retain the
+  reason for reports. Show a short hint when present. `retry=full` means
+  the full picture might work. Otherwise `retry=none`.
+* `PLAN id metric side input effective experimental sampling step offset
+  minimum window` describes an accepted result. `input` names the scoring
+  domain, `effective` the transfer or display domain and `experimental`
+  is `yes` or `no`. Preserve `sampling` as an identifier. `step` is the
+  positive number of pairs per interval. `offset` is the zero-based
+  position inside it. `minimum` counts complete intervals required for
+  the pool. `window` gives the motion input length in frames, or zero.
+  Both sides of a metric share a schedule.
+* `ACCEPT id next` begins the transfer. If every result was skipped the
+  worker sends `DONE` with `status=unavailable count=0 span-us=0` instead.
 
-Malformed framing, EOF inside a job, inconsistent lengths, invalid order or
-an incorrect ID are fatal. The worker reports the problem on stderr and exits
-with status 2. A client should discard incomplete results and invalidate the
-session after any protocol failure.
+`next=none|left|right|both` on `ACCEPT` and each `ACK` tells you which
+**independent** crops to include on the next pair. Compute each payload
+from the original source rectangles.
 
-### FIPC/3.2 model extension
+1. If any paired metric was accepted, start with `roi` on both sides.
+   Otherwise start with empty rectangles.
+2. On each side named by `next` take the smallest enclosing rectangle of
+   that side's current rectangle and its `-nr` crop. Check that the crop
+   was requested and accepted, lies inside the active picture and fits
+   the advertised limits.
+3. Send a `FRAME` header and packed left then right RGB rows without
+   padding or delimiters. A pixel occupies three bytes in RGB24 and six
+   in RGB48LE. An empty side occupies zero bytes.
 
-`READY` lists `cvqa-hdr-nr` under `metrics` even when the optional environment
-is absent. `models=cvqa-hdr-nr` means the paths appear installed. The initial
-`loaded=none` is a snapshot before Python starts. `devices=cpu` describes
-native scoring. Do not infer the learned device from a native build name.
+For example, a paired job with `next=none` still sends both paired crops.
+A no-reference job with `next=none` sends the timestamp record alone.
+For one input, specify `nr-sides=left` and use zero bytes on the right.
+Supply metadata for both inputs.
 
-On Apple Silicon, the frame adapters for CVQA-HDR-NR, SimpleVQA and
-ColorVideoVDP accept experimental `device=mps` in both `PRELOAD` and
-`BEGIN`. Use a native macOS PyTorch environment and leave
-`PYTORCH_ENABLE_MPS_FALLBACK` unset or set it to `0` before launch.
-An explicit request requires a successful MPS inference probe. It never
-retries on CPU. Check the learned model record for `device=mps fallback=none`.
-`auto` still prefers CUDA then CPU, and `gpu` still requires CUDA.
-Host preprocessing, reporting and native metrics remain on CPU. The CUDA
-memory fields stay zero on MPS. File adapters are unchanged.
+`FRAME id index pts duration left-pts right-pts left-key right-key
+left-bytes right-bytes` carries the exact lengths. Start `index` at 0
+and increment by one. Keys are opaque frame identifiers. PTS values
+are signed 64-bit microseconds or `unknown`. Reserve the lowest signed
+value for missing timestamps. Known comparison timestamps must be
+nondecreasing. Duration is nonnegative, with 0 for unknown.
 
-1. Optionally send `PRELOAD id=0 metric=cvqa-hdr-nr device=auto threads=0`
-   before the first job. Exactly one `LOADED` or `SKIP id metric reason`
-   follows. This exchange has no frame, `ACK` or `DONE`.
-2. Include `cvqa-hdr-nr` in the `BEGIN` list and append
-   `nr-sides=left|right|both` to the 3.1 metadata. Use each side's
-   own crop. For sequences see the 3.3 extension. Paired
-   `width` and `height` may both be zero with `roi=0:0:0:0` when no
-   pictures overlap. The other picture can still be scored. Each NR
-   crop must fit its active picture and have an aspect ratio between
-   1:32 and 32:1 to bound the intermediate resized image.
-3. Before acceptance, each unavailable side gets
-   `SKIP id metric side reason`. A successful binding gets exactly one
-   `LOADED id metric device warm fallback revision checkpoint profile
-   rss allocated reserved`, even on a warm request. `warm=yes|no`
-   reports reuse. `fallback=none` indicates no fallback. The last three
-   fields are process peak RSS and CUDA peak allocated and reserved
-   bytes, with zero for unavailable counters. Keep the highest value
-   of each counter across replies for the same model in a job. The
-   revision is the upstream Git commit and the other identifiers are
-   SHA-256 digests.
-4. An extended `ACCEPT` adds `nr-sides left-region right-region`.
-   Remaining paired IDs keep their order and the learned ID comes last,
-   once, if at least one side qualified. `device` is the native CPU or
-   `none` when no paired metric runs. In a combined job the accelerator
-   request applies to the model. `nr-sides` reports the accepted subset
-   or `none`. For each side, take the smallest enclosing rectangle of
-   all areas required by accepted metrics on that side. The paired ROI
-   contributes only when a paired metric is accepted. Exclude padding.
-   Verify the exact rectangles and byte limits before sending data.
-   An unused side has region `0:0:0:0` and zero payload bytes. Otherwise
-   the byte count is **that side's** width × height × bytes per pixel.
-5. For each accepted side expect `SCORE id index metric side kind source
-   effective raw value rss allocated reserved` with `kind=single-frame`,
-   or `ERROR id index metric side reason`. `source` echoes the transfer,
-   `effective` is `pq` for HLG and unchanged otherwise. Both scores must
-   be finite. Expect exactly one outcome per accepted side before the
-   usual `ACK`. A skipped or failed side makes the job partial if other
-   work was accepted. An entirely skipped job still ends with
-   `DONE ... status=unavailable` and sends no pixels.
-6. Typical reasons include `cvqa-not-configured`, `missing-checkpoint`,
-   `profile-mismatch`, `unsupported-device`, `no-visible-content`,
-   `out-of-memory`, `unsupported-operator`, `load-timeout` and
-   `inference-timeout`. A missing environment never causes a synthetic
-   estimate or a silent accelerator-to-CPU substitution.
+## Results
 
-The [3.2 fixture](../tests/fixtures/fipc32.golden) exercises a mixed
-HLG/PQ job with the model disabled. The [backend tests](../tests/test_frame_ipc_cvqa.py)
-exercise the loaded path using a test process that records RGB8 for
-independent inspection. Production IPC never writes pictures to disk.
+`SCORE id index metric side value` reports a finite number, or `inf`
+for a perfect match when allowed. The `raw` flag adds a finite `raw`.
+The `clamp` flag adds `clamp=none|left|right|both`. A failed sample uses
+`ERROR id index metric side reason`. `ACK id index next` acknowledges the
+current pair and requests the next input. Its index can differ from the
+sample index.
 
-### FIPC/3.3 sequences
+When the last pair is acknowledged send `END id count` with the positive
+processed count. It must match any declared count. Collect delayed results
+and summaries through `DONE`. Do not rely on metric order.
 
-This extension adds chronological buffer and timed capture jobs. The
-[shared schedule](../include/pixvqa/fipc_sequence.hpp) and
-[byte fixture](../tests/fixtures/fipc33.golden) show how to schedule samples
-and interpret the replies. Existing frame and unpooled stream requests retain their
-layouts. The worker never reopens a source or manufactures missing frames.
+For `N` pairs, each live or deferred trace contains `floor(N / step)`
+records. Entry `i` has `index=i*step+offset`. Live results arrive on
+completion of the corresponding interval. A failed deferred trace has
+errors for every scheduled sample. A pooled-only metric has no trace.
+The resolved plan is sufficient to check these counts. Always follow
+`next` for sending pixels, including incomplete intervals in captures.
 
-1. Require `minor` at least 3, the chosen mode in `modes` and the desired QCS
-   metrics in `qcs`. The 3.3 list covers the six immediate native
-   metrics and CVQA-HDR-NR. Each client chooses its own duration, media clock and
-   retention limits.
-2. Use `mode=buffer count=N` for a known, nonzero count or
-   `mode=capture count=0` for a live sequence. Include all picture
-   fields, `nr-sides` (use `none` for native only), and four more fields.
-   Use `qcs=on|off` and either `ranges=none` or comma-separated
-   `metric:lower:upper` entries for selected metrics. Explicit ranges
-   require QCS and finite, increasing bounds. Supply `tick-us` from 1 to
-   1,000,000 for the comparison clock and a positive `cvqa-interval` in
-   seconds. Use the filtered rational rate and actual comparison PTS.
-3. Expect the 3.2 acceptance fields plus `cvqa-step`, zero unless an NR
-   side was accepted. A known buffer with fewer than two complete
-   intervals skips the learned metric before loading. Native results
-   can still proceed. A capture discovers its count at the end.
-4. Send one `FRAME` for **each** synchronized position, even on a job
-   with only sparse NR samples. The step is the integer frame rate
-   (ties to even) times the requested seconds, rounded half up to at
-   least one frame. Midpoints have zero-based index
-   `k × step + floor(step / 2)`. Use the accepted regions there.
-   In a known incomplete tail and at every other position send only the
-   paired crop for accepted native metrics, or zero bytes per side if
-   there are none. Region changes are implicit in the schedule. A live
-   tail can transfer one midpoint that never reaches inference.
-5. Native results carry the current index. The worker holds at most one
-   packed RGB8 midpoint per selected side and waits for the interval
-   to close before inference. On the final pair of each complete interval
-   expect one learned `SCORE` with `kind=sample` or `ERROR` per accepted
-   side, labeled with the earlier **midpoint index**. The final `ACK`
-   always names the current pair. A client can pause between exchanges
-   or send `CANCEL` there and receive only a cancelled `DONE`.
-6. Send `END` with the actual pair count. Expect one
-   `SUMMARY id metric side samples excluded value raw reason minimum
-   worst-index qcs qcs-reason lower upper` per accepted metric, in native
-   order (`side=pair`) then selected sides. Counts refer to pairs
-   or complete intervals as appropriate. The first minimum wins a tie.
-   Missing numeric results use `none`. Only learned pools have a raw
-   value. The final `DONE` reports pair count and comparison span through
-   the end of the last pair. Metric errors and unavailable pools produce
-   `partial`. Disabling QCS alone does not.
+### Sequence summaries
+
+Buffer and capture jobs return one `SUMMARY` per accepted metric and
+side, after its last scheduled sample. Frame and stream jobs omit it.
+
+| Fields | Meaning |
+|---|---|
+| `id metric side` | Identity from `PLAN` |
+| `samples excluded` | Counts of successful and failed samples. Both are zero for pooled-only metrics. |
+| `value raw reason` | Worker pool and optional raw pool, or `none`. A successful pool has `reason=none`. A failed pool can retain earlier live samples. |
+| `minimum worst-index` | Minimum and index of the first worst sample. For lower-is-better metrics this index points to the maximum. Use `none` for both without valid samples. |
+| `qcs qcs-reason lower upper` | Consistency percentage, reason and bounds. If unsupported, use `none not-applicable none none`. If disabled, retain the bounds and use `qcs=none qcs-reason=disabled`. |
+
+A summary with the `mos` capability also includes the five
+[estimated MOS fields](#optional-cvqa-estimated-mos). Use the reported
+pool. Clients need no knowledge of the backend's reduction algorithm.
 
 Each [sequence accumulator](../src/frame_sequence.hpp) uses the same
 [QCS calculation](QCS.md) as the file CLI and requires two valid values.
@@ -367,6 +278,38 @@ check each duration. Missing or irregular timing suppresses QCS and
 cadence-dependent pools. Valid independent measurements remain available.
 PSNR pools normalized mean squared errors with perfect matches contributing
 zero error. Similarities use the arithmetic mean.
+
+### Completion and cancellation
+
+`DONE id count span-us status` closes the job. The span runs from the
+first comparison timestamp through the end of the last pair, or is
+`unknown` if required timing is absent. `status=ok` indicates success.
+Any skip, error or failed pool during a processed job gives `partial`.
+Unavailable QCS alone does not affect the status.
+
+At a frame boundary after acceptance or an acknowledgement a client may
+send `CANCEL id` instead of a frame or `END`. Expect `DONE` with the
+consumed count and `status=cancelled`. The worker clears the job history
+and can keep models warm. After sending `END` drain the reply through
+`DONE` before reuse. Never inject a command into an unfinished pixel
+block. Terminate and reap a stalled worker before retrying. `QUIT`
+while idle has no response. It and clean idle EOF exit with status 0.
+
+Malformed framing, EOF inside a job, inconsistent lengths, invalid order
+or an incorrect ID are fatal. The worker writes a diagnostic to stderr
+and exits with status 2. Discard incomplete results and invalidate the
+session after any protocol failure.
+
+## Metric behavior
+
+### CVQA-HDR-NR sequences
+
+`opt-cvqa-interval` sets the desired spacing in seconds, default 1.
+The worker rounds fps to the nearest integer with ties to even, then
+rounds the product with the interval to the nearest frame, ties up, with
+a minimum of one. Use the resulting `PLAN` to read midpoint indices.
+The worker requests only relevant pictures via `next`. A known buffer
+needs two complete intervals before model loading.
 
 CVQA works independently per side. The coordinator retains the verified
 FP32 `quality1` outputs. At `END` its private same-host backend accepts
@@ -380,19 +323,12 @@ with the pool withholds both scores for that side. The unused tail adds
 no samples. At 30 fps and 0.25 seconds, 50 pairs give indices 4, 12, 20,
 28, 36 and 44 with a two-pair tail.
 
-#### Optional CVQA estimated MOS
+### Optional CVQA estimated MOS
 
-A worker advertising `cvqa-mos` in `READY modes` supports a companion
-1–5 estimate on **pooled CVQA results only**. This token is a capability.
-Keep `mode=buffer` or `mode=capture` and select `cvqa-hdr-nr`. To opt in,
-add both `mos-left-height` and `mos-right-height` to `BEGIN`, for the respective
-inputs. Each is a positive source height up to 2,147,483,647 before fitting
-the comparison canvas or cropping. The usual payload limits still apply.
-Omitting both fields preserves the existing exchange. Never send them
-on a frame, unpooled stream or job without CVQA.
+Each accepted CVQA side uses the source height from `BEGIN` for a 1–5
+estimate on pooled CVQA results. Single frames have no MOS.
 
-The backend accepts `POOL N transfer height` with the same FP32 payload.
-After verifying the model pins, it maps the calibrated sequence score once.
+After verifying the model pins, PixVQA maps the calibrated sequence score once.
 The effective route is SDR or PQ. Rendered HLG uses PQ. A valid pool
 retains its original `raw`, `value`, sample trace and QCS. Each negotiated
 CVQA `SUMMARY` adds these fields, even if QCS is off.
@@ -412,56 +348,10 @@ or rendered HLG can differ from a file assessment. The estimate does
 not represent a viewer study of the submitted clip. SimpleVQA keeps its
 own native scale. Compare the models on matched inputs and intervals.
 
-### FIPC/3.4 temporal metrics
+### CAMBI
 
-The [3.4 fixture](../tests/fixtures/fipc34.golden) combines an immediate
-PSNR trace with delayed XPSNR. Check capabilities before sending the
-extension. Only builds with pinned libvmaf advertise `vmaf` and `cambi`
-in `metrics`. Of these two, only `vmaf` appears in `qcs`.
-The Python adapters have separate configured,
-loaded and accepted states. A model listed in `models` still has to pass
-runtime validation. The presence of `simplevqa` in `qcs` advertises the
-optional [window extension](#simplevqa).
-
-* Include `deferred=on` on a 3.4 frame or sequence request using VMAF,
-  XPSNR, SimpleVQA, ColorVideoVDP or HDR-ChipQA. Omit the field for earlier
-  layouts. XPSNR, SimpleVQA and HDR-ChipQA require a sequence.
-  For pooled-only SimpleVQA alone
-  use `qcs=off ranges=none`. Only request SimpleVQA QCS when using the
-  window extension.
-* During negotiation, a selected VMAF model produces one
-  `VMAF id model sha256 libvmaf commit zimg fps-num fps-den depth chroma
-  color-ref color-dist` record before `ACCEPT`. Match all metadata to
-  the job. A rejected model produces `SKIP` and leaves other scores intact.
-* A SimpleVQA request uses the existing `nr-sides` selection. Its
-  `LOADED` record uses `metric=simplevqa` and `backbone` in place of
-  `profile`. The same applies to an explicit `PRELOAD` before the first
-  job. `ACCEPT` adds `simple-sides=none|left|right|both` when requested.
-  Its `nr-sides` and `cvqa-step` describe CVQA alone. Each accepted
-  SimpleVQA side sends the negotiated union of crops on **every** pair,
-  even where CVQA skips a midpoint. With no per-side model due, send
-  just the paired crop or zero bytes.
-* Continue sending one pair per `ACK`. Immediate metrics and scheduled
-  CVQA scores still precede that acknowledgement. After `END`, read all
-  deferred paired results in accepted metric order. Each such metric
-  sends one `SCORE` or `ERROR` per original index in ascending order.
-  Match these indices to retained timing records. A bad cadence or meter
-  failure invalidates that metric's entire trace. The worker withholds
-  delayed scores on cancellation.
-* Sequence jobs then return paired, CAMBI and CVQA `SUMMARY` records in that order.
-  Without `simple-step`, expect one `POOLED id metric side samples value reason rss
-  allocated reserved` per accepted SimpleVQA side, left before right.
-  `samples` counts complete spatial intervals. A failed side has
-  `value=none` and a reason. A successful one has `reason=none`.
-  There is no per-frame SimpleVQA value, minimum, QCS or separate
-  `SUMMARY`. HDR-ChipQA results follow SimpleVQA. Finish with `DONE`.
-
-#### CAMBI
-
-Request `cambi` only when advertised in `READY metrics`. Use the same
-`nr-sides` and independent crops as CVQA in frame, buffer or capture mode.
-CAMBI needs neither `deferred=on` nor a clock. Each accepted region must
-be at least 216 × 216. Odd dimensions are valid.
+Use `nr-sides` and independent crops in any mode. CAMBI needs no clock.
+Each accepted region must be at least 216 × 216. Odd dimensions are valid.
 
 The worker scores limited-range luma on CPU with the pinned libvmaf
 extractor. BT.709 SDR uses BT.1886 at 8 bits for RGB24 or 10 for RGB48LE.
@@ -470,24 +360,16 @@ HLG uses the side's peak and system gamma to render RGB to PQ before
 forming luma. This conversion belongs to the worker. The [file CLI](CLI_USAGE.md#no-reference-cambi)
 still requires SDR or PQ input.
 
-* Before `ACCEPT`, expect a per-side `SKIP` for each rejection and one
-  `CAMBI id libvmaf commit zimg depth` record if either side is accepted.
-  `ACCEPT` adds `cambi-sides=none|left|right|both` when requested.
-  Accepted CAMBI follows paired metrics and precedes CVQA in `metrics`.
-* Send the negotiated region on every pair for each accepted side. Before
-  `ACK`, expect `SCORE id index metric side value source effective` or
-  `ERROR id index metric side reason`. The effective EOTF is `pq` or `bt1886`.
-* `SUMMARY` carries the arithmetic mean and numerical minimum. More banding
-  gives a higher score, so `worst-index` identifies the first **maximum**.
-  `qcs-reason=not-applicable` and `qcs`, `lower` and `upper` are `none`.
-  A CAMBI range is invalid. Other metrics keep their own QCS settings.
+The effective EOTF is `pq` or `bt1886`. The sequence summary reports
+the arithmetic mean and numerical minimum. More banding gives a higher
+score, so `worst-index` identifies the first maximum. CAMBI has no QCS.
 
-#### VMAF
+### VMAF
 
 The file CLI and frame worker share [automatic selection](../src/vmaf_auto.hpp).
 The worker requires a positive rational rate and exact **scoring** geometry.
-Defaults are 3H at 1920×1080 and 1.5H at 3840×2160. If `READY.modes`
-includes `vmaf-distance`, `BEGIN` can set `vmaf-distance=auto|1.5h|3h|5h`.
+Defaults are 3H at 1920×1080 and 1.5H at 3840×2160.
+Use `opt-vmaf-distance=auto|1.5h|3h|5h` to select a viewing distance.
 3H works at both sizes. 5H requires 1080p and 1.5H requires 2160p. An
 unsupported combination skips VMAF. The 2160p 3H models permit scores
 up to 110. Only
@@ -514,18 +396,16 @@ once. The sequence score is the libvmaf mean. The one-pair flush for
 `mode=frame` is a single-frame estimate. Motion features can change in
 a longer window. The default sequence QCS range is 70 to 100.
 
-#### ColorVideoVDP
+### ColorVideoVDP
 
-Check `READY.metrics` for `cvvdp`. The [Python adapter](../python/pixvqa_cvvdp/frame_ipc.py)
+The [Python adapter](../python/pixvqa_cvvdp/frame_ipc.py)
 loads the pinned ColorVideoVDP package in the configured `[cvvdp].python`
 or `[learned].python` interpreter. It checks the package version and VCS
 revision or the installer's `COLORVIDEOVDP_COMMIT` stamp. It accepts CPU,
-CUDA, auto and explicit experimental MPS selection. `PRELOAD metric=cvvdp` responds with `CVVDP` at
-`id=0 display=auto` or `SKIP`. Jobs receive `CVVDP id display device warm
-fallback revision rss allocated reserved` before `ACCEPT`.
+CUDA, auto and explicit experimental MPS selection. `MODEL` reports the
+resolved display and whether either input was rendered to PQ.
 
-`BEGIN` can specify `cvvdp-display`. Default `auto` is resolved from the
-two comparison pictures.
+The default `opt-cvvdp-display=auto` uses the two comparison pictures.
 
 | Display | Eligibility |
 |---|---|
@@ -543,24 +423,17 @@ The `SUMMARY` value is the official video JOD. `SCORE` values use the
 band and channel pooling. They support QCS (default 0 to 10) and the
 minimum. Use the pooled score for the overall comparison.
 
-#### HDR-ChipQA
+### HDR-ChipQA
 
-Check `READY.metrics` for `hdr-chipqa`. Use `nr-sides` and send each
-accepted side's negotiated union on every pair. `LOADED` uses `scaler`
-in place of `profile` and `checkpoint` identifies the SVR. `ACCEPT`
-includes `chip-sides=none|left|right|both`. Expect one `POOLED` per
-accepted side after the other sequence results. `samples` counts input
-pictures. A single sequence regression has no trace, minimum or QCS.
+The `MODEL` record includes scaler and SVR digests. Each side
+returns a single regression in `SUMMARY`, without a trace, minimum
+or QCS. Use `PRELOAD id=0 metric=hdr-chipqa device=cpu threads=0
+nr-sides=both` to warm both sides and compile the temporal kernel.
 
 The [adapter](../python/pixvqa_hdr_chipqa/frame_ipc.py) keeps a CPU extractor
 and an isolated regression process for each selected side. The default idle
 timeout is 300 seconds. Every job starts with empty frame history, including
-after a cancellation. `LOADED warm=yes` means all accepted sides were warm.
-
-If `READY.modes` includes `chipqa-preload`, the client can send
-`PRELOAD id=0 metric=hdr-chipqa device=cpu threads=0 nr-sides=both` before
-the first job. Use `left` or `right` to warm just one side. This also
-compiles the temporal kernel. Expect one `LOADED` or `SKIP` response.
+after a cancellation. `warm=yes` means all accepted sides were warm.
 
 The two sides share a CPU budget of up to eight logical processors by
 default. `threads=1` runs them serially. Each extractor uses at most eight
@@ -577,7 +450,7 @@ It receives limited BT.709 or BT.2020 4:2:0 at 8 bits for RGB24 and 10
 bits for RGB48LE. HLG retains the source transfer and is experimental.
 Raw regression scores can fall outside 0–100.
 
-#### XPSNR
+### XPSNR
 
 Use one `XpsnrMeter` per contiguous, fixed-rate job with reference on
 the left. The integer rate uses truncation. Rates below 1 fps are
@@ -587,7 +460,7 @@ RGB24 reuses the 8-bit 4:2:0 sample conversion. RGB48LE keeps co-sited
 YUV for the backend's signed history. The sequence score uses the
 meter's pooled distortion. Per-pair averages feed QCS at 30 to 50 dB.
 
-#### SimpleVQA
+### SimpleVQA
 
 Use the [learned installer](LEARNED_METRICS.md) and add a `[simplevqa]`
 section to the worker configuration. A typical setup looks like this.
@@ -609,22 +482,17 @@ The [stream adapter](../python/pixvqa_simplevqa/stream.py) consumes
 prepared SDR RGB8 directly. A prediction combines the 448×448 spatial
 input at a window start with a 32-picture SlowFast motion window.
 
-Workers listing `simplevqa` in the `READY qcs` list support the optional
-`simple-step` field for sequence requests with `deferred=on` and
-`simplevqa` selected. The field requests individual regression outputs
-even with `qcs=off`. Omitting the field preserves the original 3.4
-request and response, including the eight-interval minimum and `POOLED`.
+The default `opt-simplevqa-step=32` returns predictions for complete
+32-frame intervals. Individual predictions are available even with QCS off.
 
 | Request | Window schedule |
 |---|---|
-| `simple-step=32` | Frames 0–31, 32–63 and so on. Requires at least 32 pairs. Discard incomplete tails. Frame count alone determines eligibility. |
-| `simple-step=native` | One start per rounded-fps interval, with the original eight complete intervals required. Windows overlap below 32 fps. Above 32 fps the gap before the next start goes unused. The last window consumes any available tail, then repeats the last real picture if necessary. |
+| `opt-simplevqa-step=32` | Frames 0–31, 32–63 and so on. Requires at least 32 pairs. Discard incomplete tails. Frame count alone determines eligibility. |
+| `opt-simplevqa-step=native` | One start per rounded-fps interval, with the original eight complete intervals required. Windows overlap below 32 fps. Above 32 fps the gap before the next start goes unused. The last window consumes any available tail, then repeats the last real picture if necessary. |
 
-In either trace mode, `ACCEPT` also carries the resolved `simple-step`
-in frames (zero if neither side was accepted). After the other summaries,
-each accepted side in left-to-right order sends one
-`SCORE id index metric side value` per complete interval, then a standard
-`SUMMARY` extended with `rss allocated reserved`. Index is the zero-based
+The resolved step in `PLAN` is in frames. After `END` each accepted
+side sends one `SCORE` per complete interval followed by a `SUMMARY`
+with `rss allocated reserved`. The index is the zero-based window
 start. The number of records is the integer quotient of frame count and
 step. Value is the FP32 regression prediction directly before averaging.
 The summary uses the model's FP32 mean, `raw=none` and the earliest
@@ -723,7 +591,7 @@ To regenerate the shared TSV, run `python3 tests/hlg_reference.py --write`.
 ## CVQA-HDR-NR frame estimates
 
 Select `cvqa-hdr-nr` with `nr-sides=left`, `right` or `both` in a frame or sequence job.
-Use `mode=frame` for one estimate or [a sequence](#fipc33-sequences)
+Use `mode=frame` for one estimate or [a sequence](#sequence-summaries)
 for pooled results. Only learned metrics need Python.
 
 ### Setup
@@ -849,8 +717,8 @@ files under `share/pixvqa/model`. Run the VMAF tests from a build
 configured under `build/<name>` in the checkout so the uninstalled
 worker can locate the source models. Once installed, the worker finds
 them relative to its executable.
-The default portable build retains XPSNR and omits VMAF and CAMBI
-from `READY metrics`.
+The default portable build retains XPSNR and marks VMAF and CAMBI
+as `unavailable` in the catalog.
 
 ### Packaging a standalone worker
 

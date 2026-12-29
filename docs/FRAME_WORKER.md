@@ -21,9 +21,10 @@ The first pair is identical, so both frame scores are `inf`.
 ## Connect an application
 
 Start `bin/pixvqa --frame-ipc-worker` with binary stdin and stdout.
-Read the initial `READY` record for supported formats, metrics and models.
+Check `READY` for `minor=5`, formats and limits. Send `FIPC/3 DESCRIBE`
+and read through `ENDINFO` to list metrics, presets and their options.
 Keep stderr separate for diagnostics. See `docs/FRAME_IPC.md` in the
-matching PixVQA checkout for the FIPC/3.4 protocol.
+matching PixVQA checkout for the FIPC/3.5 protocol.
 
 Native metrics run on CPU without Python. Packages marked `no-vmaf`
 omit VMAF and CAMBI.

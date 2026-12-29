@@ -1,6 +1,6 @@
 #pragma once
 
-#include "pixvqa/fipc_sequence.hpp"
+#include "frame_contract.hpp"
 #include "pixvqa/qcs.hpp"
 
 #include <cmath>
@@ -56,7 +56,7 @@ class FrameSequence {
 
     bool agrees_with_pool(const std::string& value) const {
       if (raw.empty()) return false;
-      const double pooled = real(value);
+      const double pooled = fipc::real(value);
       // The adapter uses torch.mean in FP32. Check its result against
       // the submitted FP32 predictions, allowing for reduction order.
       double total = 0, magnitude = 0;
@@ -69,8 +69,8 @@ class FrameSequence {
     }
 
     void sample(uint64_t index, const fipc::Record& result) {
-      raw.push_back(static_cast<float>(real(result.get("raw"))));
-      add(index, real(result.get("value")));
+      raw.push_back(static_cast<float>(fipc::real(result.get("raw"))));
+      add(index, fipc::real(result.get("value")));
     }
   };
 
@@ -81,22 +81,11 @@ class FrameSequence {
     enabled_ = qcs == "on";
     rate_ = {begin.integer("fps-num", INT32_MAX), begin.integer("fps-den", INT32_MAX), begin.integer("tick-us", 1000000)};
     require(rate_.den && rate_.tick_us, "invalid clock");
-    const auto interval = real(begin.get("cvqa-interval"));
-    require(interval > 0, "invalid CVQA interval");
-    schedule.step = rate_.interval(interval);
-    if (begin.fields.count("mos-left-height") || begin.fields.count("mos-right-height")) {
-      require(std::find(selection.begin(), selection.end(), "cvqa-hdr-nr") != selection.end(), "MOS requires CVQA");
-      left_height_ = begin.integer("mos-left-height", INT32_MAX);
-      right_height_ = begin.integer("mos-right-height", INT32_MAX);
-      require(left_height_ && right_height_, "invalid MOS source height");
-    }
-    trace_simple = begin.fields.count("simple-step") != 0;
-    if (trace_simple) {
-      require(begin.fields.count("deferred") && std::find(selection.begin(), selection.end(), "simplevqa") != selection.end(),
-              "unexpected SimpleVQA schedule");
-      require(begin.get("simple-step") == "32" || begin.get("simple-step") == "native", "invalid SimpleVQA step");
-    }
-    simple = fipc::SimpleSchedule::make(rate_, trace_simple && begin.get("simple-step") == "32");
+    schedule.step = fipc::interval(rate_, fipc::real(begin.get("opt-cvqa-interval")));
+    left_height_ = begin.integer("left-height", INT32_MAX);
+    right_height_ = begin.integer("right-height", INT32_MAX);
+    require(left_height_ && right_height_, "invalid source height");
+    simple = fipc::SimpleSchedule::make(rate_, begin.get("opt-simplevqa-step") == "32");
     if (!rate_.num) cadence_ = "unknown-cadence";
     const auto& ranges = begin.get("ranges");
     if (ranges == "none") return;
@@ -107,9 +96,9 @@ class FrameSequence {
       const auto item = ranges.substr(start, end - start);
       const auto lo = item.find(':'), hi = item.rfind(':');
       const auto name = item.substr(0, lo);
-      require(lo != hi && fipc::supports_qcs(name, trace_simple) &&
+      require(lo != hi && fipc::supports_qcs(name) &&
               std::find(selection.begin(), selection.end(), name) != selection.end(), "invalid QCS metric");
-      const auto lower = real(item.substr(lo + 1, hi - lo - 1)), upper = real(item.substr(hi + 1));
+      const auto lower = fipc::real(item.substr(lo + 1, hi - lo - 1)), upper = fipc::real(item.substr(hi + 1));
       require(lower < upper && ranges_.emplace(name, fipc::Bounds{lower, upper}).second, "invalid QCS range");
       if (end == std::string::npos) break;
       start = end + 1;
@@ -156,11 +145,18 @@ class FrameSequence {
 
   Summary summary(const std::string& id, uint64_t frames, const Metric& m) const {
     const auto sampling = fipc::sampling(m.contract, schedule, simple);
-    const auto expected = sampling.count(frames);
+    const bool pooled = m.contract.reply == fipc::MetricContract::Pooled;
+    const auto expected = pooled ? 0 : sampling.count(frames);
     const uint64_t n = m.samples;
     fipc::require(n <= expected, "excess sequence scores");
     std::string reason = "none", value = "none";
-    if (m.contract.complete_pool()) {
+    if (pooled) {
+      if (!m.pool.failure.empty()) reason = m.pool.failure;
+      else {
+        fipc::require(frames >= sampling.minimum && !m.pool.value.empty(), "incomplete pooled score");
+        value = m.pool.value;
+      }
+    } else if (m.contract.complete_pool()) {
       if (!m.pool.failure.empty()) {
         fipc::require(!m.contract.complete_trace() || !n, "partial deferred trace");
         reason = m.pool.failure;
@@ -174,7 +170,7 @@ class FrameSequence {
     } else {
       reason = "no-valid-samples";
     }
-    const bool applicable = m.contract.supports_qcs(trace_simple);
+    const bool applicable = m.contract.has_qcs_range();
     const std::string why = !applicable ? "not-applicable" : !enabled_ ? "disabled" : reason != "none" ? reason :
                             !cadence_.empty() ? cadence_ : n < 2 ? "need-two-samples" : "none";
     std::vector<fipc::Field> fields{
@@ -189,18 +185,8 @@ class FrameSequence {
 
   fipc::Schedule schedule;
   fipc::SimpleSchedule simple;
-  bool trace_simple = false;
 
  private:
-  static double real(const std::string& text) {
-    double value;
-    std::istringstream input(text);
-    input.imbue(std::locale::classic());
-    input >> std::noskipws >> value;
-    fipc::require(input && input.eof() && std::isfinite(value), "invalid sequence number");
-    return value;
-  }
-
   std::deque<Metric> metrics_;
   uint64_t left_height_ = 0, right_height_ = 0;
   bool enabled_ = false;

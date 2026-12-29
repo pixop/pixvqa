@@ -31,19 +31,19 @@ class FrameModelTests(unittest.TestCase):
 
     def test_bad_config_reported_once_and_native_still_works(self):
         self.config.write_text("[learned]\nbogus_option = 'bad'\n", encoding="utf-8")
-        preload = b"FIPC/3 PRELOAD id=0 metric=cvqa-hdr-nr device=cpu threads=1\n"
+        preload = b"FIPC/3 PRELOAD id=0 metric=cvqa-hdr-nr device=cpu threads=1 nr-sides=both\n"
         data = preload + begin(size=8) + header(size=8) + self.a + self.b + end() + QUIT
         result = subprocess.run([BIN, "--frame-ipc-worker"], input=data, capture_output=True, check=True,
                                 env={**os.environ, "PIXVQA_LEARNED_CONFIG": str(self.config)}, timeout=5)
         self.assertEqual(result.stderr.count(b"unknown key learned.bogus_option"), 1, result.stderr)
         self.assertIn(b"reason=invalid-learned-config", result.stdout)
-        self.assertIn(b"metric=psnr value=", result.stdout)
+        self.assertIn(b"metric=psnr side=pair value=", result.stdout)
         self.assertIn(b"status=ok", result.stdout)
 
     def test_preload_reuse_swaps_and_sides(self):
         with Worker(self.config) as worker:
-            self.assertEqual(worker.ready["models"], METRIC)
-            self.assertEqual(worker.ready["loaded"], "none")
+            self.assertNotIn("unconfigured", worker.metrics[METRIC]["flags"])
+            self.assertIn("estimate", worker.metrics[METRIC]["flags"])
             preload = worker.preload()
             self.assertEqual((preload["warm"], preload["fallback"]), ("no", "none"))
             auto = worker.preload("auto")
@@ -51,10 +51,9 @@ class FrameModelTests(unittest.TestCase):
             for side in ("left", "right", "both"):
                 result = self.run_sdr(worker, sides=side)
                 self.assertEqual(result[0]["warm"], "yes")
-                self.assertEqual(result[1]["nr-sides"], side)
-                for key in ("left", "right"):
-                    expected = "0:0:8:8" if side in (key, "both") else "0:0:0:0"
-                    self.assertEqual(result[1][key + "-region"], expected)
+                self.assertEqual(next(r["next"] for r in result if r["op"] == "ACCEPT"), side)
+                self.assertEqual([r["side"] for r in result if r["op"] == "PLAN"],
+                                 ["left", "right"] if side == "both" else [side])
                 self.assertEqual(result[-1]["status"], "ok")
             result = worker.frame(8, 8, self.b, self.a, ("srgb", "srgb"), depth=8)
             self.assertEqual([r["side"] for r in result if r["op"] == "SCORE"], ["left", "right"])
@@ -67,14 +66,13 @@ class FrameModelTests(unittest.TestCase):
         with Worker(self.config) as worker:
             rects = ("0:1:4:5", "4:4:4:4")
             result = self.run_sdr(worker, metrics=METRIC+",psnr", rects=rects, roi="2:2:4:4")
-            self.assertEqual(result[1]["left-region"], "0:1:6:5")
-            self.assertEqual(result[1]["right-region"], "2:2:6:6")
-            self.assertEqual(result[2]["metric"], "psnr")
-            self.assertEqual([r["kind"] for r in result if "side" in r], ["single-frame"]*2)
+            self.assertEqual(next(r["next"] for r in result if r["op"] == "ACCEPT"), "both")
+            self.assertEqual([r["side"] for r in result if r["op"] == "PLAN"], ["pair", "left", "right"])
+            reference = next(r["value"] for r in result if r["op"] == "SCORE" and r["metric"] == "psnr")
             for i, data in enumerate((self.a, self.b)):
                 self.assertEqual((self.root / f"{i}.rgb").read_bytes(), crop(data, 8, 3, rects[i]))
             alone = self.run_sdr(worker, metrics="psnr,"+METRIC, rects=("0:0:0:0",)*2, roi="2:2:4:4")
-            self.assertEqual(next(r["value"] for r in alone if r["op"] == "SCORE"), result[2]["value"])
+            self.assertEqual(next(r["value"] for r in alone if r["op"] == "SCORE"), reference)
             partial = self.run_sdr(worker, metrics="psnr,"+METRIC, roi="0:0:0:0", rects=("0:0:0:0", rects[1]))
             self.assertEqual([r["reason"] for r in partial if r["op"] == "SKIP"],
                              ["no-overlapping-content", "no-visible-content"])
@@ -92,8 +90,8 @@ class FrameModelTests(unittest.TestCase):
                 expected = bytes((int(code)+128)//257 for r in block for code in r[-3:])
                 result = worker.frame(12, 1, hlg, pq, levels=(level, level), metrics="pu21-psnr,"+METRIC)
                 self.assertEqual(result[-1]["status"], "ok")
-                self.assertEqual([(r["source"], r["effective"]) for r in result if "source" in r],
-                                 [("hlg", "pq"), ("pq", "pq")])
+                self.assertEqual([(r["side"], r["effective"]) for r in result if r["op"] == "PLAN" and r["metric"] == METRIC],
+                                 [("left", "pq"), ("right", "pq")])
                 self.assertEqual((self.root / f"{i//6}.rgb").read_bytes(), expected, level)
                 self.assertEqual((self.root / f"{i//6+1}.rgb").read_bytes(), expected, level)
 
@@ -106,7 +104,7 @@ class FrameModelTests(unittest.TestCase):
             def process(metrics, rects):
                 reply = worker.frame(8, 8, a, b, ("hlg", "hlg"), metrics=metrics, rects=rects, roi=roi)
                 self.assertEqual(reply[-1]["status"], "ok")
-                return [r["value"] for r in reply if r["op"] == "SCORE" and "side" not in r]
+                return [r["value"] for r in reply if r["op"] == "SCORE" and r["side"] == "pair"]
 
             both = "pu21-psnr,psnr," + METRIC
             paired = process(both, (roi, roi))
@@ -161,13 +159,12 @@ class FrameModelTests(unittest.TestCase):
                                        (self.config, "cuda", "backend-start-failed")):
             with Worker(config) as worker:
                 result = self.run_sdr(worker, metrics="psnr,"+METRIC, device=device)
-                self.assertEqual(result[0]["reason"], reason)
-                self.assertEqual(result[1]["reason"], reason)
+                self.assertEqual([r["reason"] for r in result if r["op"] == "SKIP"], [reason, reason])
                 self.assertEqual(result[-3]["metric"], "psnr")
                 self.assertEqual(result[-1]["status"], "partial")
         (self.root / "NR_HDR_VQA.pth").unlink()
         with Worker(self.config) as worker:
-            self.assertEqual(worker.ready["models"], "none")
+            self.assertIn("unconfigured", worker.metrics[METRIC]["flags"])
             self.assertEqual(worker.preload()["reason"], "missing-checkpoint")
 
     def test_failed_backend_preserves_other_scores(self):
@@ -175,8 +172,8 @@ class FrameModelTests(unittest.TestCase):
                              ("crash", "backend-exited"), ("nan", "backend-exited")):
             with Worker(self.config, TEST_BACKEND=mode) as worker:
                 result = self.run_sdr(worker, metrics="psnr,"+METRIC)
-                self.assertEqual(next(r["reason"] for r in result if r.get("side") == "left"), reason)
-                self.assertEqual(next(r for r in result if r.get("metric") == "psnr")["op"], "SCORE")
+                self.assertEqual(next(r["reason"] for r in result if r.get("side") == "left" and "reason" in r), reason)
+                self.assertEqual(next(r["metric"] for r in result if r["op"] == "SCORE"), "psnr")
                 if mode == "oom":
                     self.assertEqual(result[-3]["side"], "right")
                     self.assertEqual(result[-3]["op"], "SCORE")
@@ -246,7 +243,9 @@ run(serve, "test", profile=True)
         with Worker(self.config) as worker:
             worker.job += 1
             worker.write(request(1, 8, 8, ("hlg", "pq")))
-            worker.read("LOADED")
+            worker.read("MODEL")
+            worker.read("PLAN")
+            worker.read("PLAN")
             worker.read("ACCEPT")
             worker.write(b"FIPC/3 CANCEL id=1\n")
             self.assertEqual(worker.read("DONE")["status"], "cancelled")
@@ -260,7 +259,7 @@ run(serve, "test", profile=True)
 
     def test_idle_eviction(self):
         with Worker(self.config, PIXVQA_FRAME_IDLE_SECONDS="1") as worker:
-            self.assertEqual(worker.preload()["op"], "LOADED")
+            self.assertEqual(worker.preload()["op"], "MODEL")
             time.sleep(1.3)
             self.assertEqual(self.run_sdr(worker)[0]["warm"], "no")
             self.assertEqual(len((self.root / "loads").read_text().splitlines()), 2)

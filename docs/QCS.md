@@ -35,7 +35,7 @@ VMAF uses one interval for every SDR and HDR model. PU21-PSNR uses the PSNR inte
 
 ## Interactive sequences
 
-The [frame worker](FRAME_IPC.md#fipc33-sequences) needs at least two
+The [frame worker](FRAME_IPC.md#sequence-summaries) needs at least two
 valid observations at regular intervals for QCS. Native metrics use
 one score per frame pair. CVQA-HDR-NR uses the calibrated midpoint score
 of each complete interval, calculated separately for each side.

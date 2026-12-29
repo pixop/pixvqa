@@ -10,7 +10,7 @@ PixVQA supports four optional Python-based video quality metrics. They are **not
 | `hdr-chipqa` (HDR-ChipQA) | No-reference, one score per video | SDR and PQ; experimental HLG; compressed or supported raw YUV420 |
 
 All four models also accept comparison frames through the
-[frame worker](FRAME_IPC.md#fipc34-temporal-metrics). See the individual
+[frame worker](FRAME_IPC.md#metric-behavior). See the individual
 sections there for display selection, sequence length and output units.
 
 PixVQA automatically reports an estimated MOS (1–5) for supported
@@ -66,7 +66,7 @@ selects the `macos` profile by default. This step only sets up the shared
 Python environment. Configure the model assets separately.
 
 On Apple Silicon, request experimental `device=mps` in the
-[frame worker](FRAME_IPC.md#fipc32-model-extension) for CVQA-HDR-NR,
+[frame worker](FRAME_IPC.md#models) for CVQA-HDR-NR,
 SimpleVQA or ColorVideoVDP. Use native arm64 Python and leave
 `PYTORCH_ENABLE_MPS_FALLBACK` unset or set it to `0`. The worker checks
 inference on MPS and reports a failure if it cannot run there.

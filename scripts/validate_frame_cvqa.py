@@ -66,7 +66,7 @@ def estimates(result):
     scores = {}
     for rec in result:
         if rec["op"] == "SCORE" and rec["metric"] == METRIC:
-            assert rec["kind"] == "single-frame" and not any("mos" in k for k in rec)
+            assert not any("mos" in k for k in rec)
             scores[rec["side"]] = float(rec["raw"]), float(rec["value"])
     return scores
 
@@ -147,15 +147,16 @@ def validate(args, folder):
         start = time.monotonic()
         model = worker.preload(args.device, args.threads)
         report["cold_seconds"] = time.monotonic()-start
-        if model["op"] != "LOADED":
+        if model["op"] != "MODEL":
             raise RuntimeError(model)
         check_device(model, args.device)
         report["model"] = model
 
         def run(a, b, transfers=("hlg", "pq"), **options):
             result = worker.frame(w, h, a, b, transfers, device=args.device, threads=args.threads, **options)
-            assert result[0].get("warm") == "yes", result
-            check_device(result[0], args.device)
+            info, = (r for r in result if r["op"] == "MODEL" and r["metric"] == METRIC)
+            assert info["warm"] == "yes", info
+            check_device(info, args.device)
             return estimates(result)
 
         for peak in (600, 1000, 4000):

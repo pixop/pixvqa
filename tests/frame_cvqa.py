@@ -48,6 +48,27 @@ def request(job, width, height, transfers, *, device="cpu", sides="both", metric
             f"nr-sides={sides}\n").encode()
 
 
+def regions(records, width, height, options, requested):
+    """Only send pixels covered by a paired plan or a requested independent side."""
+    full = f"0:0:{width}:{height}"
+    plans = {r["side"] for r in records if r["op"] == "PLAN"}
+    assert requested in ("none", "left", "right", "both")
+    roi = options.get("roi") or full
+    for side, region in zip(("left", "right"), options.get("rects") or (full, full)):
+        areas = [roi] if "pair" in plans else []
+        if requested in (side, "both"):
+            assert side in plans
+            areas.append(region)
+        if not areas:
+            yield "0:0:0:0"
+            continue
+        boxes = [list(map(int, area.split(":"))) for area in areas]
+        x, y = min(a[0] for a in boxes), min(a[1] for a in boxes)
+        w, h = max(a[0]+a[2] for a in boxes)-x, max(a[1]+a[3] for a in boxes)-y
+        assert w > 0 and h > 0 and x+w <= width and y+h <= height
+        yield f"{x}:{y}:{w}:{h}"
+
+
 class Worker:
     def __init__(self, config, *, binary=BIN, **options):
         self.p = subprocess.Popen([binary, "--frame-ipc-worker"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -59,7 +80,18 @@ class Worker:
 
     def __enter__(self):
         self.ready = self.read("READY")
-        assert self.ready["minor"] == "4"
+        assert self.ready["minor"] == "5"
+        self.metrics, self.options, self.presets = {}, {}, {}
+        self.write(b"FIPC/3 DESCRIBE\n")
+        while True:
+            row = self.read()
+            if row["op"] == "ENDINFO":
+                break
+            collection = {"METRIC": self.metrics, "OPTION": self.options, "PRESET": self.presets}[row["op"]]
+            assert row["name"] not in collection
+            collection[row["name"]] = row
+        self.available = {name for name, row in self.metrics.items() if "unavailable" not in row["flags"].split(",")}
+        self.qcs = {name for name, row in self.metrics.items() if row["lower"] != "none"}
         return self
 
     def __exit__(self, typ, *_):
@@ -93,7 +125,7 @@ class Worker:
         return record
 
     def preload(self, device="cpu", threads=4):
-        self.write(f"FIPC/3 PRELOAD id=0 metric={METRIC} device={device} threads={threads}\n".encode())
+        self.write(f"FIPC/3 PRELOAD id=0 metric={METRIC} device={device} threads={threads} nr-sides=both\n".encode())
         return self.read()
 
     def frame(self, width, height, left, right, transfers=("hlg", "pq"), **options):
@@ -107,8 +139,9 @@ class Worker:
                 break
             if reply["op"] == "ACCEPT":
                 step = 3 if options.get("depth") == 8 else 6
-                a = crop(left, width, step, reply["left-region"])
-                b = crop(right, width, step, reply["right-region"])
+                lrect, rrect = regions(replies, width, height, options, reply["next"])
+                a = crop(left, width, step, lrect)
+                b = crop(right, width, step, rrect)
                 control = header(job=self.job, size=1)
                 self.write(control.replace(b"left-bytes=3", f"left-bytes={len(a)}".encode())
                            .replace(b"right-bytes=3", f"right-bytes={len(b)}".encode()))

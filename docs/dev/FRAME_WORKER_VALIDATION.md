@@ -198,4 +198,4 @@ The verifier matches worker and model identity, indices, predictions,
 errors, pooling and QCS through `DONE`. Check source timestamps against
 the client clock separately. For CVQA calibration and FP32 pooling,
 add `--cvqa-profile /path/to/NR_HDR_VQA.npy` and run in the CVQA
-environment. The verifier checks the profile digest against `LOADED`.
+environment. The verifier checks the profile digest against `MODEL`.

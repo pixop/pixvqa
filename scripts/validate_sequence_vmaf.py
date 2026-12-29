@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Qualify FIPC/3.4 on identical YUV against PixVQA and its pinned libvmaf CLI.
+"""Qualify FIPC/3.5 on identical YUV against PixVQA and its pinned libvmaf CLI.
 
 Requires NumPy and a CPU build with the pinned HDR dependencies. When
 PIXVQA_BIN points at the worker-only package, set PIXVQA_FILE_BIN to a full
@@ -152,12 +152,12 @@ def check(worker, directory, height, fps, depth, hdr, count, peak, distance=None
                                origin=-1000000, vmaf_distance=distance, transfers=pair, levels=(levels, levels),
                                metrics="vmaf,pu21-psnr" if hdr else "vmaf,psnr")
             assert records[-1]["status"] == "ok", records
-            meta, = (r for r in records if r["op"] == "VMAF")
-            assert meta["model"] == stem and meta["sha256"] == digest
-            assert meta["color-ref"] == meta["color-dist"] == (COLOR if hdr else "unset")
-            assert meta["commit"].startswith("74f930d") and meta["libvmaf"] and meta["chroma"] == "420"
-            assert int(meta["depth"]) == (8 if depth == 8 else 10)
-            assert tuple(int(meta["fps-"+key]) for key in ("num", "den")) == fps
+            meta, = (r for r in records if r["op"] == "MODEL")
+            assert meta["text-id"] == stem and meta["hash-sha256"] == digest
+            assert meta["text-color-ref"] == meta["text-color-dist"] == (COLOR if hdr else "unset")
+            assert meta["text-commit"].startswith("74f930d") and meta["text-libvmaf"] and meta["text-chroma"] == "420"
+            assert int(meta["uint-depth"]) == (8 if depth == 8 else 10)
+            assert tuple(int(meta["uint-fps-"+key]) for key in ("num", "den")) == fps
             results = [r for r in records if r.get("metric") == "vmaf"]
             values = [float(r["value"]) for r in results if r["op"] == "SCORE"]
             summary = results[-1]

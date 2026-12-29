@@ -1,5 +1,6 @@
 #include "frame_ipc.hpp"
 
+#include "frame_catalog.hpp"
 #include "frame_model.hpp"
 #include "frame_metrics.hpp"
 #include "frame_sequence.hpp"
@@ -130,7 +131,7 @@ struct JobRequest {
   std::string unsupported;
   uint64_t count;
   int depth = 8, threads = 0;
-  bool temporal, deferred, valid_format;
+  bool temporal, valid_format;
   bool want_cvqa, want_simple, want_chip, want_cambi;
 
   bool includes(const std::string& side) const { return sides == "both" || sides == side; }
@@ -139,39 +140,35 @@ struct JobRequest {
   }
 };
 
-JobRequest parse_begin(const Record& begin) {
-  const bool extended = begin.fields.count("canvas") != 0;
-  const std::initializer_list<const char*> extra = {
-      "canvas", "roi", "left-active", "right-active", "left-nr", "right-nr",
-      "left-color", "right-color", "left-levels", "right-levels"};
+JobRequest parse_begin(Record& begin) {
   JobRequest job{};
-  Record envelope = begin;
-  const bool independent = envelope.fields.erase("nr-sides") != 0;
-  require(!independent || extended, "nr-sides requires a canvas");
-  job.temporal = begin.fields.count("qcs") != 0;
-  job.deferred = envelope.fields.erase("deferred") != 0;
   job.id = begin.get("id");
   job.device = parse_device(begin.get("device"));
   job.mode = begin.get("mode");
-  if (job.deferred)
-    require(extended && begin.get("deferred") == "on" && (job.temporal || job.mode == "frame"), "invalid deferred mode");
+  job.temporal = job.mode == "buffer" || job.mode == "capture";
   job.metrics = fipc::list(begin.get("metrics"));
-  if (envelope.fields.erase("cvvdp-display"))
-    require(job.deferred && job.selected("cvvdp"), "unexpected ColorVideoVDP display");
-  if (envelope.fields.erase("vmaf-distance"))
-    require(job.deferred && job.selected("vmaf"), "unexpected VMAF distance");
+  job.sides = begin.get("nr-sides");
+
+  // Metric options are isolated from the envelope. Reject unadvertised
+  // fields and options for metrics outside this request.
+  Record envelope = begin;
+  for (const auto& option : frame_options()) {
+    const auto key = "opt-" + option.name;
+    if (envelope.fields.erase(key)) {
+      require(job.selected(option.metric) && option.accepts(begin.get(key)), "invalid option " + option.name);
+    } else {
+      begin.fields.emplace(key, option.initial);
+    }
+  }
   if (job.temporal) {
-    envelope.fields.erase("simple-step");
-    envelope.fields.erase("mos-left-height");
-    envelope.fields.erase("mos-right-height");
-    require(independent && (job.mode == "buffer" || job.mode == "capture"), "invalid sequence mode");
-    for (const auto* key : {"qcs", "ranges", "tick-us", "cvqa-interval"})
+    for (const auto* key : {"qcs", "ranges", "tick-us", "left-height", "right-height"})
       require(envelope.fields.erase(key) == 1, "incomplete sequence settings");
   }
   envelope.check("BEGIN", {"id", "mode", "count", "metrics", "device", "threads", "width", "height",
                            "format", "left", "right", "left-trc", "right-trc", "reference", "timebase",
-                           "fps-num", "fps-den", "fps-confidence"},
-                 extended ? extra : std::initializer_list<const char*>{});
+                           "fps-num", "fps-den", "fps-confidence", "nr-sides", "canvas", "roi",
+                           "left-active", "right-active", "left-nr", "right-nr",
+                           "left-color", "right-color", "left-levels", "right-levels"});
   job.count = begin.integer("count", fipc::max_frames);
   require((job.mode == "frame" && job.count == 1) || job.mode == "stream" || job.mode == "buffer" || job.mode == "capture",
           "invalid mode/count");
@@ -183,35 +180,24 @@ JobRequest parse_begin(const Record& begin) {
   const int height = static_cast<int>(begin.integer("height", fipc::max_dimension));
   job.threads = static_cast<int>(begin.integer("threads", 256));
   const uint64_t pixels = static_cast<uint64_t>(width) * height;
-  require((pixels && pixels <= fipc::max_pixels) || (independent && !width && !height), "invalid frame size");
+  require((pixels && pixels <= fipc::max_pixels) || (!width && !height), "invalid frame size");
   job.rate = {begin.integer("fps-num", INT32_MAX), begin.integer("fps-den", INT32_MAX)};
   const auto& confidence = begin.get("fps-confidence");
   require(job.rate.den > 0 &&
               (job.rate.num ? (confidence == "exact" || confidence == "estimated") : confidence == "unknown"),
           "invalid cadence");
 
-  job.want_cvqa = independent && job.selected(cvqa);
-  job.want_simple = job.temporal && job.deferred && job.selected(simple);
-  job.want_chip = job.temporal && job.deferred && job.selected(chip);
-  job.want_cambi = independent && (job.temporal || job.mode == "frame") && job.selected(cambi);
-  if (independent) {
-    job.sides = begin.get("nr-sides");
-    if (job.want_cvqa || job.want_simple || job.want_chip || job.want_cambi)
-      require(job.sides == "left" || job.sides == "right" || job.sides == "both", "invalid nr-sides");
-    else
-      require(job.temporal && job.sides == "none", "unexpected nr-sides");
-  }
+  job.want_cvqa = job.selected(cvqa);
+  job.want_simple = job.temporal && job.selected(simple);
+  job.want_chip = job.temporal && job.selected(chip);
+  job.want_cambi = job.selected(cambi);
+  if (job.want_cvqa || job.selected(simple) || job.selected(chip) || job.want_cambi)
+    require(job.sides == "left" || job.sides == "right" || job.sides == "both", "invalid nr-sides");
+  else
+    require(job.sides == "none", "unexpected nr-sides");
 
   const auto& format = begin.get("format");
   job.valid_format = format == "rgb24" || format == "rgb48le";
-  if (!extended) {
-    // v3.0 specified only this SDR profile and carries no color metadata.
-    if (format != "rgb24" || begin.get("left-trc") != "sdr" || begin.get("right-trc") != "sdr")
-      job.unsupported = "requires-sdr-rgb24";
-    job.roi = {0, 0, width, height};
-    job.left.rgb_depth = job.right.rgb_depth = 8;
-    return job;
-  }
   const auto dimensions = components(begin.get("canvas"), 2);
   const fipc::Rect canvas{0, 0, int(fipc::number(dimensions[0], INT32_MAX)), int(fipc::number(dimensions[1], INT32_MAX))};
   job.roi = rectangle(begin.get("roi"));
@@ -227,11 +213,11 @@ JobRequest parse_begin(const Record& begin) {
 
 std::string rejection(const std::string& metric, const JobRequest& job) {
   const auto* contract = fipc::find_metric(metric);
-  if (!contract || (contract->deferred() && !job.deferred)) return "unsupported-metric";
-  if (contract->independent()) return contract->sequence_only() && job.deferred ? "requires-sequence" : "unsupported-metric";
+  if (!contract) return "unsupported-metric";
+  if (contract->sequence_only() && !job.temporal) return "requires-sequence";
   if (job.device == FrameDevice::Unsupported) return "unsupported-device";
   if (job.device != FrameDevice::Auto && job.device != FrameDevice::Cpu) {
-    const bool learned = job.want_cvqa || job.want_simple || job.want_chip || (job.deferred && job.selected("cvvdp"));
+    const bool learned = job.want_cvqa || job.want_simple || job.want_chip || job.selected("cvvdp");
     // VMAF and the native part of a mixed job always run on CPU.
     if (!learned && metric != "vmaf") return "unsupported-device";
   }
@@ -248,12 +234,10 @@ std::string rejection(const std::string& metric, const JobRequest& job) {
     return {};
   }
   if (metric == "xpsnr") {
-    if (!job.temporal) return "requires-sequence";
     if (job.depth == 8 && ((width % 2) || (height % 2))) return "requires-even-dimensions";
     return {};
   }
-  // Use the same READY geometry profile as the sender.
-  const bool similarity = std::string(contract->size_key) != "psnr";
+  const bool similarity = contract->scale == fipc::MetricContract::Similarity;
   if (job.depth == 8) {
     if ((width % 2) || (height % 2)) return "requires-even-dimensions";
     if (similarity && (width < 22 || height < 22)) return "requires-22x22";
@@ -270,23 +254,28 @@ std::string score_value(double value, const std::string& metric) {
   return fipc::decimal(value);
 }
 
-void loaded(const std::string& id, const Record& info, const std::string& metric = cvqa) {
-  const auto* asset = fipc::model_asset(metric);
-  send("LOADED", {{"id", id}, {"metric", metric}, {"device", info.get("device")}, {"warm", info.get("warm")},
-                  {"fallback", info.get("fallback")}, {"revision", info.get("revision")},
-                  {"checkpoint", info.get("checkpoint")}, {asset, info.get(asset)},
-                  {"rss", info.get("rss")}, {"allocated", info.get("allocated")}, {"reserved", info.get("reserved")}});
+void loaded(const std::string& id, const Record& info, const std::string& metric,
+            std::vector<fipc::Field> fields = {}) {
+  fields.emplace_back("id", id);
+  fields.emplace_back("metric", metric);
+  for (const auto* key : {"device", "warm", "fallback", "revision", "rss", "allocated", "reserved"})
+    fields.emplace_back(key, info.get(key));
+  if (const auto* asset = fipc::model_asset(metric)) {
+    fields.emplace_back(metric == chip ? "hash-svr-sha256" : "hash-checkpoint-sha256", info.get("checkpoint"));
+    fields.emplace_back("hash-" + std::string(asset) + "-sha256", info.get(asset));
+  }
+  send("MODEL", fields);
 }
 
 void preload(const Record& request, FrameModel& model) {
-  request.check("PRELOAD", {"id", "metric", "device", "threads"});
+  request.check("PRELOAD", {"id", "metric", "device", "threads", "nr-sides"});
   const auto& metric = request.get("metric");
-  require(request.get("id") == "0", "invalid preload");
+  const auto& sides = request.get("nr-sides");
+  require(request.get("id") == "0" && (fipc::contract(metric).independent()
+              ? sides == "both" || sides == "left" || sides == "right" : sides == "none"), "invalid preload");
   const auto info = model.activate(parse_device(request.get("device")), static_cast<int>(request.integer("threads", 256)));
   if (info.op == "ERROR") {
     send("SKIP", {{"id", "0"}, {"metric", metric}, {"reason", info.get("reason")}});
-  } else if (metric == "cvvdp") {
-    send("CVVDP", FrameTemporal::cvvdp_metadata("0", "auto", info));
   } else {
     loaded("0", info, metric);
   }
@@ -322,6 +311,88 @@ struct Input {
     return pixels + (area.y - current.y) * stride() + (area.x - current.x) * (picture.rgb_depth == 16 ? 6 : 3);
   }
 };
+
+// Only the coordinator knows why a metric is unavailable. Keep stable
+// reason codes for exports and supply a short hint for metric-specific cases.
+void skip(const JobRequest& job, const std::string& metric, const std::string& side,
+          const std::string& reason, const FrameSequence* sequence) {
+  static const std::map<std::string, std::string> hints = {
+      {"unsupported-transfer", "requires_SDR,_PQ_or_HLG"},
+      {"unsupported-sdr-matrix", "needs_a_valid_SDR_color_matrix"},
+      {"unsupported-sdr-primaries", "needs_valid_SDR_color_primaries"},
+      {"unknown-source-range-or-depth", "needs_a_known_source_range_and_bit_depth"},
+      {"requires-full-range-rgb-at-wire-depth", "requires_full-range_RGB"},
+      {"requires-rgb48le-for-hdr", "requires_16-bit_RGB_for_HDR"},
+      {"requires-bt2020-hdr", "requires_BT.2020_for_HDR"},
+      {"requires-bt709", "requires_BT.709_for_SDR"},
+      {"requires-sdr", "requires_SDR"},
+      {"requires-hdr-pair", "requires_two_HDR_inputs"},
+      {"different-sample-domains", "requires_matching_color_spaces"},
+      {"requires-even-dimensions", "requires_even_width_and_height"},
+      {"no-visible-content", "needs_a_visible_picture"},
+      {"no-overlapping-content", "needs_overlapping_pictures"},
+      {"extreme-aspect-ratio", "needs_a_less_extreme_aspect_ratio"},
+      {"nr-region-too-large", "needs_a_smaller_picture"},
+      {"missing-vmaf-model", "needs_a_valid_VMAF_model_in_PixVQA"},
+      {"invalid-vmaf-model", "needs_a_valid_VMAF_model_in_PixVQA"},
+      {"libvmaf-unavailable", "requires_PixVQA_with_libvmaf"},
+      {"vmaf-distance-for-resolution", "needs_3h_or_5h_at_1080p,_1.5h_or_3h_at_2160p"},
+      {"vmaf-needs-1080p-or-2160p", "requires_1920x1080_or_3840x2160"},
+      {"requires-11x11", "needs_at_least_11x11_pixels"},
+      {"requires-22x22", "needs_at_least_22x22_pixels"},
+      {"cvvdp-needs-16x16", "needs_at_least_16x16_pixels"},
+      {"incompatible-cvvdp-display", "cannot_use_this_display._Try_the_automatic_display"},
+      {"cambi-needs-216x216", "needs_at_least_216x216_pixels"},
+      {"chipqa-needs-52x52", "needs_at_least_52x52_pixels"},
+      {"need-five-frames", "needs_at_least_five_frames"},
+      {"need-32-frames", "needs_32_frames"},
+      {"need-eight-spatial-samples", "needs_eight_full_intervals"},
+  };
+  const auto it = hints.find(reason);
+  std::string hint = it == hints.end() ? "none" : it->second;
+  if (sequence && reason == "need-two-complete-intervals")
+    hint = "needs_" + to_string(sequence->schedule.step * fipc::contract(metric).side.minimum) + "_frames_at_this_sampling_interval";
+  const auto& a = job.left.active;
+  const auto& b = job.right.active;
+  const bool full = reason == "vmaf-needs-1080p-or-2160p" &&
+      vmaf_geometry(std::min(a.x + a.w, b.x + b.w) - std::max(a.x, b.x),
+                    std::min(a.y + a.h, b.y + b.h) - std::max(a.y, b.y));
+  send("SKIP", {{"id", job.id}, {"metric", metric}, {"side", side}, {"reason", reason},
+                {"hint", hint}, {"retry", full ? "full" : "none"}});
+}
+
+void plan(const JobRequest& job, const std::string& metric, const std::string& side,
+          const FrameSequence* sequence, const std::string& display = {}) {
+  using M = fipc::MetricContract;
+  const auto& m = fipc::contract(metric);
+  const auto& picture = side == "right" ? job.right : job.left;
+  const auto effective = m.effective(picture, display);
+  const bool experimental = m.side.experimental_transfer && effective == m.side.experimental_transfer;
+  const auto samples = sequence ? fipc::sampling(m, sequence->schedule, sequence->simple) : fipc::Sampling{1, 1};
+  const bool windows = m.reply == M::Windowed;
+  const bool midpoint = sequence && m.reply == M::Calibrated;
+  const auto strategy = windows ? (sequence->simple.fixed ? "fixed" : "native") :
+                        midpoint ? "interval" : m.reply == M::Pooled ? "sequence" : "frame";
+  std::string input = "rgb";
+  if (m.signal == M::SampleYuv || m.signal == M::TemporalYuv) {
+    input = job.depth == 8 ? "bt709-limited-420p8" :
+            std::string(picture.hdr() ? "bt2020nc" : "bt709") + "-limited-444p" + (m.signal == M::SampleYuv ? "16" : "10");
+    if (m.signal == M::TemporalYuv)
+      input += ":order-" + to_string(xpsnr_temporal_order(xpsnr_integer_rate(job.rate.num, job.rate.den)));
+  } else if (m.reply == M::Clamped) {
+    input = "bt2020-display-nits";
+  } else if (m.signal == M::Display420) {
+    input = std::string(picture.hdr() ? "bt2020nc-pq" : "bt709") + "-limited-420p" + to_string(depth_8_or_10(job.depth));
+  } else if (m.reply == M::Luma) {
+    input = "limited-luma" + to_string(depth_8_or_10(job.depth));
+  } else if (m.reply == M::Pooled) {
+    input = "signal-420";
+  }
+  send("PLAN", {{"id", job.id}, {"metric", metric}, {"side", side}, {"input", input}, {"effective", effective},
+                {"experimental", experimental ? "yes" : "no"}, {"sampling", strategy}, {"step", to_string(samples.step)},
+                {"offset", to_string(midpoint ? samples.step / 2 : 0)}, {"minimum", to_string(samples.minimum)},
+                {"window", windows ? to_string(fipc::simple_window) : "0"}});
+}
 
 struct CvqaSamples {
   FrameSequence::Metric* stats = nullptr;
@@ -373,7 +444,7 @@ struct ChipStream {
 
   void push(FrameChipqa& model, int threads);
   void finish(const FrameSequence& sequence, FrameChipqa& model, uint64_t count);
-  void report(const std::string& id, uint64_t count, bool& partial) const;
+  void report(const std::string& id, FrameSequence& sequence, uint64_t count, bool& partial) const;
 };
 
 // Each accepted operation lives for one side of one job. The worker processes
@@ -410,18 +481,19 @@ bool negotiate_cambi(const JobRequest& job, JobSide& left, JobSide& right, bool 
     }
     if (!reason.empty()) {
       side->banding.reset();
-      send("SKIP", {{"id", job.id}, {"metric", cambi}, {"side", input.side}, {"reason", reason}});
+      skip(job, cambi, input.side, reason, sequence);
       partial = true;
       continue;
     }
     if (!accepted) {
       auto& fields = side->banding->meter.metadata;
-      fields.insert(fields.begin(), {"id", job.id});
-      send("CAMBI", fields);
+      fields.insert(fields.begin(), {{"id", job.id}, {"metric", cambi}, {"device", "cpu"}});
+      send("MODEL", fields);
       accepted = true;
     }
     if (sequence) side->banding->stats = &sequence->accept(cambi, input.side);
     input.region = input.region.joined(p.nr);
+    plan(job, cambi, input.side, sequence);
   }
   return accepted;
 }
@@ -443,8 +515,6 @@ void CambiScores::score(const std::string& id, uint64_t index, const Input& inpu
     row.emplace_back("reason", "evaluation-failed");
     send("ERROR", row);
   } else {
-    row.emplace_back("source", p.transfer);
-    row.emplace_back("effective", fipc::contract(cambi).effective(p));
     send("SCORE", row);
   }
 }
@@ -477,9 +547,10 @@ bool negotiate_model(const JobRequest& job, const std::string& metric, JobSide& 
         if (sequence) samples.stats = &sequence->accept(cvqa, input.side);
       }
       input.region = input.region.joined(input.picture.nr);
+      plan(job, metric, input.side, sequence);
       accepted = true;
     } else {
-      send("SKIP", {{"id", job.id}, {"metric", metric}, {"side", input.side}, {"reason", reason}});
+      skip(job, metric, input.side, reason, sequence);
       partial = true;
     }
   }
@@ -538,7 +609,7 @@ void preload_chip(const Record& request, ChipWorkers& workers) {
   workers.idle();
 }
 
-bool negotiate_chip(const JobRequest& job, JobSide& left, JobSide& right, ChipWorkers& workers, bool& partial) {
+bool negotiate_chip(const JobRequest& job, JobSide& left, JobSide& right, ChipWorkers& workers, FrameSequence* sequence, bool& partial) {
   const auto prepare = [&](JobSide& side) {
     auto& input = side.input;
     if (!job.includes(input.side)) return std::string{};
@@ -561,16 +632,20 @@ bool negotiate_chip(const JobRequest& job, JobSide& left, JobSide& right, ChipWo
     if (stream && stream->result.op == "ERROR") reason = stream->result.get("reason");
     if (!reason.empty()) {
       stream.reset();
-      send("SKIP", {{"id", job.id}, {"metric", chip}, {"side", input.side}, {"reason", reason}});
+      skip(job, chip, input.side, reason, nullptr);
       partial = true;
     } else if (stream) {
       input.region = input.region.joined(input.picture.nr);
+      plan(job, chip, input.side, sequence);
       if (!info || stream->result.get("warm") == "no") info = &stream->result;
     }
   };
   accept(left, left_error);
   accept(right, right_error);
-  if (info) loaded(job.id, *info, chip);
+  if (info) {
+    const bool hlg = (left.extractor && job.left.transfer == "hlg") || (right.extractor && job.right.transfer == "hlg");
+    loaded(job.id, *info, chip, {{"bool-experimental-hlg", hlg ? "yes" : "no"}});
+  }
   return info != nullptr;
 }
 
@@ -590,14 +665,6 @@ void ChipStream::finish(const FrameSequence& sequence, FrameChipqa& model, uint6
   }
 }
 
-void ChipStream::report(const std::string& id, uint64_t count, bool& partial) const {
-  if (!failure.empty()) partial = true;
-  send("POOLED", {{"id", id}, {"metric", chip}, {"side", input.side}, {"samples", to_string(count)},
-                  {"value", failure.empty() ? result.get("value") : "none"},
-                  {"reason", failure.empty() ? "none" : failure},
-                  {"rss", failure.empty() ? result.get("rss") : "0"}, {"allocated", "0"}, {"reserved", "0"}});
-}
-
 void report_summary(const std::string& id, const FrameSequence& sequence, uint64_t count,
                     const FrameSequence::Metric& metric, bool& partial) {
   const auto summary = sequence.summary(id, count, metric);
@@ -605,52 +672,43 @@ void report_summary(const std::string& id, const FrameSequence& sequence, uint64
   send("SUMMARY", summary.fields);
 }
 
+void ChipStream::report(const std::string& id, FrameSequence& sequence, uint64_t count, bool& partial) const {
+  auto& metric = sequence.accept(chip, input.side);
+  metric.pool.failure = failure;
+  if (failure.empty()) metric.pool.value = result.get("value");
+  metric.pool.metadata = {{"rss", failure.empty() ? result.get("rss") : "0"}, {"allocated", "0"}, {"reserved", "0"}};
+  report_summary(id, sequence, count, metric, partial);
+}
+
 void SimpleStream::finish(const std::string& id, FrameSequence& sequence, FrameSimple& model,
                           const Input& input, uint64_t count, bool& partial) const {
-  std::string reason = failure.empty() ? sequence.simple_error(count) : failure;
+  auto& metric = sequence.accept(simple, input.side);
+  auto& reason = metric.pool.failure;
+  reason = failure.empty() ? sequence.simple_error(count) : failure;
   const auto windows = count / sequence.simple.step;
   Record result;
-  std::vector<float> logits;
   if (reason.empty()) {
-    if (sequence.trace_simple) {
-      logits.resize(windows);
-      result = model.trace(input.side, count, logits);
-    } else {
-      result = model.finish(input.side, count);
-    }
+    metric.raw.resize(windows);
+    result = model.trace(input.side, count, metric.raw);
     if (result.op == "ERROR") reason = result.get("reason");
+    else if (!metric.agrees_with_pool(result.get("value"))) reason = "pool-mismatch";
+    else metric.pool.value = result.get("value");
   }
-  if (!reason.empty()) partial = true;
-  const auto field = [&](const char* key) { return reason.empty() ? result.get(key) : "0"; };
-  if (sequence.trace_simple) {
-    auto& metric = sequence.accept(simple, input.side);
+  for (uint64_t i = 0; i < windows; ++i) {
+    const auto index = i * sequence.simple.step;
+    std::vector<fipc::Field> row{{"id", id}, {"index", to_string(index)}, {"metric", simple}, {"side", input.side}};
     if (reason.empty()) {
-      metric.raw = std::move(logits);
-      if (!metric.agrees_with_pool(result.get("value"))) reason = "pool-mismatch";
+      metric.add(index, metric.raw[i]);
+      row.emplace_back("value", fipc::decimal(metric.raw[i]));
+      send("SCORE", row);
+    } else {
+      row.emplace_back("reason", reason);
+      send("ERROR", row);
     }
-    if (reason.empty()) metric.pool.value = result.get("value");
-    else metric.pool.failure = reason;
-    for (uint64_t i = 0; i < windows; ++i) {
-      const auto index = i * sequence.simple.step;
-      std::vector<fipc::Field> row{{"id", id}, {"index", to_string(index)}, {"metric", simple}, {"side", input.side}};
-      if (reason.empty()) {
-        metric.add(index, metric.raw[i]);
-        row.emplace_back("value", fipc::decimal(metric.raw[i]));
-        send("SCORE", row);
-      } else {
-        row.emplace_back("reason", reason);
-        send("ERROR", row);
-      }
-    }
-    for (const auto* key : {"rss", "allocated", "reserved"}) metric.pool.metadata.emplace_back(key, field(key));
-    report_summary(id, sequence, count, metric, partial);
-    return;
   }
-  send("POOLED", {{"id", id}, {"metric", simple}, {"side", input.side},
-                  {"samples", to_string(windows)},
-                  {"value", reason.empty() ? result.get("value") : "none"},
-                  {"reason", reason.empty() ? "none" : reason},
-                  {"rss", field("rss")}, {"allocated", field("allocated")}, {"reserved", field("reserved")}});
+  for (const auto* key : {"rss", "allocated", "reserved"})
+    metric.pool.metadata.emplace_back(key, reason.empty() ? result.get(key) : "0");
+  report_summary(id, sequence, count, metric, partial);
 }
 
 void CvqaSamples::estimate(const std::string& id, uint64_t position, FrameCvqa& model, int threads,
@@ -668,8 +726,6 @@ void CvqaSamples::estimate(const std::string& id, uint64_t position, FrameCvqa& 
   }
   if (stats) stats->sample(position, result);
   send("SCORE", {{"id", id}, {"index", index}, {"metric", cvqa}, {"side", input.side},
-                 {"kind", stats ? "sample" : "single-frame"},
-                 {"source", p.transfer}, {"effective", fipc::contract(cvqa).effective(p)},
                  {"raw", result.get("raw")}, {"value", result.get("value")},
                  {"rss", result.get("rss")}, {"allocated", result.get("allocated")}, {"reserved", result.get("reserved")}});
 }
@@ -710,7 +766,7 @@ struct PairedMetric {
 
 // Stop-and-wait gives the reader a strict bound of one outstanding pair.
 // All conversion and kernel buffers are owned by this job, never by the next.
-void serve_job(const Record& begin, FrameCvqa& model, FrameSimple& spatial, FrameCvvdp& perceptual,
+void serve_job(Record& begin, FrameCvqa& model, FrameSimple& spatial, FrameCvvdp& perceptual,
                ChipWorkers& chips) {
   const auto job = parse_begin(begin);
   const auto& id = job.id;
@@ -731,19 +787,30 @@ void serve_job(const Record& begin, FrameCvqa& model, FrameSimple& spatial, Fram
       temporal = std::make_unique<FrameTemporal>();
       auto& meter = *temporal;
       if (metric == "cvvdp") {
-        display = fipc::cvvdp_display(job.left, job.right, begin.fields.count("cvvdp-display") ? begin.get("cvvdp-display") : "auto");
+        display = fipc::cvvdp_display(job.left, job.right, begin.get("opt-cvvdp-display"));
         reason = display.empty() ? "incompatible-cvvdp-display" : meter.start_cvvdp(perceptual, begin, job.device, display, job.depth, threads);
-        if (reason.empty()) send("CVVDP", meter.metadata);
-        else display.clear();
+        if (reason.empty()) {
+          const bool pq = fipc::cvvdp_renders_pq(display);
+          loaded(id, meter.model_info, metric, {{"text-display", display},
+              {"bool-hlg-to-pq-ref", pq && job.left.transfer == "hlg" ? "yes" : "no"},
+              {"bool-hlg-to-pq-dist", pq && job.right.transfer == "hlg" ? "yes" : "no"}});
+        } else display.clear();
       } else {
         reason = meter.start(metric, begin, job.roi.w, job.roi.h, job.depth, job.left.hdr(), threads);
-        if (reason.empty() && !meter.metadata.empty()) send("VMAF", meter.metadata);
+        if (reason.empty() && !meter.metadata.empty()) send("MODEL", meter.metadata);
       }
     }
     if (reason.empty()) {
+      plan(job, metric, "pair", sequence, display);
       comparisons.push_back({metric, std::move(temporal), sequence ? &sequence->accept(metric) : nullptr});
     } else {
-      send("SKIP", {{"id", id}, {"metric", metric}, {"reason", reason}});
+      const auto* spec = fipc::find_metric(metric);
+      if (spec && spec->independent()) {
+        for (const auto* side : {"left", "right"})
+          if (job.includes(side)) skip(job, metric, side, reason, sequence);
+      } else {
+        skip(job, metric, "pair", reason, sequence);
+      }
       partial = true;
     }
   }
@@ -759,7 +826,7 @@ void serve_job(const Record& begin, FrameCvqa& model, FrameSimple& spatial, Fram
   const bool streaming = job.want_simple && negotiate_model(job, simple, left, right, partial, sequence, [&] {
     return spatial.start(job.device, threads, sequence->simple.step, sequence->simple.fixed);
   });
-  const bool chip_stream = job.want_chip && negotiate_chip(job, left, right, chips, partial);
+  const bool chip_stream = job.want_chip && negotiate_chip(job, left, right, chips, sequence, partial);
   if (native.empty() && !banding && !nr && !streaming && !chip_stream) {
     send("DONE", {{"id", id}, {"count", "0"}, {"span-us", "0"}, {"status", "unavailable"}});
     return;
@@ -773,29 +840,19 @@ void serve_job(const Record& begin, FrameCvqa& model, FrameSimple& spatial, Fram
   auto& rhs = right.input;
   const bool dense = left.every_frame() || right.every_frame();
   std::vector<uint8_t> rgb(lhs.bytes(lhs.region)), other(nr || dense ? rhs.bytes(rhs.region) : 0);
-  if (!job.sides.empty()) {
-    auto accepted = native;
-    if (banding) accepted.push_back(cambi);
-    if (nr) accepted.push_back(cvqa);
-    if (streaming) accepted.push_back(simple);
-    if (chip_stream) accepted.push_back(chip);
-    const auto sides = [](const auto& a, const auto& b) {
-      return a ? (b ? "both" : "left") : (b ? "right" : "none");
-    };
-    std::vector<fipc::Field> plan{{"id", id}, {"metrics", fipc::join(accepted)}, {"device", native.empty() && !banding ? "none" : "cpu"},
-                                 {fipc::contract(cvqa).side.key, sides(left.samples, right.samples)},
-                                 {"left-region", lhs.region.str()}, {"right-region", rhs.region.str()}};
-    if (sequence) plan.emplace_back("cvqa-step", nr ? to_string(sequence->schedule.step) : "0");
-    if (job.want_simple) {
-      if (sequence->trace_simple) plan.emplace_back("simple-step", streaming ? to_string(sequence->simple.step) : "0");
-      plan.emplace_back(fipc::contract(simple).side.key, sides(left.motion, right.motion));
-    }
-    if (job.want_cambi) plan.emplace_back(fipc::contract(cambi).side.key, sides(left.banding, right.banding));
-    if (job.want_chip) plan.emplace_back(fipc::contract(chip).side.key, sides(left.extractor, right.extractor));
-    send("ACCEPT", plan);
-  } else {
-    send("ACCEPT", {{"id", id}, {"metrics", fipc::join(native)}, {"device", "cpu"}});
-  }
+  // Advertise the independent crops for the next pair on the existing
+  // stop-and-wait reply. A paired crop is always needed for active comparisons.
+  bool sample = false;
+  const auto next_input = [&](uint64_t index) {
+    if (count && index == count) return "none";
+    sample = nr && (!sequence || sequence->schedule.midpoint(index, count));
+    const bool a = left.every_frame() || (sample && left.samples);
+    const bool b = right.every_frame() || (sample && right.samples);
+    lhs.current = a ? lhs.region : paired;
+    rhs.current = b ? rhs.region : paired;
+    return a ? (b ? "both" : "left") : (b ? "right" : "none");
+  };
+  send("ACCEPT", {{"id", id}, {"next", next_input(0)}});
   uint64_t next = 0;
   int64_t first_pts = INT64_MIN, last_pts = INT64_MIN;
   std::string span = "0";
@@ -824,12 +881,12 @@ void serve_job(const Record& begin, FrameCvqa& model, FrameSimple& spatial, Fram
         }
         for (uint64_t at = 0; at < next; ++at) {
           if (!meter.error.empty()) {
-            send("ERROR", {{"id", id}, {"index", to_string(at)}, {"metric", metric}, {"reason", meter.error}});
+            send("ERROR", {{"id", id}, {"index", to_string(at)}, {"metric", metric}, {"side", "pair"}, {"reason", meter.error}});
             continue;
           }
           const double value = meter.score(at);
           if (comparison.stats) comparison.stats->add(at, value);
-          send("SCORE", {{"id", id}, {"index", to_string(at)}, {"metric", metric}, {"value", score_value(value, metric)}});
+          send("SCORE", {{"id", id}, {"index", to_string(at)}, {"metric", metric}, {"side", "pair"}, {"value", score_value(value, metric)}});
         }
       }
       if (sequence) {
@@ -842,7 +899,7 @@ void serve_job(const Record& begin, FrameCvqa& model, FrameSimple& spatial, Fram
           chips.run(left.extractor.get(), right.extractor.get(), threads,
                     [&](ChipStream& stream, FrameChipqa& worker, int) { stream.finish(*sequence, worker, next); });
           for (auto* side : {&left, &right})
-            if (side->extractor) side->extractor->report(id, next, partial);
+            if (side->extractor) side->extractor->report(id, *sequence, next, partial);
         }
       }
       send("DONE", {{"id", id}, {"count", to_string(next)}, {"span-us", span}, {"status", partial ? "partial" : "ok"}});
@@ -851,9 +908,6 @@ void serve_job(const Record& begin, FrameCvqa& model, FrameSimple& spatial, Fram
     request.check("FRAME", {"id", "index", "pts", "duration", "left-pts", "right-pts", "left-key", "right-key",
                             "left-bytes", "right-bytes"});
     require(request.integer("index") == next && next < (count ? count : fipc::max_frames), "unexpected frame index");
-    const bool sample = nr && (!sequence || sequence->schedule.midpoint(next, count));
-    lhs.current = sample || left.every_frame() ? lhs.region : paired;
-    rhs.current = sample || right.every_frame() ? rhs.region : paired;
     require(request.integer("left-bytes") == lhs.bytes(lhs.current) &&
             request.integer("right-bytes") == rhs.bytes(rhs.current), "bad payload length");
     timestamp(request.get("left-pts"));
@@ -872,7 +926,6 @@ void serve_job(const Record& begin, FrameCvqa& model, FrameSimple& spatial, Fram
       require(elapsed <= UINT64_MAX - duration, "comparison span overflow");
       span = to_string(elapsed + duration);
     }
-    // Only CVQA can omit pictures between midpoints.
     // Keep the negotiated scratch space across sparse frames. Resizing
     // from zero would clear an entire 4K payload before each read.
     lhs.read(rgb);
@@ -895,13 +948,13 @@ void serve_job(const Record& begin, FrameCvqa& model, FrameSimple& spatial, Fram
       } catch (const std::exception& e) {
         partial = true;
         std::fprintf(stderr, "pixvqa: %s: %s\n", metric.c_str(), e.what());
-        send("ERROR", {{"id", id}, {"index", index}, {"metric", metric}, {"reason", "evaluation-failed"}});
+        send("ERROR", {{"id", id}, {"index", index}, {"metric", metric}, {"side", "pair"}, {"reason", "evaluation-failed"}});
         continue;
       }
       if (fipc::contract(metric).reply == fipc::MetricContract::Clamped) {
-        send("SCORE", {{"id", id}, {"index", index}, {"metric", metric}, {"value", value}, {"clamp", scorer->clamp()}});
+        send("SCORE", {{"id", id}, {"index", index}, {"metric", metric}, {"side", "pair"}, {"value", value}, {"clamp", scorer->clamp()}});
       } else {
-        send("SCORE", {{"id", id}, {"index", index}, {"metric", metric}, {"value", value}});
+        send("SCORE", {{"id", id}, {"index", index}, {"metric", metric}, {"side", "pair"}, {"value", value}});
       }
     }
     if (left.banding)
@@ -927,7 +980,7 @@ void serve_job(const Record& begin, FrameCvqa& model, FrameSimple& spatial, Fram
         if (side->samples) side->samples->estimate(id, at, model, threads, side->input, partial);
       if (!sequence) model.idle();
     }
-    send("ACK", {{"id", id}, {"index", index}});
+    send("ACK", {{"id", id}, {"index", index}, {"next", next_input(next + 1)}});
     ++next;
   }
 }
@@ -952,28 +1005,21 @@ int run_frame_worker(const char* version, const char* build) {
     if (spatial.configured()) configured.push_back(simple);
     if (perceptual.configured()) configured.push_back("cvvdp");
     if (chips.left.configured()) configured.push_back(chip);
-    std::vector<std::string> available, eligible;
-    for (const auto& metric : fipc::metric_contracts()) {
-#ifndef PIXVQA_HAS_VMAF
-      if (std::string(metric.name) == "vmaf" || cambi == metric.name) continue;
-#endif
-      available.emplace_back(metric.name);
-      if (metric.has_qcs_range()) eligible.emplace_back(metric.name);
-    }
-    send("READY", {{"minor", "4"}, {"version", version}, {"build", build}, {"formats", "rgb24,rgb48le"},
-                   {"modes", "frame,stream,buffer,capture,cvqa-mos,vmaf-distance,chipqa-preload"}, {"max-side", to_string(fipc::max_dimension)},
+    send("READY", {{"minor", fipc::minor_version}, {"version", version}, {"build", build}, {"formats", "rgb24,rgb48le"},
+                   {"modes", "frame,stream,buffer,capture"}, {"max-side", to_string(fipc::max_dimension)},
                    {"max-bytes", to_string(fipc::max_frame_bytes)}, {"max-frames", to_string(fipc::max_frames)},
-                   {"devices", "cpu"}, {"metrics", fipc::join(available)},
-                   {"models", configured.empty() ? "none" : fipc::join(configured)}, {"loaded", "none"}, {"qcs", fipc::join(eligible)},
-                   {"transfer", "sdr,pq,hlg"}, {"alignment", "2"}, {"min-psnr", "2"}, {"min-ssim", "22"}, {"min-msssim", "22"},
-                   {"max-pixels", to_string(fipc::max_pixels)}, {"alignment48", "1"}, {"min48-psnr", "1"},
-                   {"min48-ssim", "11"}, {"min48-msssim", "11"}});
+                   {"max-pixels", to_string(fipc::max_pixels)}});
     Record request;
     uint64_t previous_id = 0;
     while (receive(request)) {
       if (request.op == "QUIT") {
         request.check("QUIT", {});
         return 0;
+      }
+      if (request.op == "DESCRIBE") {
+        request.check("DESCRIBE", {});
+        describe_catalog(configured, send);
+        continue;
       }
       if (request.op == "PRELOAD") {
         require(previous_id == 0, "preload after job");

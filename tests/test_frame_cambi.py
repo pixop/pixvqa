@@ -66,9 +66,9 @@ def rows(records, op, side):
 class Cambi(unittest.TestCase):
     def test_capability(self):
         with Worker("none") as w:
-            metrics = w.ready["metrics"].split(",")
+            metrics = w.available
             self.assertEqual("vmaf" in metrics, "cambi" in metrics)
-            self.assertNotIn("cambi", w.ready["qcs"].split(","))
+            self.assertNotIn("cambi", w.qcs)
             if "cambi" not in metrics:
                 r = w.frame(W, H, b"", b"", metrics="cambi", sides="left")
                 self.assertEqual(r[0]["reason"], "libvmaf-unavailable")
@@ -82,7 +82,7 @@ class Cambi(unittest.TestCase):
         stack = ExitStack()
         self.addCleanup(stack.close)
         w = stack.enter_context(Worker("none"))
-        if "cambi" not in w.ready["metrics"].split(","):
+        if "cambi" not in w.available:
             self.skipTest("build without pinned libvmaf")
         return w
 
@@ -102,11 +102,11 @@ class Cambi(unittest.TestCase):
                 r = sequence(w, W, H, 4, lambda i, side: (source if side == "left" else pq)[i],
                              mode=mode, fps=(0, 1), **options)
                 self.assertEqual(r[-1]["status"], "ok")
-                self.assertEqual(r[0]["depth"], "10")
-                for side, trc in (("left", "hlg"), ("right", "pq")):
+                self.assertEqual(r[0]["uint-depth"], "10")
+                for side in ("left", "right"):
                     s, = rows(r, "SUMMARY", side)
                     trace = rows(r, "SCORE", side)
-                    self.assertTrue(all((t["source"], t["effective"]) == (trc, "pq") for t in trace))
+                    self.assertEqual(rows(r, "PLAN", side)[0]["effective"], "pq")
                     scores = [float(t["value"]) for t in trace]
                     self.assertEqual(len(scores), 4)
                     self.assertGreater(max(scores)-min(scores), 1)
@@ -134,8 +134,8 @@ class Cambi(unittest.TestCase):
         self.assertEqual(r[-1]["status"], "partial")
         self.assertEqual(rows(r, "SKIP", "left")[0]["reason"], "cambi-needs-216x216")
         plan, = [item for item in r if item["op"] == "ACCEPT"]
-        self.assertEqual((plan["left-region"], plan["right-region"], plan["cambi-sides"]),
-                         ("0:0:0:0", "3:1:317:243", "right"))
+        self.assertEqual(plan["next"], "right")
+        self.assertEqual([s["side"] for s in r if s["op"] == "PLAN"], ["right"])
         expected = rows(r, "SCORE", "right")[0]["value"]
         options.update(sides="right", metrics="pu21-psnr,cambi", roi="5:2:340:238")
         for cancel in (1, None):
@@ -148,7 +148,7 @@ class Cambi(unittest.TestCase):
 
     def test_cvqa_midpoints_do_not_subsample_cambi(self):
         with tempfile.TemporaryDirectory() as tmp, Worker(mock_config(tmp)) as w:
-            if "cambi" not in w.ready["metrics"].split(","):
+            if "cambi" not in w.available:
                 self.skipTest("build without pinned libvmaf")
             pixels = packed(ramp(1))
             for mode in ("buffer", "capture"):
@@ -168,8 +168,8 @@ class Cambi(unittest.TestCase):
                          sides="left", transfers=("bt709", "bt709"), depth=depth, qcs="off")
             self.assertEqual(r[-1]["status"], "ok")
             trace = rows(r, "SCORE", "left")
-            self.assertEqual(r[0]["depth"], "8" if depth == 8 else "10")
-            self.assertEqual([x["effective"] for x in trace], ["bt1886"]*3)
+            self.assertEqual(r[0]["uint-depth"], "8" if depth == 8 else "10")
+            self.assertEqual(next(x for x in r if x["op"] == "PLAN")["effective"], "bt1886")
             if os.environ.get("PIXVQA_FRAME_WORKER_ONLY") != "ON":
                 with tempfile.TemporaryDirectory() as tmp:
                     expected = standalone(tmp, ramps, False, depth)

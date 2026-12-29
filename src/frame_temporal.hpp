@@ -3,7 +3,7 @@
 #include "frame_metrics.hpp"
 #include "frame_model.hpp"
 #include "pixvqa/cpu_dispatch.hpp"
-#include "pixvqa/fipc_sequence.hpp"
+#include "frame_contract.hpp"
 #include "pixvqa/xpsnr.hpp"
 #include "vmaf_auto.hpp"
 
@@ -35,19 +35,20 @@ class FrameTemporal {
       }
       if (!vmaf_geometry(width, height)) return "vmaf-needs-1080p-or-2160p";
 #ifdef PIXVQA_HAS_VMAF
-      const auto& distance = begin.fields.find("vmaf-distance");
-      const auto model = resolve_auto_vmaf_model(hdr, width, height, num, den,
-                                                 distance == begin.fields.end() ? "auto" : distance->second);
+      const auto model = resolve_auto_vmaf_model(hdr, width, height, num, den, begin.get("opt-vmaf-distance"));
       if (!model.error.empty()) return model.error;
       const std::string color = hdr ? vmaf_hdr_color : "";
       vmaf_.start(fmt, model.path, threads, color, color);
       const auto& m = vmaf_.meta();
       if (m.model_id != model.id) return "invalid-vmaf-model";
-      metadata = {{"id", begin.get("id")}, {"model", m.model_id}, {"sha256", m.model_sha256},
-                  {"libvmaf", m.libvmaf_version}, {"commit", m.libvmaf_commit}, {"zimg", m.zimg_version},
-                  {"fps-num", std::to_string(num)}, {"fps-den", std::to_string(den)},
-                  {"depth", std::to_string(fmt.bit_depth)}, {"chroma", "420"},
-                  {"color-ref", m.color_ref}, {"color-dist", m.color_dist}};
+      metadata = {{"id", begin.get("id")}, {"metric", name}, {"device", "cpu"},
+                  {"text-id", m.model_id}, {"hash-sha256", m.model_sha256},
+                  {"text-libvmaf", m.libvmaf_version}, {"text-commit", m.libvmaf_commit}, {"text-zimg", m.zimg_version},
+                  {"uint-fps-num", std::to_string(num)}, {"uint-fps-den", std::to_string(den)},
+                  {"uint-depth", std::to_string(fmt.bit_depth)}, {"text-chroma", "420"},
+                  {"text-color-ref", m.color_ref}, {"text-color-dist", m.color_dist},
+                  {"bool-hlg-to-pq-ref", begin.get("left-trc") == "hlg" ? "yes" : "no"},
+                  {"bool-hlg-to-pq-dist", begin.get("right-trc") == "hlg" ? "yes" : "no"}};
       return {};
 #else
       (void)hdr;
@@ -59,19 +60,12 @@ class FrameTemporal {
     }
   }
 
-  static std::vector<fipc::Field> cvvdp_metadata(const std::string& id, const std::string& display, const fipc::Record& info) {
-    std::vector<fipc::Field> fields = {{"id", id}, {"display", display}};
-    for (const auto* key : {"device", "fallback", "warm", "revision", "rss", "allocated", "reserved"})
-      fields.emplace_back(key, info.get(key));
-    return fields;
-  }
-
   std::string start_cvvdp(FrameCvvdp& model, const fipc::Record& begin, FrameDevice device,
                           const std::string& display, int depth, int threads) {
     auto info = model.start(begin, device, display, depth, threads);
     if (info.op == "ERROR") return info.get("reason");
     cvvdp_ = &model;
-    metadata = cvvdp_metadata(begin.get("id"), display, info);
+    model_info = std::move(info);
     return {};
   }
 
@@ -139,6 +133,7 @@ class FrameTemporal {
   }
 
   std::vector<fipc::Field> metadata;
+  fipc::Record model_info;
   std::string error;
   double pooled = 0;
 

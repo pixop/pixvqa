@@ -1,22 +1,26 @@
+#include "frame_catalog.hpp"
 #include "frame_sequence.hpp"
 #include "pixvqa/metric_inputs.hpp"
 
 static void test_metric_contracts() {
   using fipc::contract;
   using fipc::require;
+  fipc::Catalog catalog;
+  pixvqa::describe_catalog({}, [&](const std::string& op, const std::vector<fipc::Field>& fields) {
+    auto line = fipc::encode(op, fields);
+    line.pop_back();
+    require(catalog.add(fipc::parse(line)) == (op != "ENDINFO"), "catalog framing");
+  });
+  require(catalog.presets.at("nr").sdr.size() == 2 && catalog.presets.at("nr").hdr.size() == 1, "preset domains");
+  require(catalog.options.at("simplevqa-step").initial == "32" && !catalog.options.at("cvqa-interval").accepts("0"), "options");
   for (const auto& metric : fipc::metric_contracts()) {
     require(fipc::find_metric(metric.name) == &metric, "duplicate metric");
-    require(metric.independent() == (metric.side.key != nullptr), "incomplete side negotiation");
-    require(metric.side.minimum > 0, "missing sample minimum");
-    if (metric.input == fipc::MetricContract::Pair) {
-      const std::string key = metric.size_key;
-      require(key == "psnr" || key == "ssim" || key == "msssim", "unknown READY geometry profile");
-    }
-    require(metric.label && *metric.label, "missing display name");
-    if (metric.preload.minor) {
-      require(metric.side.asset || metric.signal == fipc::MetricContract::DisplayRgb, "missing preload reply");
-      require(!metric.preload.per_side || metric.independent(), "paired model requested individual sides");
-    }
+    const auto& advertised = catalog.metrics.at(metric.name);
+    require(advertised.independent() == metric.independent(), "wrong input scope");
+    require(advertised.preload() == (metric.preload != fipc::MetricContract::None), "wrong preload capability");
+    require(advertised.qcs == metric.qcs && advertised.label == metric.label, "wrong reporting rules");
+    require(metric.side.minimum && advertised.minimum == metric.minimum() && advertised.maximum == metric.maximum(),
+            "wrong score bounds");
     require((metric.reply == fipc::MetricContract::Clamped) == fipc::pu21(metric.name), "wrong clamp layout");
     require(!metric.accepts(NAN) && !metric.accepts(INFINITY), "nonfinite numeric score");
   }
@@ -43,13 +47,13 @@ static void test_metric_contracts() {
   require(frames.count(65) == 65 && frames.minimum == 5, "pooled frame count");
   require(windows.count(65) == 2 && windows.minimum == 1, "window count");
   require(samples.count(65) == 2 && samples.minimum == 2, "calibrated sample count");
-  require(!fipc::find_metric("unknown") && !fipc::supports_qcs("unknown", true), "unknown metric");
+  require(!fipc::find_metric("unknown") && !fipc::supports_qcs("unknown"), "unknown metric");
   require(contract("psnr").allows_perfect() && !contract("psnr").accepts(-1) &&
           contract("pu21-psnr").accepts(-1), "PSNR domains");
   require(!contract("ssim").accepts(1.01) && !contract("cvvdp").accepts(10.01), "score limits");
   require(contract("vmaf").accepts(105) && contract("simplevqa").accepts(0.9), "QCS bounds clipped a score");
   require(contract("cambi").lower_is_better() && !contract("cambi").accepts(-1) &&
-          !fipc::supports_qcs("cambi", true), "banding semantics");
+          !fipc::supports_qcs("cambi"), "banding semantics");
 }
 
 // Deliberately link without a model or transport. Formatting a finalized
@@ -58,7 +62,8 @@ int main() {
   test_metric_contracts();
 
   const fipc::Record begin{"BEGIN", {{"qcs", "on"}, {"ranges", "none"}, {"fps-num", "30"},
-                                     {"fps-den", "1"}, {"tick-us", "1"}, {"cvqa-interval", "1"}}};
+                                     {"fps-den", "1"}, {"tick-us", "1"}, {"opt-cvqa-interval", "1"},
+                                     {"opt-simplevqa-step", "32"}, {"left-height", "1080"}, {"right-height", "1080"}}};
   pixvqa::FrameSequence sequence(begin, {"cvqa-hdr-nr"});
   auto& metric = sequence.accept("cvqa-hdr-nr", "left");
   // Register another metric before using the first accumulator.

@@ -89,11 +89,13 @@ def validate(args, folder):
                                mos_heights=(h, h), ranges=f"{METRIC}:{lower}:{upper}")
             if records[-1]["status"] != "ok":
                 raise RuntimeError(records[:3] + records[-3:])
-            check_device(records[0], args.device)
+            info, = (r for r in records if r["op"] == "MODEL" and r["metric"] == METRIC)
+            check_device(info, args.device)
             for side in sides:
                 samples = [r for r in records if r["op"] == "SCORE" and r["side"] == side]
                 assert [int(r["index"]) for r in samples] == indices
-                assert all(r["source"] == trc and r["effective"] == "pq" for r in samples)
+                side_plan, = (r for r in records if r["op"] == "PLAN" and r["side"] == side)
+                assert side_plan["effective"] == "pq"
                 summary, = (r for r in records if r["op"] == "SUMMARY" and r["side"] == side)
                 assert int(summary["samples"]) == len(indices) and summary["excluded"] == "0"
                 trace = dict(raw=[float(r["raw"]) for r in samples],

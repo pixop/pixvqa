@@ -68,21 +68,18 @@ while line := source.readline():
         entries = data.setdefault(side, [])
         assert int(index) == len(entries)
         entries.append(rgb[0])
-    elif op in (b"FINISH", b"TRACE"):
+    elif op == b"TRACE":
         side, count = fields
         frames = data.pop(side)
         assert len(frames) == int(count)
-        if op == b"TRACE":
-            values = [1 + (v % 8)/2 for v in frames[:len(frames)//step*step:step]]
-            for offset in range(0, len(values), 64):
-                batch = values[offset:offset+64]
-                fields = ",".join(map(str, batch))
-                if os.environ.get("BAD_TRACE") == "nonfinite": fields = "nan"
-                if os.environ.get("BAD_TRACE") == "offset": offset += 1
-                print(f"FIPC/3 LOGITS offset={offset} values={fields}", flush=True)
-            result = sum(values) / len(values) + (1 if os.environ.get("BAD_TRACE") == "mean" else 0)
-        else:
-            result = sum(frames[::step])
+        values = [1 + (v % 8)/2 for v in frames[:len(frames)//step*step:step]]
+        for offset in range(0, len(values), 64):
+            batch = values[offset:offset+64]
+            fields = ",".join(map(str, batch))
+            if os.environ.get("BAD_TRACE") == "nonfinite": fields = "nan"
+            if os.environ.get("BAD_TRACE") == "offset": offset += 1
+            print(f"FIPC/3 LOGITS offset={offset} values={fields}", flush=True)
+        result = sum(values) / len(values) + (1 if os.environ.get("BAD_TRACE") == "mean" else 0)
         print(f"FIPC/3 VALUE value={result} " + mem, flush=True)
         continue
     else:
@@ -126,7 +123,7 @@ class Simple(unittest.TestCase):
                 worker.job = 1
                 worker.write(begin_sequence(1, 12, 12, 0, mode="capture", fps=(25, 1),
                                             transfers=("bt709", "bt709"), metrics="cvqa-hdr-nr,simplevqa"))
-                for op in ("LOADED", "LOADED", "ACCEPT"):
+                for op in ("MODEL", "PLAN", "PLAN", "MODEL", "PLAN", "PLAN", "ACCEPT"):
                     worker.read(op)
                 stat = Path(f"/proc/{worker.p.pid}/stat")
                 if sys.platform == "linux" and stat.exists():
@@ -189,9 +186,9 @@ class Simple(unittest.TestCase):
                     for n in (32, 64, 81):
                         r = sequence(w, 12, 12, n, image, mode=mode, **dict(opts, fps=(fps, 1)))
                         self.assertEqual(r[-1]["status"], "ok")
-                        self.assertEqual(r[1]["simple-step"], "32")
+                        self.assertEqual(r[1]["step"], "32")
                         for side, base in (("left", 1.5), ("right", 3)):
-                            rows = [s for s in r if s.get("side") == side]
+                            rows = [s for s in r if s.get("side") == side and s["op"] != "PLAN"]
                             self.assertEqual([int(s["index"]) for s in rows[:-1]], list(range(0, n//32*32, 32)))
                             self.assertEqual([float(s["value"]) for s in rows], [base]*(1+n//32))
                             self.assertEqual(rows[-1]["worst-index"], "0")
@@ -223,8 +220,8 @@ class Simple(unittest.TestCase):
     def test_native_trace_and_failures(self):
         with Worker(self.config) as w:
             r = sequence(w, 12, 12, 25*9+1, image, **dict(self.opts, fps=(25, 1), simple_step="native", qcs="on"))
-            self.assertEqual(r[1]["simple-step"], "25")
-            left = [s for s in r if s.get("side") == "left"]
+            self.assertEqual(r[1]["step"], "25")
+            left = [s for s in r if s.get("side") == "left" and s["op"] != "PLAN"]
             values = [1 + ((i + 1) % 8)/2 for i in range(0, 25*9, 25)]
             self.assertEqual([float(s["value"]) for s in left[:-1]], values)
             self.assertEqual(float(left[-1]["value"]), sum(values)/len(values))
@@ -243,17 +240,18 @@ class Simple(unittest.TestCase):
 
     def test_scheduling_and_cancel(self):
         with Worker(self.config) as w:
-            self.assertIn("simplevqa", w.ready["qcs"].split(","))
-            r = sequence(w, 12, 12, 191, image, **self.opts)
+            self.assertIn("simplevqa", w.qcs)
+            native = dict(self.opts, simple_step="native")
+            r = sequence(w, 12, 12, 191, image, **native)
             self.assertEqual(r[-1]["status"], "unavailable")
             self.assertEqual([s["reason"] for s in r[:-1]], ["need-eight-spatial-samples"]*2)
             self.assertFalse((self.root/"simple-loads").exists())
-            r = sequence(w, 12, 12, 191, image, mode="capture", **self.opts)
+            r = sequence(w, 12, 12, 191, image, mode="capture", **native)
             self.assertEqual(r[-1]["status"], "partial")
-            self.assertEqual([s["reason"] for s in r[-3:-1]], ["need-eight-spatial-samples"]*2)
-            r = sequence(w, 12, 12, 192, image, mode="capture", cancel=105, **self.opts)
+            self.assertEqual([s["reason"] for s in r if s["op"] == "SUMMARY"], ["need-eight-spatial-samples"]*2)
+            r = sequence(w, 12, 12, 192, image, mode="capture", cancel=105, **native)
             self.assertEqual(r[-1]["status"], "cancelled")
-            self.assertFalse(any(s["op"] == "POOLED" for s in r))
+            self.assertFalse(any(s["op"] == "SUMMARY" for s in r))
 
             # Discard both the completed window and the unfinished one.
             opts = dict(self.opts, simple_step=32, qcs="on", sides="right")
@@ -267,15 +265,15 @@ class Simple(unittest.TestCase):
 
             for mode in ("buffer", "capture"):
                 for n in (8, 9):
-                    r = sequence(w, 12, 12, n*24, image, mode=mode, **self.opts)
+                    r = sequence(w, 12, 12, n*24, image, mode=mode, **native)
                     self.assertEqual(r[0]["warm"], "yes")
                     self.assertEqual(r[-1]["status"], "ok")
-                    self.assertFalse(any(s["op"] in ("SUMMARY", "SCORE") for s in r))
-                    for s, base in zip(r[-3:-1], (1, 4)):
-                        self.assertEqual(s["op"], "POOLED")
+                    summaries = [s for s in r if s["op"] == "SUMMARY"]
+                    self.assertEqual(len(summaries), 2)
+                    for s, base in zip(summaries, (1.5, 3)):
                         self.assertEqual(int(s["samples"]), n)
-                        self.assertNotIn("qcs", s)
-                        self.assertEqual(float(s["value"]), sum(range(base, n*24, 24)))
+                        self.assertEqual(s["qcs-reason"], "disabled")
+                        self.assertEqual(float(s["value"]), base)
         self.assertEqual(len((self.root/"simple-loads").read_text().splitlines()), 1)
 
     def test_mixed_domains_and_ranges(self):
@@ -289,31 +287,31 @@ class Simple(unittest.TestCase):
             self.assertEqual(r[-1]["status"], "partial")
             self.assertIn(("right", "requires-sdr"), [(s.get("side"), s.get("reason")) for s in r])
             self.assertEqual(r[-2]["side"], "left")
-            self.assertEqual(float(r[-2]["value"]), sum(range(14, 46, 4)))
+            self.assertEqual(float(r[-2]["value"]), 4.0)
             r = sequence(w, 12, 12, 32, image, transfers=("bt709", "bt709"), sides="right",
                          roi="2:2:6:6", ranges="psnr:20:65", **args)
             self.assertEqual(r[-1]["status"], "ok")
             self.assertEqual([(s["metric"], s["side"]) for s in r if s["op"] == "SUMMARY"],
-                             [("psnr", "pair"), ("cvqa-hdr-nr", "right")])
+                             [("psnr", "pair"), ("cvqa-hdr-nr", "right"), ("simplevqa", "right")])
             self.assertEqual(r[-2]["side"], "right")
-            self.assertEqual(float(r[-2]["value"]), sum(range(30, 62, 4)))
+            self.assertEqual(float(r[-2]["value"]), 4.0)
 
     def test_partial_failure_and_bad_clock(self):
         with Worker(self.config, FAIL_LEFT="yes") as w:
-            r = sequence(w, 12, 12, 192, image, **self.opts)
+            r = sequence(w, 12, 12, 192, image, simple_step="native", **self.opts)
             self.assertEqual(r[-1]["status"], "partial")
-            self.assertEqual(r[-3]["reason"], "out-of-memory")
+            self.assertEqual(next(x for x in r if x["op"] == "SUMMARY")["reason"], "out-of-memory")
             self.assertEqual(r[-2]["reason"], "none")
             trace = sequence(w, 12, 12, 64, image, **dict(self.opts, simple_step=32, qcs="on"))
             self.assertEqual(trace[-1]["status"], "partial")
-            left = [s for s in trace if s.get("side") == "left"]
+            left = [s for s in trace if s.get("side") == "left" and s["op"] != "PLAN"]
             self.assertEqual([s["op"] for s in left], ["ERROR", "ERROR", "SUMMARY"])
             self.assertEqual(left[-1]["reason"], "out-of-memory")
-            right = [s for s in trace if s.get("side") == "right"]
+            right = [s for s in trace if s.get("side") == "right" and s["op"] != "PLAN"]
             self.assertEqual([s["op"] for s in right], ["SCORE", "SCORE", "SUMMARY"])
             self.assertEqual(float(right[-1]["qcs"]), qcs([3, 3], 1, 5))
             pts = [round(i*2000000/49) + (1000 if i == 150 else 0) for i in range(192)]
-            r = sequence(w, 12, 12, 192, image, timestamps=pts, sides="right", **self.opts)
+            r = sequence(w, 12, 12, 192, image, timestamps=pts, sides="right", simple_step="native", **self.opts)
             self.assertEqual(r[-2]["reason"], "irregular-cadence")
             self.assertEqual(r[-2]["value"], "none")
 

@@ -1,7 +1,7 @@
 #include "frame_model.hpp"
 
 #include "pixvqa/cpu_dispatch.hpp"
-#include "pixvqa/fipc_sequence.hpp"
+#include "frame_contract.hpp"
 #include "pixvqa/hdr.hpp"
 #include "pixvqa/thread_pool.hpp"
 #include "resources.hpp"
@@ -445,10 +445,6 @@ Record FrameSimple::start(FrameDevice device, int threads, uint64_t step, bool f
 Record FrameSimple::append(const std::string& side, uint64_t index, const uint8_t* src, size_t stride,
                            const fipc::Picture& p, int threads, const std::vector<uint8_t>* rendered) {
   return send_rgb("RGB " + side + " " + to_string(index) + " ", src, stride, p, threads, rendered);
-}
-
-Record FrameSimple::finish(const std::string& side, uint64_t count) {
-  return request_value("FINISH " + side + " " + to_string(count) + "\n");
 }
 
 Record FrameSimple::trace(const std::string& side, uint64_t count, std::vector<float>& logits) {

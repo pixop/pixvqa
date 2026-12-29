@@ -73,7 +73,6 @@ class FrameSimple final : public FrameModel {
   fipc::Record start(FrameDevice device, int threads, uint64_t step, bool fixed);
   fipc::Record append(const std::string& side, uint64_t index, const uint8_t* src, size_t stride,
                        const fipc::Picture& picture, int threads, const std::vector<uint8_t>* rendered);
-  fipc::Record finish(const std::string& side, uint64_t count);
   fipc::Record trace(const std::string& side, uint64_t count, std::vector<float>& logits);
 };
 

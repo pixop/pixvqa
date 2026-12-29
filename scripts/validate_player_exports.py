@@ -50,7 +50,7 @@ def read_replies(lines):
         record = dict(field.split("=", 1) for field in fields)
         if op == "READY":
             ready = record
-        else:
+        elif "id" in record:
             jobs[int(record["id"])].append((op, record))
     return ready, jobs
 
@@ -58,21 +58,23 @@ def read_replies(lines):
 def read_report(path):
     if path.suffix == ".json":
         report = json.loads(path.read_text(encoding="utf-8"))
-        check(report["schema_version"], 1, "JSON schema")
+        check(report["schema_version"], 2, "JSON schema")
         return report
     check(path.suffix, ".csv", "file type")
-    out = {"worker": {}, "job": {}, "models": {}, "inputs": {},
+    out = {"worker": {}, "job": {}, "models": {}, "inputs": {}, "sampling": {},
            "timeline": [], "samples": [], "summaries": []}
     with path.open(encoding="utf-8", newline="") as stream:
         for row in csv.DictReader(stream, strict=True):
-            check(row["schema_version"], "1", "CSV schema")
+            check(row["schema_version"], "2", "CSV schema")
             kind = row["record"]
             if kind in ("pair", "sample", "summary"):
                 table = {"pair": "timeline", "sample": "samples", "summary": "summaries"}[kind]
                 out[table].append({k: v or None for k, v in row.items()})
-            elif kind in ("job", "worker", "input", "model"):
+            elif kind in ("job", "worker", "input", "model", "sampling"):
                 if kind == "input":
                     fields = out["inputs"].setdefault(row["side"], {})
+                elif kind == "sampling":
+                    fields = out["sampling"].setdefault(row["metric"], {})
                 elif kind == "model":
                     fields = out["models"].setdefault(row["metric"], {})
                 else:
@@ -95,18 +97,13 @@ def score(row, record):
     check(row["reason"], None if reason == "none" else reason, "reason")
 
 
-def validate_mos(row, record, report, ready):
+def validate_mos(row, record, report):
     """Match the wire reply and re-evaluate the *pooled* CVQA score."""
     for key in ("estimated_mos", "mos_height", "mos_method", "mos_version", "mos_reason"):
         actual = row.get(key)
         expected = record.get(key.replace("_", "-"))
         if expected == "none":
             expected = None
-        # Older reports lack these columns entirely. A current client can
-        # still explain the missing estimate when paired with an old worker.
-        if (key == "mos_reason" and key in row and record["metric"] == "cvqa-hdr-nr" and
-                "qcs-reason" in record and "cvqa-mos" not in ready["modes"].split(",")):
-            expected = "worker-unsupported"
         if key in ("estimated_mos", "mos_height"):
             actual, expected = number(actual), number(expected)
         check(actual, expected, key)
@@ -132,7 +129,8 @@ def validate(report, ready, jobs):
     job = report["job"]
     replies = jobs[int(job["job_id"])]
     worker = report["worker"]
-    check(worker["protocol"], "FIPC/3." + ready["minor"], "worker protocol")
+    check(ready["minor"], "5", "worker minor")
+    check(worker["protocol"], "FIPC/3.5", "worker protocol")
     for key in ("version", "build"):
         check(worker[key], ready[key], key)
     if not replies or replies[-1][0] != "DONE":
@@ -163,40 +161,33 @@ def validate(report, ready, jobs):
     check(len(samples), len(report["samples"]), "unique samples")
     traces = defaultdict(list)
     qcs_count = 0
+    plans = {}
     for op, r in replies:
-        if op == "VMAF":
-            model = report["models"]["vmaf"]
-            for field in ("model", "sha256", "libvmaf", "commit", "zimg", "depth", "chroma",
-                          "color-ref", "color-dist"):
-                name = "id" if field == "model" else field.replace("-", "_")
-                check(str(model[name]), r[field], field)
-            for field in ("fps-num", "fps-den"):
-                check(str(job[field.replace("-", "_")]), r[field], field)
-        elif op == "CAMBI":
-            model = report["models"]["cambi"]
-            for field in ("libvmaf", "commit", "zimg", "depth"):
-                check(str(model[field]), r[field], field)
-            check((model["device"], model["range"]), ("cpu", "limited"), "CAMBI input")
-            check(str(model["lower_is_better"]).lower(), "true", "CAMBI direction")
-        elif op == "CVVDP":
-            model = report["models"]["cvvdp"]
-            for field in ("revision", "device", "fallback", "display"):
-                check(model[field], r[field], field)
-        elif op == "LOADED":
+        if op == "MODEL":
             model = report["models"][r["metric"]]
-            if r["metric"] == "hdr-chipqa":
-                for field in ("revision", "device"):
-                    check(model[field], r[field], field)
-                if "warm" in model:
-                    check(str(model["warm"]).lower(), "true" if r["warm"] == "yes" else "false", "HDR-ChipQA reuse")
-                check(model["svr_sha256"], r["checkpoint"], "SVR")
-                check(model["scaler_sha256"], r["scaler"], "scaler")
-                continue
-            for field in ("revision", "device", "fallback"):
-                check(model[field], r[field], field)
-            asset = "backbone" if r["metric"] == "simplevqa" else "profile"
-            for field in ("checkpoint", asset):
-                check(model[field + "_sha256"], r[field], field)
+            for field, value in r.items():
+                if field in ("metric", "id", "rss", "allocated", "reserved"):
+                    continue
+                tag, sep, name = field.partition("-")
+                name = name.replace("-", "_") if sep else field
+                if tag in ("bool", "warm"):
+                    check(str(model[name]).lower(), "true" if value == "yes" else "false", field)
+                elif tag == "real":
+                    check(float(model[name]), float(value), field)
+                else:
+                    check(str(model[name]), value, field)
+        elif op == "PLAN":
+            plans[key(r)] = r
+            row = summaries[key(r)]
+            check(row["effective_transfer"], r["effective"], "effective transfer")
+            check(row["input"], r["input"], "metric input")
+            check(str(row["experimental"]).lower(), "true" if r["experimental"] == "yes" else "false", "experimental")
+            if job["mode"] != "frame":
+                schedule = report["sampling"][r["metric"]]
+                check(schedule["strategy"], r["sampling"], "sampling strategy")
+                for name in ("step", "minimum", "offset", "window"):
+                    check(int(schedule[name] or 0), int(r[name]), name)
+                check((int(schedule["intervals"]), int(schedule["tail_frames"])), divmod(count, int(r["step"])), "intervals")
         elif op in ("SCORE", "ERROR"):
             index = int(r["index"])
             row = samples.pop((key(r), index))
@@ -204,44 +195,38 @@ def validate(report, ready, jobs):
             pair = report["timeline"][index]
             for field in ("index", "pts_us", "left_pts_us", "right_pts_us", "left_key", "right_key"):
                 check(row[field], pair[field], field)
-            if "source" in r:
-                check(report["inputs"][r["side"]]["transfer"], r["source"], "source transfer")
-                check(row["effective_transfer"], r["effective"], "effective transfer")
+            check(row["effective_transfer"], plans[key(r)]["effective"], "sample transfer")
             if op == "SCORE":
                 value = math.inf if row["status"] == "positive-infinity" else float(row["value"])
                 traces[key(r)].append((index, value))
             if job["mode"] == "frame":
                 summary = summaries.pop(key(r))
                 score(summary, r)
-                validate_mos(summary, r, report, ready)
+                validate_mos(summary, r, report)
                 check((summary["qcs"], summary["minimum"]), (None, None), "frame-only fields")
-        elif op in ("SUMMARY", "POOLED", "SKIP"):
+        elif op in ("SUMMARY", "SKIP"):
             row = summaries.pop(key(r))
             score(row, r)
-            validate_mos(row, r, report, ready)
+            validate_mos(row, r, report)
             if op == "SKIP":
                 continue
-            if op == "POOLED":
-                if r["metric"] == "hdr-chipqa":
-                    check(count, int(r["samples"]), "HDR-ChipQA input frames")
-                else:
-                    check(int(row["spatial_samples"]), int(r["samples"]), "spatial samples")
-                check(row["kind"], "pooled-only", "pooled kind")
+            if row["kind"] == "pooled-only":
+                check((int(r["samples"]), int(r["excluded"])), (0, 0), "pooled trace counts")
                 check((row["qcs"], row["minimum"]), (None, None), "pooled-only fields")
+                check(r["qcs-reason"], "not-applicable", "pooled QCS")
                 continue
             trace = traces[key(r)]
             if r["metric"] == "simplevqa":
                 check(row["kind"], "window", "SimpleVQA kind")
                 check(row["pooling"], "mean-fp32", "SimpleVQA pooling")
-                check(int(job["simplevqa_window"]), 32, "SimpleVQA motion window")
-                sampling = job["simplevqa_sampling"]
+                schedule = report["sampling"][r["metric"]]
+                check(int(schedule["window"]), 32, "SimpleVQA motion window")
+                sampling = schedule["strategy"]
                 if sampling not in ("fixed", "native"):
                     raise ValueError(f"unknown SimpleVQA schedule {sampling}")
                 step = 32 if sampling == "fixed" else round(int(job["fps_num"])/int(job["fps_den"]))
-                check(int(job["simplevqa_step"]), step, "SimpleVQA step")
-                check(int(job["simplevqa_intervals"]), count//step, "SimpleVQA intervals")
-                check(int(job["simplevqa_tail_frames"]), count%step, "SimpleVQA tail")
-                check(int(row["spatial_samples"]), count//step, "SimpleVQA spatial count")
+                check(int(schedule["step"]), step, "SimpleVQA step")
+                check(int(row["samples"])+int(row["excluded"]), count//step, "SimpleVQA intervals")
                 if trace:
                     check([i for i, _ in trace], list(range(0, count//step*step, step)), "window starts")
                     mean = math.fsum(v for _, v in trace)/len(trace)

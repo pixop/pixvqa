@@ -97,10 +97,11 @@ def check(args, module, settings, pair, transfers):
                                sides=args.sides, metrics="hdr-chipqa")
             elapsed = time.perf_counter() - start
             assert records[-1]["status"] == "ok", records
-            info, = (r for r in records if r["op"] == "LOADED")
-            pooled = [r for r in records if r["op"] == "POOLED"]
+            info, = (r for r in records if r["op"] == "MODEL")
+            pooled = [r for r in records if r["op"] == "SUMMARY"]
             assert [r["side"] for r in pooled] == (["left", "right"] if args.sides == "both" else [args.sides])
-            assert all(int(r["samples"]) == n and r["reason"] == "none" for r in pooled)
+            assert int(records[-1]["count"]) == n
+            assert all(r["samples"] == "0" and r["reason"] == "none" for r in pooled)
             values = {r["side"]: float(r["value"]) for r in pooled}
             if not args.benchmark_only:
                 assert info["warm"] == ("yes" if i else "no"), info

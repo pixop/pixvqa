@@ -64,10 +64,10 @@ def measure(worker, path, args, size, rate, count, sampling, mode):
             if decoder.poll() is None:
                 decoder.kill()
 
-    loaded, = (r for r in records if r["op"] == "LOADED")
+    loaded, = (r for r in records if r["op"] == "MODEL")
     check_device(loaded, args.device)
-    accepted, = (r for r in records if r["op"] == "ACCEPT")
-    if int(accepted["simple-step"]) != step:
+    plan, = (r for r in records if r["op"] == "PLAN")
+    if int(plan["step"]) != step:
         raise ValueError(f"{path.name} worker accepted an unexpected SimpleVQA step")
     summary, = (r for r in records if r["op"] == "SUMMARY")
     predictions = [r for r in records if r["op"] == "SCORE"]
@@ -87,7 +87,7 @@ def measure(worker, path, args, size, rate, count, sampling, mode):
             raise ValueError("SimpleVQA QCS differs from the empirical survival integral")
     elif summary["qcs"] != "none" or summary["qcs-reason"] != "need-two-samples":
         raise ValueError("unexpected single-window QCS")
-    return dict(device=loaded["device"], checkpoint=loaded["checkpoint"], rgb_sha256=digest.hexdigest(),
+    return dict(device=loaded["device"], checkpoint=loaded["hash-checkpoint-sha256"], rgb_sha256=digest.hexdigest(),
                 mode=mode, step=step, frames=count, score=score, qcs=consistency, values=values)
 
 

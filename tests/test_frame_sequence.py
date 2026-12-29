@@ -67,14 +67,14 @@ class Sequences(unittest.TestCase):
 
     def test_mos_negotiation_and_routes(self):
         with Worker(self.config, TEST_BACKEND="sequence") as w:
-            self.assertIn("cvqa-mos", w.ready["modes"].split(","))
+            self.assertIn("mos", w.metrics[METRIC]["flags"].split(","))
             for mode in ("buffer", "capture"):
                 for transfers, heights, methods, expected in (
                         (("hlg", "pq"), (1080, 2160), ("anchor", "anchor"), ("3.25", "3.25")),
                         (("bt709", "hlg"), (720, 1440), ("extrapolated", "interpolated"), ("2.75", "3.25")),
                         (("pq", "srgb"), (4320, 540), ("extrapolated", "extrapolated"), ("3.25", "2.75"))):
                     opts = dict(mode=mode, transfers=transfers, interval=.25)
-                    legacy = summaries(sequence(w, 12, 12, 32, image, **opts))
+                    uncropped = summaries(sequence(w, 12, 12, 32, image, **opts))
                     r = sequence(w, 12, 12, 32, image, mos_heights=heights, **opts)
                     self.assertEqual(r[-1]["status"], "ok")
                     self.assertFalse(any("estimated-mos" in s for s in r if s["op"] != "SUMMARY"))
@@ -86,8 +86,9 @@ class Sequences(unittest.TestCase):
                         self.assertEqual(summary.pop("mos-reason"), "none")
                         self.assertEqual(summary.pop("estimated-mos"), expected[i])
                         summary.pop("id")
-                        before = legacy[METRIC, side]
-                        before.pop("id")
+                        before = uncropped[METRIC, side]
+                        for field in ("id", "estimated-mos", "mos-height", "mos-method", "mos-version", "mos-reason"):
+                            before.pop(field)
                         self.assertEqual(summary, before)
 
     def test_optional_mos_failures(self):
@@ -119,7 +120,8 @@ class Sequences(unittest.TestCase):
                 for side in ("left", "right"):
                     trace = [item for item in r if item["op"] == "SCORE" and item.get("side") == side]
                     self.assertEqual([int(s["index"]) for s in trace], [4, 12, 20, 28, 36, 44])
-                    self.assertTrue(all(s["effective"] == "pq" for s in trace))
+                    plan, = [s for s in r if s["op"] == "PLAN" and s["metric"] == METRIC and s["side"] == side]
+                    self.assertEqual(plan["effective"], "pq")
                     values = [float(s["value"]) for s in trace]
                     sides.append(values)
                     expected = [10*(148/255)**2 if k % 3 else 0 for k in (4, 12, 20, 28, 36, 44)]
@@ -147,7 +149,7 @@ class Sequences(unittest.TestCase):
             self.assertEqual(len((self.root / "loads").read_text().splitlines()), 1)
         with Worker("none") as w:
             r = sequence(w, 12, 12, 60, image, metrics="pu21-psnr,"+METRIC)
-            self.assertEqual(r[0]["reason"], "cvqa-not-configured")
+            self.assertEqual([s["reason"] for s in r if s["op"] == "SKIP"], ["cvqa-not-configured"]*2)
             self.assertEqual(summaries(r)["pu21-psnr", "pair"]["samples"], "60")
 
     def test_cadence_checks_and_side_failure(self):

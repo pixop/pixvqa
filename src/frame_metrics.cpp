@@ -1,7 +1,7 @@
 #include "frame_metrics.hpp"
 
 #include "pixvqa/cpu_dispatch.hpp"
-#include "pixvqa/fipc_sequence.hpp"
+#include "frame_contract.hpp"
 #include "pixvqa/msssim.hpp"
 #include "pixvqa/psnr.hpp"
 #include "pixvqa/ssim.hpp"
@@ -124,8 +124,8 @@ std::string FrameCambi::start(const fipc::Picture& p, int threads, bool shared) 
     const VideoFormat format{p.nr.w, p.nr.h, depth_8_or_10(p.rgb_depth), ChromaFormat::YUV444};
     meter_.start(format, 0, CambiMode::Streaming, false, hdr_ ? CambiEotf::Pq : CambiEotf::Bt1886);
     const auto& m = meter_.meta();
-    metadata = {{"libvmaf", m.libvmaf_version}, {"commit", m.libvmaf_commit}, {"zimg", m.zimg_version},
-                {"depth", std::to_string(format.bit_depth)}};
+    metadata = {{"text-libvmaf", m.libvmaf_version}, {"text-commit", m.libvmaf_commit}, {"text-zimg", m.zimg_version},
+                {"uint-depth", std::to_string(format.bit_depth)}, {"text-range", "limited"}, {"bool-lower-is-better", "yes"}};
     return {};
   } catch (const std::exception& e) {
     std::fprintf(stderr, "pixvqa: cambi: %s\n", e.what());
