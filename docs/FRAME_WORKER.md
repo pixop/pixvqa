@@ -3,10 +3,55 @@
 Use this worker to score decoded RGB frames from your application. It runs
 locally over private pipes. For video files, use the full PixVQA CLI.
 
-## Quick start
+## Use with video-compare
 
-Extract the archive and keep `bin` and `share` together. From the extracted
-directory, run the following commands.
+Extract the entire worker archive into a writable folder. Keep the files
+together. Native metrics work immediately. The optional setup adds
+CVQA-HDR-NR, SimpleVQA, ColorVideoVDP and HDR-ChipQA.
+
+| Platform | Setup |
+| --- | --- |
+| Windows x64 | Double-click `install-ai.cmd` |
+| macOS on Apple Silicon | Open `install-ai.command` |
+| Linux x86-64 | Run `./install-ai.sh` from the extracted directory |
+
+Allow several GB of free space and an internet connection for setup. Use
+a short folder path on Windows. The launcher needs curl and tar. It
+downloads a verified copy of uv, private Python runtimes, packages and
+model files. You do not need to install Python, Git, CUDA or FFmpeg.
+There is no need to activate an environment or change PATH.
+
+Setup checks each model by scoring generated frames on CPU. When it
+finishes, pass the path it prints to video-compare. For example, from
+the worker folder on Windows, try two SDR videos with at least 64 frames.
+
+```bat
+video-compare --pixvqa ".\bin\pixvqa.exe" -f 64 -a on --metrics nr original.mp4 encoded.mp4
+```
+
+On macOS and Linux, use `--pixvqa ./bin/pixvqa`. Once the buffer fills,
+press **Ctrl+M**. The `nr` preset scores each SDR video independently with
+CVQA-HDR-NR and SimpleVQA. Use `--metrics cvvdp,hdr-chipqa` to try the
+other two models. All four can score offline. On Apple Silicon, experimental
+MPS is available for the first three models with `--metrics-options device=mps`.
+HDR-ChipQA always runs on CPU.
+
+### Retry, move or remove
+
+- If setup stops or a model fails, run the launcher again. It checks existing
+  downloads and retries missing or damaged assets. Other models that passed
+  their tests remain usable.
+- If you move the folder, close the worker and rerun setup in the new
+  location to repair the Python paths.
+- The private runtimes, packages, caches and models live in `ai`. Setup
+  also creates `share/pixvqa/config/learned_metrics.local.toml`. It leaves
+  custom configurations untouched. To start over, extract a fresh copy.
+- To uninstall, close the worker and delete the extracted folder.
+
+## Test native metrics without models
+
+If you have Python, you can run the optional protocol example from the
+extracted directory.
 
 ```sh
 ./bin/pixvqa --version
@@ -29,9 +74,10 @@ matching PixVQA checkout for the FIPC/3.5 protocol.
 Native metrics run on CPU without Python. Packages marked `no-vmaf`
 omit VMAF and CAMBI.
 
-## Optional models
+## Manual model configuration
 
-Follow `docs/LEARNED_METRICS.md` in the matching PixVQA checkout to install
+If you already ran the launcher, skip this section. Otherwise, follow
+`docs/LEARNED_METRICS.md` in the matching PixVQA checkout to install
 the Python environments and model assets. The archive includes adapters
 but no learned weights. See `share/licenses/pixvqa` for notices.
 

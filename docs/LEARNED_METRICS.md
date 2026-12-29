@@ -36,6 +36,12 @@ and [decoder bug-fix report](dev/LEARNED_METRIC_DECODER_BUGFIX_REPORT_2026-11-10
 
 ## Install
 
+For video-compare, use the [frame worker's private installer](FRAME_WORKER.md#use-with-video-compare).
+It uses the CPU PyTorch profile on Windows x64 and Linux x86-64, and the
+native PyTorch profile on Apple Silicon. It omits file decoding dependencies
+and downloads only the model code and assets needed by frame analysis.
+The file CLI has a separate installation procedure.
+
 On Ubuntu, run the installer from the matching PixVQA checkout. The default
 Linux profile uses CUDA. For a CPU-only installation, choose `cpu` instead.
 

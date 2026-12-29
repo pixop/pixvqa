@@ -6,20 +6,21 @@ from contextlib import redirect_stdout
 import io
 import math
 import os
-import random
 from pathlib import Path
+import random
 import subprocess
 import sys
 import time
 
-PYTHON = Path(__file__).resolve().parents[1]
-ROOT = PYTHON.parents[2]
+SHARE = Path(__file__).resolve().parent
+ROOT = SHARE.parents[1]
+PYTHON = SHARE / "python"
 AI = ROOT / "ai"
 WINDOWS = os.name == "nt"
 UV = AI / ("uv.exe" if WINDOWS else "uv")
 INTERPRETER = "Scripts/python.exe" if WINDOWS else "bin/python"
 WORKER = ROOT / "bin" / ("pixvqa.exe" if WINDOWS else "pixvqa")
-CONFIG = PYTHON.parent / "config/learned_metrics.local.toml"
+CONFIG = SHARE / "config/learned_metrics.local.toml"
 sys.path.insert(0, str(PYTHON))
 sys.path.insert(0, str(ROOT / "examples"))
 
@@ -56,7 +57,7 @@ def fetch(path, expected, url=None):
     part = path.with_suffix(path.suffix + ".part")
     try:
         if url:
-            run("curl.exe" if WINDOWS else "curl", "-fsSL", "--retry", "2", "--connect-timeout", "20",
+            run("curl.exe" if WINDOWS else "curl", "-q", "-fsSL", "--retry", "2", "--connect-timeout", "20",
                 "--output", part, url)
         else:
             # gdown creates ~/.cache/gdown at import even with cookies disabled.
@@ -86,11 +87,13 @@ def assets(metric):
     if metric == "simplevqa":
         fetch(repo / "ckpts" / SLOWFAST_NAME, SLOWFAST_SHA256, SLOWFAST_URL)
     else:
-        keys = (("cvqa_nr_profile", "cvqa_nr_checkpoint") if metric == "cvqa-hdr-nr"
-                else ("hdr_chipqa_scaler", "hdr_chipqa_svr"))
-        for key in keys:
-            spec_asset = ASSETS[key]
-            fetch(repo / spec_asset.relative_path, spec_asset.sha256, spec_asset.url or f"{url}/{spec_asset.relative_path}")
+        keys = {
+            "cvqa-hdr-nr": ("cvqa_nr_profile", "cvqa_nr_checkpoint"),
+            "hdr-chipqa": ("hdr_chipqa_scaler", "hdr_chipqa_svr"),
+        }
+        for key in keys[metric]:
+            asset = ASSETS[key]
+            fetch(repo / asset.relative_path, asset.sha256, asset.url or f"{url}/{asset.relative_path}")
     (repo / ".pixvqa-revision").write_text(spec.commit, encoding="ascii")
     return repo
 
@@ -142,9 +145,10 @@ def score(metric):
     pairs = [(frame, frame[i+1:] + frame[:i+1]) for i in range(count)]
     with redirect_stdout(io.StringIO()):
         result = measure(WORKER, pairs, 64, 64, (metric,), sides="right")
-    if len(result) != 1 or not math.isfinite(next(iter(result.values()))):
+    value, = result.values()
+    if not math.isfinite(value):
         raise RuntimeError(f"Invalid {metric} prediction")
-    return next(iter(result.values()))
+    return value
 
 
 def main():
@@ -154,13 +158,17 @@ def main():
     for key in list(os.environ):
         if key.startswith("PIXVQA_"):
             del os.environ[key]
+    return install()
+
+
+def install():
     failed = []
     print("Downloading verified models and installing CPU packages. This can take several minutes.")
     with ThreadPoolExecutor(max_workers=4) as pool:
         downloads = {metric: pool.submit(assets, metric) for metric in PACKAGES}
-        for metric in PACKAGES:
+        for index, metric in enumerate(PACKAGES, 1):
             start = time.monotonic()
-            print(f"Setting up {metric} ...")
+            print(f"[{index}/{len(PACKAGES)}] Setting up {metric} ...")
             try:
                 dependencies(metric)
                 source = downloads[metric].result()
@@ -171,13 +179,19 @@ def main():
                     # The upstream project declares two conflicting ffmpeg packages.
                     run(UV, "pip", "install", "--quiet", "--python", sys.executable, "--no-deps", source)
                     (AI / "env/COLORVIDEOVDP_COMMIT").write_text(REPOS[metric].commit, encoding="ascii")
-                print(f"{metric} ready (CPU score {score(metric):.6f}, {time.monotonic()-start:.1f}s)")
+                print(f"Checking {metric} on CPU ...")
+                value = score(metric)
+                print(f"{metric} ready ({time.monotonic() - start:.1f}s)")
+                if os.environ.get("CI"):
+                    print(f"CPU test score {metric} = {value:.9f}")
             except Exception as exc:
                 print(f"{metric} unavailable: {exc}", file=sys.stderr)
                 failed.append(metric)
     if failed:
         print("Run setup again to retry: " + ", ".join(failed))
-    print(f"Use this worker with video-compare: {WORKER}")
+    else:
+        print("All four models are ready for offline use.")
+    print(f'Video-compare option: --pixvqa "{WORKER}"')
     return int(bool(failed))
 
 

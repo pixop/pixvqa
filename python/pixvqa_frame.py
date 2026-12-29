@@ -108,7 +108,7 @@ def run(serve, description, *, profile=False, assets=("repository", "checkpoint"
     # Keep model and font caches private after setup too, including when
     # a desktop client launches the worker with its own environment.
     runtime = Path(sys.prefix).resolve()
-    if runtime == Path(__file__).resolve().parent.parent.parent.parent / "ai/env":
+    if runtime == Path(__file__).resolve().parents[3] / "ai/env":
         cache = runtime.parent / "cache"
         os.environ.update(MPLCONFIGDIR=str(cache / "matplotlib"), HF_HOME=str(cache / "huggingface"),
                           TORCH_HOME=str(cache / "torch"), MPLBACKEND="Agg", HF_HUB_OFFLINE="1")

@@ -23,10 +23,14 @@ else()
 endif()
 
 install(PROGRAMS "${CMAKE_CURRENT_BINARY_DIR}/${launcher}" DESTINATION .)
+install(FILES packaging/install_ai.py DESTINATION share/pixvqa)
 install(FILES python/pixvqa_learned_install/__init__.py
-              python/pixvqa_learned_install/portable.py
               python/pixvqa_learned_install/download.py
               python/pixvqa_learned_install/registry.py
         DESTINATION share/pixvqa/python/pixvqa_learned_install)
 install(FILES python/requirements/learned-common.txt python/requirements/learned-cpu.txt
               python/requirements/learned-macos.txt DESTINATION share/pixvqa/python/requirements)
+
+if(Python3_Interpreter_FOUND AND Python3_VERSION VERSION_GREATER_EQUAL 3.10)
+  add_test(NAME portable_setup COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_portable_setup.py)
+endif()

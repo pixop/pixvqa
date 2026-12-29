@@ -59,7 +59,13 @@ Beyond average quality scores, PixVQA integrates [**Quality Consistency Score (Q
 
 ## Install
 
-Supported: Ubuntu 22.04/24.04 x86-64 (including WSL2). Native Windows builds are not validated.
+**Using video-compare?** Extract the [standalone frame worker](docs/FRAME_WORKER.md)
+for Windows x64, Apple Silicon or Linux x86-64. Run the included `install-ai`
+launcher for optional CPU models. Setup keeps its Python installations inside
+the extracted directory. You can skip the full CLI build below.
+
+**Scoring video files directly?** The full CLI installer supports Ubuntu
+22.04/24.04 x86-64, including WSL2.
 
 ```bash
 git clone https://github.com/pixop/pixvqa.git

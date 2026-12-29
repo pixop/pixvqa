@@ -445,8 +445,9 @@ threads for independent whole-plane features. It assembles the features in
 model order and processes five-frame windows in time order. An incomplete
 tail contributes only to the spatial mean.
 
-Use a pinned checkout and
-both `[hdr-chipqa]` interpreters from the [sample configuration](../config/learned_metrics.example.toml).
+The packaged installer verifies a source export and configures both
+interpreters. For manual setup, use a pinned checkout and both
+`[hdr-chipqa]` interpreters from the [sample configuration](../config/learned_metrics.example.toml).
 The worker verifies the bundled scaler and SVR and sends only the 612 features
 to the scikit-learn interpreter. The extractor needs at least
 five regularly spaced pictures and even dimensions of at least 52 × 52.
@@ -466,8 +467,9 @@ meter's pooled distortion. Per-pair averages feed QCS at 30 to 50 dB.
 
 ### SimpleVQA
 
-Use the [learned installer](LEARNED_METRICS.md) and add a `[simplevqa]`
-section to the worker configuration. A typical setup looks like this.
+The [packaged installer](FRAME_WORKER.md#use-with-video-compare) configures
+SimpleVQA. For a manual installation, add a `[simplevqa]` section to the
+worker configuration.
 
 ```toml
 [simplevqa]
@@ -478,8 +480,9 @@ checkpoint = "/opt/models/SimpleVQA/ckpts/UGC_BVQA_model.pth"
 
 `PIXVQA_SIMPLEVQA_PYTHON` overrides that interpreter. The adapter verifies
 the [pinned sources and weights](../python/pixvqa_simplevqa/__init__.py),
-including `SLOWFAST_8x8_R50.pyth` under the selected interpreter's
-`torch.hub.get_dir()/checkpoints`. No download takes place during inference.
+including `SLOWFAST_8x8_R50.pyth` beside the checkpoint or, if absent,
+under the selected interpreter's `torch.hub.get_dir()/checkpoints`.
+No download takes place during inference.
 Use `cpu`, `cuda`, `auto` or explicit experimental `mps`.
 
 The [stream adapter](../python/pixvqa_simplevqa/stream.py) consumes
@@ -602,7 +605,8 @@ for pooled results. Only learned metrics need Python.
 
 Use the [learned-metric installation](LEARNED_METRICS.md) or an existing
 environment with matching dependencies and the [pinned NR assets](../python/pixvqa_cvqahdr/__init__.py).
-Keep the upstream Git checkout available and the tracked NR code unchanged.
+The packaged worker verifies a limited source export by SHA-256. For
+manual setup, keep the pinned Git checkout with the NR code unchanged.
 The worker checks the upstream revision, checkpoint and four-parameter
 calibration profile before importing the model. It loads the weights
 strictly with `weights_only=True` and never downloads assets during scoring.
@@ -737,9 +741,9 @@ cmake --build build/portable --config Release --target package
 The build directory contains a tarball (ZIP on Windows) and a SHA-256
 checksum. Verify the checksum, extract into a new directory and follow the
 [worker instructions](FRAME_WORKER.md). Each package includes the
-[Python example](../examples/fipc_demo.py) and model adapters. Install [optional environments and model assets](LEARNED_METRICS.md)
-separately. A `no-vmaf` package can run the native metrics other than VMAF
-and CAMBI.
+[Python example](../examples/fipc_demo.py) and model adapters. Use the
+[packaged launcher](FRAME_WORKER.md#use-with-video-compare) for optional
+models. A `no-vmaf` package can run the native metrics other than VMAF and CAMBI.
 
 ### Reference checks
 

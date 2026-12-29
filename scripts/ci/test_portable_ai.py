@@ -1,5 +1,7 @@
 """Exercise the same archive, launcher and real CPU predictions as a new user."""
 import hashlib
+import math
+import re
 from importlib.metadata import distributions
 import os
 from pathlib import Path
@@ -17,14 +19,19 @@ def snapshot():
 def install(root, env, label):
     launcher, = root.glob("install-ai.*")
     start = time.monotonic()
-    process = subprocess.run([launcher], env=env, timeout=1000)
+    process = subprocess.run([launcher], env=env, stdout=subprocess.PIPE, timeout=1000)
     seconds = time.monotonic() - start
+    log = process.stdout.decode("utf-8", errors="replace")
+    print(log)
     message = f"{label} through CPU inference: {seconds:.1f} s (exit {process.returncode})"
     print(message)
     if "GITHUB_STEP_SUMMARY" in os.environ:
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
             print("- " + message, file=out)
     process.check_returncode()
+    scores = {name: float(value) for name, value in re.findall(r"CPU test score (\S+) = (\S+)", log)}
+    assert set(scores) == {"cvqa-hdr-nr", "simplevqa", "cvvdp", "hdr-chipqa"}
+    return scores
 
 
 def offline(root):
@@ -52,14 +59,17 @@ def deny(event, args):
 sys.addaudithook(deny)
 """)
 
-    script = root / "share/pixvqa/python/pixvqa_learned_install/portable.py"
+    script = root / "share/pixvqa/install_ai.py"
     check = """import runpy, sys
 api = runpy.run_path(sys.argv[1])
 for metric in api['PACKAGES']:
     print('Offline', metric, api['score'](metric), flush=True)
 """
-    subprocess.run([ai / "env" / python, "-I", "-B", "-c", check, script], check=True, env=env, timeout=360)
+    log = subprocess.check_output([ai / "env" / python, "-I", "-B", "-c", check, script],
+                                  text=True, env=env, timeout=360)
+    print(log)
     assert not marker.exists()
+    return {name: float(value) for name, value in re.findall(r"Offline (\S+) (\S+)", log)}
 
 
 def main(build):
@@ -77,13 +87,25 @@ def main(build):
         (unrelated / "sentinel").write_text("unchanged")
         env = dict(os.environ, VIRTUAL_ENV=str(unrelated), UV_PROJECT_ENVIRONMENT=str(unrelated),
                    UV_PYTHON_INSTALL_DIR=str(unrelated), UV_CACHE_DIR=str(unrelated), CI="true")
-        install(root, env, "Fresh installation")
+        # A previous Python installation in a directory called ai is not ours.
+        (root / "ai").mkdir()
+        launcher, = root.glob("install-ai.*")
+        assert subprocess.run([launcher], env=env, timeout=10).returncode != 0
+        (root / "ai").rmdir()
+        expected_scores = install(root, env, "Fresh installation")
         moved = root.rename(base / "Moved PixVQA")
-        install(moved, env, "Rerun after moving")
+        profile = moved / "ai/deps/CompressedVQA-HDR/NR_HDR_VQA.npy"
+        original = profile.read_bytes()
+        profile.write_bytes(b"damaged")
+        repaired = install(moved, env, "Repair after moving")
+        assert profile.read_bytes() == original
         assert list(unrelated.iterdir()) == [unrelated / "sentinel"]
         assert (unrelated / "sentinel").read_text() == "unchanged"
         assert before == snapshot()
-        offline(moved)
+        offline_scores = offline(moved)
+        for scores in (repaired, offline_scores):
+            for name, value in expected_scores.items():
+                assert math.isclose(value, scores[name], abs_tol=1e-6), (name, value, scores[name])
 
 
 if __name__ == "__main__":
