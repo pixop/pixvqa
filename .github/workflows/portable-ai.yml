@@ -22,11 +22,55 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/setup-python@v6
+        id: python
         with:
           python-version: "3.12"
-      - name: Build and test the standalone worker
+      - name: Set up the Windows UCRT64 toolchain
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          release: false
+          path-type: inherit
+          update: true
+          install: >-
+            git make diffutils autoconf-wrapper automake-wrapper libtool vim
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-nasm
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-meson
+            mingw-w64-ucrt-x86_64-ninja
+      - name: Cache pinned static libraries
+        id: native
+        uses: actions/cache@v6
+        with:
+          path: |
+            deps/libvmaf-74f930d
+            deps/zimg-3.0.6
+          key: worker-${{ matrix.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build_libvmaf.sh', 'scripts/build_zimg.sh') }}
+      - name: Install Linux build tools
+        if: runner.os == 'Linux' && steps.native.outputs.cache-hit != 'true'
         run: |
-          cmake -S . -B build/portable -DPIXVQA_FRAME_WORKER_ONLY=ON -DCMAKE_BUILD_TYPE=Release
+          sudo apt-get update -qq
+          sudo apt-get install -y autoconf automake libtool meson ninja-build nasm pkg-config xxd
+      - name: Install macOS build tools
+        if: runner.os == 'macOS' && steps.native.outputs.cache-hit != 'true'
+        run: |
+          brew install autoconf automake libtool meson ninja nasm pkgconf
+          echo "$(brew --prefix libtool)/libexec/gnubin" >> "$GITHUB_PATH"
+      - name: Build HDR libvmaf and zimg
+        if: steps.native.outputs.cache-hit != 'true'
+        shell: ${{ runner.os == 'Windows' && 'msys2 {0}' || 'bash' }}
+        run: bash scripts/build_libvmaf.sh
+      - name: Build and test the standalone worker
+        shell: ${{ runner.os == 'Windows' && 'msys2 {0}' || 'bash' }}
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            export CMAKE_GENERATOR=Ninja CXX=g++
+          fi
+          cmake -S . -B build/portable -DPIXVQA_FRAME_WORKER_ONLY=ON -DPIXVQA_VMAF=ON \
+            -DCMAKE_BUILD_TYPE=Release -DPython3_EXECUTABLE="${{ steps.python.outputs.python-path }}"
           cmake --build build/portable --config Release --parallel
           ctest --test-dir build/portable -C Release --output-on-failure --no-tests=error
           cmake --build build/portable --config Release --target package

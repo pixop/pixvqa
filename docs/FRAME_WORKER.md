@@ -6,7 +6,8 @@ locally over private pipes. For video files, use the full PixVQA CLI.
 ## Use with video-compare
 
 Extract the entire worker archive into a writable folder. Keep the files
-together. Native metrics work immediately. The optional setup adds
+together. Native metrics work immediately, including VMAF and CAMBI for
+SDR and HDR. The optional setup adds
 CVQA-HDR-NR, SimpleVQA, ColorVideoVDP and HDR-ChipQA.
 
 | Platform | Setup |
@@ -20,7 +21,7 @@ a short folder path on Windows. The launcher needs curl and tar. It
 downloads a verified copy of uv, private Python runtimes, packages and
 model files. You do not need to install Python, Git, CUDA or FFmpeg.
 There is no need to activate an environment or change PATH.
-The Windows `no-vmaf` worker links the C++ runtime statically. Setup
+The Windows worker links the C++ runtime statically. Setup
 installs the runtime DLLs for Python extensions inside `ai`.
 
 Setup checks each model by scoring generated frames on CPU. When it
@@ -73,8 +74,11 @@ and read through `ENDINFO` to list metrics, presets and their options.
 Keep stderr separate for diagnostics. See `docs/FRAME_IPC.md` in the
 matching PixVQA checkout for the FIPC/3.5 protocol.
 
-Native metrics run on CPU without Python. Packages marked `no-vmaf`
-omit VMAF and CAMBI.
+Native metrics run on CPU without Python. Use `--metrics vmaf,cambi` in
+video-compare with a 1920 × 1080 or 3840 × 2160 comparison area and a
+known frame rate. The worker selects the VMAF model automatically.
+CAMBI also works independently on areas of at least 216 × 216 pixels.
+Custom builds marked `no-vmaf` omit both metrics.
 
 ## Manual model configuration
 

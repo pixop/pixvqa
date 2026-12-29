@@ -60,7 +60,8 @@ Beyond average quality scores, PixVQA integrates [**Quality Consistency Score (Q
 ## Install
 
 **Using video-compare?** Extract the [standalone frame worker](docs/FRAME_WORKER.md)
-for Windows x64, Apple Silicon or Linux x86-64. Run the included `install-ai`
+for Windows x64, Apple Silicon or Linux x86-64. The packaged worker includes
+VMAF and CAMBI for SDR and HDR. Run the included `install-ai`
 launcher for optional CPU models. Setup keeps its Python installations inside
 the extracted directory. You can skip the full CLI build below.
 

@@ -16,6 +16,10 @@ if(WIN32)
   # or the redistributable, even before the optional Python setup.
   if(MSVC AND NOT PIXVQA_VMAF)
     set_property(TARGET pixvqa PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+  elseif(MINGW)
+    # libvmaf uses pthreads. Keep winpthreads and the GCC runtimes in the
+    # executable so the worker also works without MSYS2 on PATH.
+    target_link_options(pixvqa PRIVATE -static "$<$<CONFIG:Release>:-s>")
   endif()
 endif()
 set(CPACK_SYSTEM_NAME "${CMAKE_SYSTEM_NAME}-${CMAKE_SYSTEM_PROCESSOR}")

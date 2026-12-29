@@ -716,8 +716,12 @@ with a Unicode prefix. The regular installer puts bundled models under
 automatic lookup. The current media directory is never a source of implicit
 models or learned-adapter configuration.
 
-To add VMAF and CAMBI to the portable target, build PixVQA's pinned
-dependencies first. Configure with `-DPIXVQA_VMAF=ON` and, for external dependencies,
+The [standalone packages](../.github/workflows/portable-ai.yml) include
+VMAF and CAMBI on Linux, macOS and Windows. To reproduce them locally,
+run `bash scripts/build_libvmaf.sh` first. It also builds zimg. On macOS,
+put Homebrew libtool's `libexec/gnubin` on PATH. On Windows, use an MSYS2
+UCRT64 shell with GCC and configure CMake with `-G Ninja`.
+Add `-DPIXVQA_VMAF=ON` to the configure command above and, for external dependencies,
 `-DLIBVMAF_PREFIX=/path/to/libvmaf-74f930d` and
 `-DZIMG_PREFIX=/path/to/zimg-3.0.6`. The two static archives and their
 PixVQA stamps must be present. The worker install includes the model
@@ -725,8 +729,8 @@ files under `share/pixvqa/model`. Run the VMAF tests from a build
 configured under `build/<name>` in the checkout so the uninstalled
 worker can locate the source models. Once installed, the worker finds
 them relative to its executable.
-The default portable build retains XPSNR and marks VMAF and CAMBI
-as `unavailable` in the catalog.
+The minimal CMake build without `-DPIXVQA_VMAF=ON` retains XPSNR and
+marks VMAF and CAMBI as `unavailable` in the catalog.
 
 ### Packaging a standalone worker
 
