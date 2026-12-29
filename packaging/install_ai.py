@@ -139,7 +139,9 @@ inference_python = "../../../ai/regression/{INTERPRETER}"
 
 def score(metric):
     """Require a real finite pooled score via the installed binary and adapters."""
-    count = {"cvqa-hdr-nr": 50, "simplevqa": 32, "cvvdp": 2, "hdr-chipqa": 5}[metric]
+    # ColorVideoVDP already scores a two-frame sequence during initialization.
+    # Exercise its separate single-image path here.
+    count = {"cvqa-hdr-nr": 50, "simplevqa": 32, "cvvdp": 1, "hdr-chipqa": 5}[metric]
     # Texture in both axes avoids flat gradient windows in HDR-ChipQA.
     frame = random.Random(42).randbytes(64 * 64 * 3)
     pairs = [(frame, frame[i+1:] + frame[:i+1]) for i in range(count)]

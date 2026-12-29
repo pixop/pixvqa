@@ -66,8 +66,9 @@ for metric in api['PACKAGES']:
     print('Offline', metric, api['score'](metric), flush=True)
 """
     log = subprocess.check_output([ai / "env" / python, "-I", "-B", "-c", check, script],
-                                  text=True, env=env, timeout=360)
+                                  text=True, env=env, timeout=360, stderr=subprocess.STDOUT)
     print(log)
+    assert "leaked semaphore" not in log
     assert not marker.exists()
     return {name: float(value) for name, value in re.findall(r"Offline (\S+) (\S+)", log)}
 

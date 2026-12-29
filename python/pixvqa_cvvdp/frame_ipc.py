@@ -5,6 +5,7 @@ import math
 import os
 from pathlib import Path
 import sys
+import threading
 
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -167,6 +168,11 @@ def load(requested, threads):
 
 def serve(args, source, reply):
     try:
+        # Even a disabled progress bar allocates a multiprocessing semaphore
+        # on the image path. This private adapter only needs a thread lock.
+        from tqdm import tqdm
+        tqdm.set_lock(threading.RLock())
+
         device, fallback = load(args.device, args.threads)
         import pycvvdp
     except Exception as exc:
