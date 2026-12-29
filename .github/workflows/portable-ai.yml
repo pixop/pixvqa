@@ -16,6 +16,9 @@ jobs:
       matrix:
         os: [ubuntu-24.04, macos-15, windows-2022]
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: ${{ matrix.os == 'windows-2022' && 'msys2 {0}' || 'bash' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
@@ -60,10 +63,8 @@ jobs:
           echo "$(brew --prefix libtool)/libexec/gnubin" >> "$GITHUB_PATH"
       - name: Build HDR libvmaf and zimg
         if: steps.native.outputs.cache-hit != 'true'
-        shell: ${{ runner.os == 'Windows' && 'msys2 {0}' || 'bash' }}
         run: bash scripts/build_libvmaf.sh
       - name: Build and test the standalone worker
-        shell: ${{ runner.os == 'Windows' && 'msys2 {0}' || 'bash' }}
         run: |
           set -euo pipefail
           if [[ "$RUNNER_OS" == Windows ]]; then
@@ -75,6 +76,8 @@ jobs:
           ctest --test-dir build/portable -C Release --output-on-failure --no-tests=error
           cmake --build build/portable --config Release --target package
       - name: Time a clean install and verify offline inference
+        # Leave MSYS2 so the installer runs under the regular Windows environment.
+        shell: bash
         run: python -u scripts/ci/test_portable_ai.py build/portable
       - name: Save the tested archive and checksum
         uses: actions/upload-artifact@v7
