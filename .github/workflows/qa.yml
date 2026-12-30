@@ -69,6 +69,8 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends build-essential ca-certificates git cmake \
             autoconf automake libtool nasm meson ninja-build pkg-config xxd python-is-python3
+          # Let version.sh read the runner-owned checkout inside this container.
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
@@ -123,7 +125,7 @@ jobs:
       - name: Upload verified worker
         uses: actions/upload-artifact@v7
         with:
-          name: pixvqa-worker-${{ matrix.os }}
+          name: pixvqa-worker-${{ runner.os }}-${{ runner.arch }}
           path: |
             build/worker/pixvqa-worker-*.tar.gz
             build/worker/pixvqa-worker-*.zip
