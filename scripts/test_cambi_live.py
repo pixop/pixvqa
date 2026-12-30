@@ -6,6 +6,7 @@ import queue
 import re
 import select
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -33,6 +34,8 @@ def check_window(lines, scores, pools, eotf):
         ref.check(abs(float(s.group(8+2*i))-100*count/len(levels)) <= .051, "severity percent")
 
 def rss_kb(pid):
+    if sys.platform == "darwin":
+        return int(subprocess.check_output(["ps", "-o", "rss=", "-p", str(pid)]))
     for line in Path(f"/proc/{pid}/status").read_text().splitlines():
         if line.startswith("VmRSS:"):
             return int(line.split()[1])
