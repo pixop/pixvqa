@@ -1004,8 +1004,10 @@ def group_cases(s: Suite) -> None:
         print("SKIP group-sdr-cvvdp (need ffmpeg for 1920x1080 raw YUV fixtures)")
     else:
         proc = s.run(["--metrics", "sdr,cvvdp", *s.raw_pair_hd("sdr"), *s.cvvdp_group_defaults()])
-        if expect("group-sdr-cvvdp", proc, 2, needles=["cvqa-hdr-nr supports compressed video only",
-                                                       "interpretation=sdr"]) and not s.backend_log():
+        if proc.returncode == 2 and "no libvmaf; refusing cambi" in proc.stderr and not s.backend_log():
+            ok("group-sdr-cvvdp-no-libvmaf")
+        elif expect("group-sdr-cvvdp", proc, 2, needles=["cvqa-hdr-nr supports compressed video only",
+                                                         "interpretation=sdr"]) and not s.backend_log():
             ok("group-sdr-cvvdp-explicit-fills-defaults")
     proc = s.run(["--metrics", "sdr,pu21-psnr", *s.raw_pair()])
     if expect("group-sdr-pu21", proc, 2, needles=["excludes pu21-psnr"]) and not s.backend_log():

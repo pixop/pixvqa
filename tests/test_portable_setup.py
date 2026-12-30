@@ -2,6 +2,7 @@
 from contextlib import redirect_stderr, redirect_stdout
 import hashlib
 import io
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -20,6 +21,18 @@ class PortableSetup(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
+
+    def test_scheduler_without_linux_telemetry(self):
+        from pixvqa_scheduler.admission import optional_admission
+
+        stderr = io.StringIO()
+        with (patch.object(sys, "platform", "darwin"),
+              patch.dict(os.environ, {"PIXVQA_SCHEDULER_ADMISSION": "1", "PIXVQA_SCHEDULER_ADMISSION_SKIP": "0"}),
+              patch("pixvqa_scheduler.admission.acquire") as acquire,
+              redirect_stderr(stderr), optional_admission("simplevqa") as lease):
+            self.assertIsNone(lease)
+            acquire.assert_not_called()
+        self.assertIn("without", stderr.getvalue())
 
     def test_existing_config(self):
         config = self.root / "learned_metrics.local.toml"

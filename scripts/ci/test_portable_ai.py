@@ -258,6 +258,20 @@ def check_learned_cli(root):
             print("Offline CLI", metric, value)
 
 
+def check_catalog(root, app, learned):
+    """Check the actual player command line, including Unicode executable paths."""
+    suffix = ".exe" if os.name == "nt" else ""
+    player = app.parents[1] / ("video-compare" + suffix)
+    worker = root / "bin" / ("pixvqa" + suffix)
+    help_text = subprocess.check_output([player, "--pixvqa", worker, "--metrics", "help"],
+                                        encoding="utf-8", timeout=30)
+    for name in ("vmaf", "cambi", "cvqa-hdr-nr", "simplevqa", "cvvdp", "hdr-chipqa"):
+        entry, = (line for line in help_text.splitlines() if line.strip().startswith(name + " "))
+        missing = not learned and name not in ("vmaf", "cambi")
+        assert ("not configured" in entry) == missing, entry
+    print("PASS video-compare --pixvqa catalog", "with AI" if learned else "before AI setup")
+
+
 def player_tests(root, app, learned):
     """Use the player's real SDL shortcuts and verify CSV and JSON exports."""
     worker = root / "bin" / ("pixvqa.exe" if os.name == "nt" else "pixvqa")
@@ -350,7 +364,18 @@ def main(build, player=None):
                 check_windows_runtime(root / "bin")
             check_native(root)
             return
-        player_tests(root, player, learned=False)
+        # Generate H.264 and HEVC with the player's independent FFmpeg.
+        # The executable under test still loads the package's own decoder.
+        binary = root / "bin" / ("pixvqa.exe" if os.name == "nt" else "pixvqa")
+        for profile in ("smoke", "compressed-smoke"):
+            subprocess.run([sys.executable, "-B", "-X", "utf8", ROOT / "scripts/run_qa.py",
+                            "--profile", profile, "--cpu", binary], check=True, timeout=180)
+        check_catalog(root, player, learned=False)
+        # The playback harness reads PIXVQA_BIN with narrow std::getenv on
+        # Windows. Only the real player above decodes wide command-line paths.
+        playback = root.rename(base / "Native PixVQA")
+        player_tests(playback, player, learned=False)
+        playback.rename(root)
         unrelated = base / "existing"
         unrelated.mkdir()
         (unrelated / "sentinel").write_text("unchanged")
@@ -372,6 +397,7 @@ def main(build, player=None):
         assert (unrelated / "sentinel").read_text() == "unchanged"
         assert before == snapshot()
         offline_scores = offline(moved)
+        check_catalog(moved, player, learned=True)
         player_tests(moved, player, learned=True)
         assert not (moved / "ai/network-attempt").exists()
         for scores in (repaired, offline_scores):

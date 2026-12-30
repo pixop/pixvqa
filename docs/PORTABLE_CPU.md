@@ -33,7 +33,9 @@ n8.1.3 libraries, `ffmpeg` and `ffprobe` support local media, including
 H.264, HEVC, AV1 with dav1d and VVC. The tools include a limited set of
 encoders and muxers for scoring. Leave them in the package folder.
 The [CLI reference](docs/CLI_USAGE.md) also covers options for other builds,
-including CUDA and NVDEC.
+including CUDA and NVDEC. The optional cross-process scheduler
+(`--scheduler-admission`) requires Linux. Windows and macOS run metrics
+without it.
 
 ## Add AI metrics
 

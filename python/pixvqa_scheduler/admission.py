@@ -52,7 +52,7 @@ def optional_admission(
     if not admission_daemon_available():
         print(
             "pixvqa-scheduler: warning: PIXVQA_SCHEDULER_ADMISSION set but "
-            "AF_UNIX/flock unavailable; proceeding without global admission",
+            "global admission requires Linux /proc, AF_UNIX and flock. Continuing without it.",
             file=sys.stderr,
         )
         yield None

@@ -117,7 +117,9 @@ def ensure_admission_daemon(
 
 
 def admission_daemon_available() -> bool:
-    """True when AF_UNIX + flock are available (Linux/WSL)."""
+    """The admission ledger also needs Linux /proc memory statistics."""
+    if not sys.platform.startswith("linux") or not os.path.isfile("/proc/meminfo"):
+        return False
     try:
         import fcntl  # noqa: F401
     except ImportError:
