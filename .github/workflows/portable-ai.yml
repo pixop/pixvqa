@@ -2,7 +2,7 @@ name: Portable CPU distribution
 
 on:
   push:
-    branches: [feature/portable-full-cpu]
+    branches: [feature/portable-ai-setup]
   workflow_dispatch:
 
 permissions:
