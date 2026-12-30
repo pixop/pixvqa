@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 from pixvqa_scheduler.admission import AdmissionError, optional_admission
+from pixvqa_device import DeviceError, resolve_device as select_device
 
 from pixvqa_video.ffmpeg_bins import FFmpegBinError, resolve_ffprobe_bin
 
@@ -14,16 +15,13 @@ from .adapter import InferenceError, SetupError, run, validate
 
 
 def resolve_device(req: str) -> str:
-    if req in ("cpu", "cuda"):
-        return req
-    if req == "auto":
-        try:
-            import torch
-
-            return "cuda" if torch.cuda.is_available() else "cpu"
-        except ImportError:
-            return "cpu"
-    raise ValueError(req)
+    if req == "cpu":
+        return "cpu"
+    try:
+        import torch
+    except ImportError:
+        torch = None
+    return select_device(req, torch)
 
 
 def protocol_lines(record: dict, output_json) -> list[str]:
@@ -114,7 +112,7 @@ def main(argv=None) -> int:
     except AdmissionError as exc:
         print(f"pixvqa-simplevqa: admission: {exc}", file=sys.stderr)
         return 3
-    except SetupError as exc:
+    except (SetupError, DeviceError) as exc:
         print(f"pixvqa-simplevqa: setup: {exc}", file=sys.stderr)
         return 2
     except (InferenceError, OSError) as exc:

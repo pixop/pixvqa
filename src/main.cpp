@@ -1,4 +1,8 @@
 #include "backend_log.hpp"
+#include "frame_ipc.hpp"
+#include "learned_config.hpp"
+#include "resources.hpp"
+#include "vmaf_auto.hpp"
 #include "pixvqa/cpu_dispatch.hpp"
 #include "pixvqa/hdr.hpp"
 #include "pixvqa/metric_resolve.hpp"
@@ -1068,11 +1072,12 @@ bool native_selected(const Options& opt) {
   return native_fr_selected(opt) || opt.enable_cambi;
 }
 
-bool qcs_eligible_selected(const Options& opt, const CvvdpOptions& cvvdp,
-                           const CvqaHdrNrOptions& cvqahdr,
-                           const SimplevqaOptions& simplevqa) {
-  if (native_fr_selected(opt)) return true;
-  if (cvvdp.selected || cvqahdr.selected || simplevqa.selected) return true;
+bool validate_qcs_selection(const Options& opt, const CvvdpOptions& cvvdp,
+                            const CvqaHdrNrOptions& cvqahdr) {
+  if (!opt.enable_qcs || native_fr_selected(opt) || cvvdp.selected || cvqahdr.selected) return true;
+  std::fprintf(stderr,
+               "pixvqa: --qcs has no QCS-eligible metrics selected "
+               "(file mode excludes CAMBI, SimpleVQA and HDR-ChipQA)\n");
   return false;
 }
 
@@ -1292,31 +1297,7 @@ std::string transfer_family(const std::string& token) {
   return "";
 }
 
-std::string executable_dir() {
-  char buf[4096];
-  const ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
-  if (n <= 0) return "";
-  buf[n] = '\0';
-  const std::string exe(buf);
-  const size_t slash = exe.rfind('/');
-  return slash == std::string::npos ? "" : exe.substr(0, slash);
-}
-
-bool readable_file(const std::string& path) {
-  return !path.empty() && access(path.c_str(), R_OK) == 0;
-}
-
-// A checkout-relative file next to the executable: <exe>/../REL (bin/) or
-// <exe>/../../REL (build/<kind>/). Empty when neither exists.
-std::string locate_beside_executable(const std::string& rel) {
-  const std::string dir = executable_dir();
-  if (dir.empty()) return "";
-  for (const char* up : {"/../", "/../../"}) {
-    const std::string candidate = dir + up + rel;
-    if (readable_file(candidate)) return candidate;
-  }
-  return "";
-}
+using resources::locate_beside_executable;
 
 bool fill_cvqahdr_defaults(CvqaHdrNrOptions& cvqahdr) {
   if (cvqahdr.repository.empty()) {
@@ -1468,6 +1449,7 @@ int validate_cambi_metadata(const HdrSide& hdr, const Options& opt) {
   return 0;
 }
 
+#ifdef PIXVQA_HAS_VMAF
 int validate_cambi_transfer(Options& opt, const SideSpec& test) {
   const auto full_cs = [](const std::string& cs) {
     return !cs.empty() && cs.back() == 'f';
@@ -1530,6 +1512,7 @@ int validate_cambi_transfer(Options& opt, const SideSpec& test) {
   }
   return 0;
 }
+#endif
 
 bool assign_hdr_chipqa_value(std::string& field, const char* flag, const std::string& value) {
   if (!field.empty() && field != value) {
@@ -1737,156 +1720,22 @@ bool apply_processing_defaults(Options& opt, CvvdpOptions& cvvdp, CvqaHdrNrOptio
   return true;
 }
 
-// Values read from config/learned_metrics.local.toml (see docs/LEARNED_METRICS.md).
-struct LearnedConfig {
-  std::string path;
-  std::string python;
-  std::string adapter_path;
-  std::string extra_path;
-  std::string cvvdp_python;
-  std::string cvvdp_executable;
-  std::string nr_python;
-  std::string nr_repository;
-  std::string nr_checkpoint;
-  std::string nr_profile;
-  std::string simplevqa_python;
-  std::string simplevqa_repository;
-  std::string simplevqa_checkpoint;
-  std::string hdr_chipqa_feature_python;
-  std::string hdr_chipqa_inference_python;
-  std::string hdr_chipqa_repository;
-};
-
 LearnedConfig g_learned_config;
-
-bool parse_toml_string(const std::string& line, size_t& i, std::string& out) {
-  const char quote = line[i++];
-  out.clear();
-  while (i < line.size()) {
-    const char c = line[i++];
-    if (c == quote) return true;
-    if (quote == '"' && c == '\\') {
-      if (i >= line.size()) return false;
-      const char e = line[i++];
-      if (e == '"' || e == '\\') out.push_back(e);
-      else if (e == 'n') out.push_back('\n');
-      else if (e == 't') out.push_back('\t');
-      else return false;
-    } else {
-      out.push_back(c);
-    }
-  }
-  return false;
-}
-
-// Values without '/' are commands looked up on PATH. "~/" is $HOME. Other
-// relative paths are relative to the configuration file's directory.
-std::string resolve_config_path(const std::string& value, const std::string& config_dir) {
-  if (value.empty() || value.find('/') == std::string::npos || value[0] == '/') return value;
-  if (value.compare(0, 2, "~/") == 0) {
-    const char* home = std::getenv("HOME");
-    return home ? std::string(home) + value.substr(1) : value;
-  }
-  std::string rel = value;
-  while (rel.compare(0, 2, "./") == 0) rel.erase(0, 2);
-  return rel.empty() ? config_dir : config_dir + "/" + rel;
-}
-
-// A TOML subset: comments, [section] tables, and key = "string" or 'string'.
-bool load_learned_config(const std::string& path, LearnedConfig& config) {
-  std::ifstream in(path);
-  if (!in) {
-    std::fprintf(stderr, "pixvqa: cannot read learned-metric config %s\n", path.c_str());
-    return false;
-  }
-  config = LearnedConfig();
-  config.path = path;
-  const size_t slash = path.rfind('/');
-  const std::string dir = slash == std::string::npos ? "." : path.substr(0, slash);
-  std::string section;
-  std::vector<std::string> seen;
-  std::string line;
-  int line_no = 0;
-  auto bad = [&](const std::string& why) {
-    std::fprintf(stderr, "pixvqa: %s:%d: %s\n", path.c_str(), line_no, why.c_str());
-    return false;
-  };
-  while (std::getline(in, line)) {
-    ++line_no;
-    if (!line.empty() && line.back() == '\r') line.pop_back();
-    size_t i = 0;
-    while (i < line.size() && (line[i] == ' ' || line[i] == '\t')) ++i;
-    if (i >= line.size() || line[i] == '#') continue;
-    if (line[i] == '[') {
-      const size_t close = line.find(']', i);
-      if (close == std::string::npos) return bad("unterminated [section]");
-      section = line.substr(i + 1, close - i - 1);
-      trim_ascii_space(section);
-      std::string rest = line.substr(close + 1);
-      trim_ascii_space(rest);
-      if (!rest.empty() && rest[0] != '#') return bad("unexpected text after [section]");
-      if (section != "learned" && section != "cvvdp" && section != "cvqa-hdr-nr" &&
-          section != "simplevqa" && section != "hdr-chipqa")
-        return bad(
-            "unknown section [" + section +
-            "] (expected [learned], [cvvdp], [cvqa-hdr-nr], [simplevqa], or [hdr-chipqa])");
-      continue;
-    }
-    const size_t eq = line.find('=', i);
-    if (eq == std::string::npos) return bad("expected key = \"value\"");
-    std::string key = line.substr(i, eq - i);
-    trim_ascii_space(key);
-    size_t v = eq + 1;
-    while (v < line.size() && (line[v] == ' ' || line[v] == '\t')) ++v;
-    if (v >= line.size() || (line[v] != '"' && line[v] != '\''))
-      return bad("only quoted string values are supported");
-    std::string value;
-    if (!parse_toml_string(line, v, value)) return bad("malformed string value");
-    while (v < line.size() && (line[v] == ' ' || line[v] == '\t')) ++v;
-    if (v < line.size() && line[v] != '#') return bad("unexpected text after value");
-    if (section.empty()) return bad("keys must be inside a section");
-    const std::string full = section + "." + key;
-    if (std::find(seen.begin(), seen.end(), full) != seen.end()) return bad("duplicate key " + full);
-    seen.push_back(full);
-    std::string* slot = nullptr;
-    if (full == "learned.python") slot = &config.python;
-    else if (full == "learned.adapter_path") slot = &config.adapter_path;
-    else if (full == "learned.path") slot = &config.extra_path;
-    else if (full == "cvvdp.python") slot = &config.cvvdp_python;
-    else if (full == "cvvdp.executable") slot = &config.cvvdp_executable;
-    else if (full == "cvqa-hdr-nr.python") slot = &config.nr_python;
-    else if (full == "cvqa-hdr-nr.repository") slot = &config.nr_repository;
-    else if (full == "cvqa-hdr-nr.checkpoint") slot = &config.nr_checkpoint;
-    else if (full == "cvqa-hdr-nr.profile") slot = &config.nr_profile;
-    else if (full == "simplevqa.python") slot = &config.simplevqa_python;
-    else if (full == "simplevqa.repository") slot = &config.simplevqa_repository;
-    else if (full == "simplevqa.checkpoint") slot = &config.simplevqa_checkpoint;
-    else if (full == "hdr-chipqa.feature_python") slot = &config.hdr_chipqa_feature_python;
-    else if (full == "hdr-chipqa.inference_python") slot = &config.hdr_chipqa_inference_python;
-    else if (full == "hdr-chipqa.repository") slot = &config.hdr_chipqa_repository;
-    else return bad("unknown key " + full);
-    *slot = resolve_config_path(value, dir);
-  }
-  return true;
-}
 
 // --learned-config, then PIXVQA_LEARNED_CONFIG ("none" disables), then
 // config/learned_metrics.local.toml beside the executable's checkout.
 bool resolve_learned_config(const std::string& cli_path) {
   std::string path = cli_path;
-  bool required = !path.empty();
   if (path.empty()) {
     const char* env = pix_getenv("LEARNED_CONFIG");
     if (env && std::strcmp(env, "none") == 0) return true;
     if (env && env[0]) {
       path = env;
-      required = true;
     }
   }
   if (path.empty()) path = locate_beside_executable("config/learned_metrics.local.toml");
   if (path.empty()) return true;
-  if (!required && !readable_file(path)) return true;
-  if (!load_learned_config(path, g_learned_config)) return false;
+  if (!learned_config::load_learned_config(path, g_learned_config)) return false;
   std::fprintf(stderr, "pixvqa: info: learned-metric config %s\n", path.c_str());
   const LearnedConfig& c = g_learned_config;
   if (!c.adapter_path.empty()) {
@@ -2644,33 +2493,6 @@ void print_cvvdp_qcs(const LearnedPlan& plan) {
 
 void print_learned_qcs(const LearnedPlan& plan) {
   if (plan.cvvdp.selected) print_cvvdp_qcs(plan);
-  if (plan.simplevqa.selected) {
-    QcsAccum sv_acc{0.0, 10.0, 0, 0};
-    char sv_lo[64], sv_hi[64];
-    format_qcs_bound(sv_acc.lower, sv_lo, sizeof(sv_lo));
-    format_qcs_bound(sv_acc.upper, sv_hi, sizeof(sv_hi));
-    const BackendOutcome& r = plan.simplevqa_result;
-    const char* reason = nullptr;
-    if (r.state != BackendState::Completed) reason = "backend-failed";
-    if (reason) {
-      std::printf("[ SimpleVQA-QCS value:unavailable range:[%s,%s] reason:%s ]\n", sv_lo, sv_hi, reason);
-    } else {
-      double q = 0.0;
-      if (parse_full_double(report_value(r.report, "quality_score"), q) && std::isfinite(q)) {
-        sv_acc.add(q);
-        const char* qcs_trace = pix_getenv("QCS_TRACE");
-        const bool trace = qcs_trace && qcs_trace[0] == '1';
-        if (trace) std::fprintf(stderr, "qcs_sample simplevqa %.17g\n", q);
-        std::printf(
-            "[ SimpleVQA-QCS value:%.6f range:[%s,%s] basis:pooled-video-score "
-            "(temporal frame sequence is not available; see docs/QCS.md)\n",
-            sv_acc.percent(), sv_lo, sv_hi);
-      } else {
-        std::printf("[ SimpleVQA-QCS value:unavailable range:[%s,%s] reason:no-finite-score ]\n", sv_lo,
-                    sv_hi);
-      }
-    }
-  }
   if (!plan.cvqahdr.selected) return;
   QcsAccum acc{plan.opt.qcs_cvqahdr_nr_lo, plan.opt.qcs_cvqahdr_nr_hi, 0, 0};
   char lo[64], hi[64];
@@ -3269,6 +3091,7 @@ int resolve_prepared_side(const HdrSide& side, const Options& opt, bool referenc
   return 0;
 }
 
+#ifdef PIXVQA_HAS_VMAF
 bool vmaf_color_explicit(HdrSource source) {
   return source == HdrSource::Stream || source == HdrSource::Override;
 }
@@ -3335,10 +3158,11 @@ void warn_bundled_hdr_vmaf_conflicts(const char* role, const HdrSide& metadata,
   explicit_value(configured.range_source, configured.range == HdrRange::Limited, "range",
                  hdr_range_name(configured.range));
 }
+#endif
 
 int report_hdr(const HdrSide& ref_stream, const HdrSide& dist_stream, const Options& opt, bool emit,
-               HdrEffective* ref_out, HdrEffective* dist_out, std::string* vmaf_color_ref,
-               std::string* vmaf_color_dist) {
+               HdrEffective* ref_out, HdrEffective* dist_out, [[maybe_unused]] std::string* vmaf_color_ref,
+               [[maybe_unused]] std::string* vmaf_color_dist) {
   HdrEffective ref_eff;
   HdrEffective dist_eff;
   HdrSide ref = ref_stream;
@@ -3946,9 +3770,9 @@ int adopt_frame_rate(Options& opt, const SideSpec& ref, const SideSpec& test) {
   return 0;
 }
 
-// Automatic model choice is intentionally restricted to validated picture formats.
-// Explicit --model paths are passed through unchanged.
-bool resolve_auto_vmaf_model(Options& opt, const SideSpec& ref, const SideSpec& test) {
+// Resolve stream metadata here. The file CLI and frame worker share the
+// validated geometry, exact rate comparison, asset lookup and identity check.
+bool select_cli_vmaf_model(Options& opt, const SideSpec& ref, const SideSpec& test) {
   if (!opt.enable_vmaf) return true;
   if (!opt.vmaf_model_path.empty() && opt.vmaf_model_path != "auto") {
     std::fprintf(stderr, "pixvqa-vmaf: info: model selection=explicit model=%s\n",
@@ -4014,9 +3838,7 @@ bool resolve_auto_vmaf_model(Options& opt, const SideSpec& ref, const SideSpec& 
   }
   const int width = opt.format.width;
   const int height = opt.format.height;
-  const bool hd = width == 1920 && height == 1080;
-  const bool uhd = width == 3840 && height == 2160;
-  if (!hd && !uhd) {
+  if (!vmaf_geometry(width, height)) {
     std::fprintf(stderr, "pixvqa: VMAF auto model supports only 1920x1080 or 3840x2160 "
                          "(got %dx%d); use --model PATH to override\n", width, height);
     return false;
@@ -4040,18 +3862,18 @@ bool resolve_auto_vmaf_model(Options& opt, const SideSpec& ref, const SideSpec& 
                          "or explicit --fps\n");
     return false;
   }
-  const bool hfr = static_cast<long long>(num) > 30LL * den;
-  const std::string prefix = family == "pq" ? "hdr_vmaf_v1.1.8" : "vmaf_v1.0.16";
-  const std::string stem = prefix + (hfr ? "_hfr" : "") +
-                           (uhd ? "_1d5h_2160" : "_3d0h") + ".json";
-  const std::string rel = (family == "pq" ? "model/" + prefix + (hfr ? "_hfr/" : "/") : "model/") + stem;
-  const std::string beside = readable_file(rel) ? "" : locate_beside_executable(rel);
-  opt.vmaf_model_path = beside.empty() ? rel : beside;
+  const auto model = resolve_auto_vmaf_model(family == "pq", width, height, num, den);
+  if (!model.error.empty()) {
+    std::fprintf(stderr, "pixvqa: bundled VMAF model %s %s. Use --model PATH\n",
+                 model.relative.c_str(), model.error == "missing-vmaf-model" ? "not found" : "failed verification");
+    return false;
+  }
+  opt.vmaf_model_path = model.path;
   std::fprintf(stderr,
                "pixvqa-vmaf: info: model selection=auto model=%s transfer=%s "
                "resolution=%dx%d fps=%d/%d viewing_distance=%s\n",
                opt.vmaf_model_path.c_str(), family.c_str(), width, height, num, den,
-               uhd ? "1.5H" : "3.0H");
+               height == 2160 ? "1.5H" : "3.0H");
   return true;
 }
 
@@ -4562,12 +4384,7 @@ int run_cli(int argc, char** argv) {
       std::fprintf(stderr, "pixvqa: --qcs-range requires --qcs\n");
       return 2;
     }
-    if (opt.enable_qcs && !qcs_eligible_selected(opt, cvvdp, cvqahdr, simplevqa)) {
-      std::fprintf(stderr,
-                   "pixvqa: --qcs has no QCS-eligible metrics selected "
-                   "(hdr-chipqa reports one pooled score per clip only; see docs/QCS.md)\n");
-      return 2;
-    }
+    if (!validate_qcs_selection(opt, cvvdp, cvqahdr)) return 2;
     if (opt.test_path.empty()) {
       std::fprintf(stderr, "pixvqa: -t <distorted> is required\n");
       return 2;
@@ -4721,12 +4538,7 @@ int run_cli(int argc, char** argv) {
                  "pu21-psnr, pu21-ssim, pu21-msssim, learned metrics)\n");
     return 2;
   }
-  if (opt.enable_qcs && !qcs_eligible_selected(opt, cvvdp, cvqahdr, simplevqa)) {
-    std::fprintf(stderr,
-                 "pixvqa: --qcs has no QCS-eligible metrics selected "
-                 "(cambi and pooled-only learned metrics do not contribute; see docs/QCS.md)\n");
-    return 2;
-  }
+  if (!validate_qcs_selection(opt, cvvdp, cvqahdr)) return 2;
   if (opt.enable_cambi) {
 #ifndef PIXVQA_HAS_VMAF
     std::fprintf(stderr,
@@ -4778,7 +4590,7 @@ int run_cli(int argc, char** argv) {
                  "pixvqa-vmaf: warning: VMAF CUDA computation is unavailable; using CPU libvmaf.\n");
   }
   if (adopt_frame_rate(opt, ref_side, test_side) != 0) return 2;
-  if (!resolve_auto_vmaf_model(opt, ref_side, test_side)) return 2;
+  if (!select_cli_vmaf_model(opt, ref_side, test_side)) return 2;
   if (opt.enable_vmaf) {
 #ifndef PIXVQA_HAS_VMAF
     std::fprintf(stderr,
@@ -5550,6 +5362,13 @@ int run_cli(int argc, char** argv) {
 }  // namespace
 
 int main(int argc, char** argv) {
+  if (argc >= 2 && std::strcmp(argv[1], "--frame-ipc-worker") == 0) {
+    if (argc != 2) {
+      std::fprintf(stderr, "pixvqa: FIPC/3 negotiates metrics over stdin, expected --frame-ipc-worker alone\n");
+      return 2;
+    }
+    return pixvqa::run_frame_worker(PIXVQA_VERSION, PIXVQA_BUILD_KIND);
+  }
   const int status = run_cli(argc, argv);
   // A native runtime failure keeps its partial per-frame output; learned metrics
   // that passed preflight still run so their results are not lost.

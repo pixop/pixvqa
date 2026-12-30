@@ -12,7 +12,7 @@
 | `pu21-msssim` | MS-SSIM on PU21-encoded luminance |
 | [`cvvdp`](LEARNED_METRICS.md) | ColorVideoVDP JOD, optional external Python backend. Full-reference |
 | [`cvqa-hdr-nr`](LEARNED_METRICS.md) | CompressedVQA-HDR NR, optional external Python backend. No-reference |
-| [`simplevqa`](LEARNED_METRICS.md) | SimpleVQA NR UGC score; compressed SDR only. Pooled-video scalar |
+| [`simplevqa`](LEARNED_METRICS.md) | SimpleVQA no-reference SDR score. |
 | [`hdr-chipqa`](LEARNED_METRICS.md) | HDR-ChipQA NR dark-scene MOS-like score; SDR and PQ validated, HLG experimental. Pooled-video scalar |
 | `cambi` | Performance-optimized implementation of [Netflix's CAMBI banding detector](https://netflixtechblog.com/cambi-a-banding-artifact-detector-96777ae12fe2) for SDR and HDR-PQ. No-reference |
 | [`--qcs`](QCS.md) | Quality Consistency Score (QCS): temporal quality reliability descriptor derived from per-frame VQA scores |
@@ -48,15 +48,17 @@ Select VQA metrics using `--metrics`; enable the QCS descriptor separately using
 
 **Notes:**
 
-- **HDR interpretation:** PSNR, XPSNR, SSIM, and MS-SSIM use encoded sample values without perceptual HDR adaptation. SDR VMAF is SDR-only; HDR VMAF supports PQ/BT.2020, not HLG. PU21 metrics support PQ and HLG, not SDR.
-- **SimpleVQA:** Compressed SDR video only (no raw YUV or PQ/HLG). Produces one score per video; no QCS.
+- **HDR interpretation:** PSNR, XPSNR, SSIM, and MS-SSIM use encoded sample values without perceptual HDR adaptation. File-mode HDR VMAF requires PQ/BT.2020. The [frame worker](FRAME_IPC.md#vmaf) also renders validated HLG to PQ. PU21 metrics support PQ and HLG, not SDR.
+- **SimpleVQA:** The file CLI reports one score per compressed SDR video. The [frame worker](FRAME_IPC.md#simplevqa) also reports individual predictions and QCS.
 - **HDR-ChipQA:** Raw or compressed 8-/10-bit YUV 4:2:0, supporting SDR and PQ. HLG is experimental. Raw HDR needs 10-bit 4:2:0 input and `--fps`. Produces one score per video; no QCS. See [HDR-ChipQA details](dev/CHIPQA_REFERENCE.md).
 - **CAMBI:** Limited-range SDR (8/10-bit) or HDR-PQ (10-bit); higher scores indicate more banding. Use `--metrics cambi` for standalone evaluation; included in the `sdr` and `pq` groups. See [CLI usage](CLI_USAGE.md#no-reference-cambi).
 - **Window reporting:** `--window-frames N` groups temporal scores in consecutive source-frame windows without changing scoring or CompressedVQA sampling. Pooled-only metrics explicitly report that temporal windows are unavailable. See [window reporting](CLI_USAGE.md#window-reporting).
 - **Metric groups:** `sdr`, `pq`, and `hlg` select the standard metrics. Add resource-intensive `cvvdp` or `hdr-chipqa` explicitly (e.g., `--metrics pq,cvvdp`); `all` includes CVVDP. SimpleVQA is SDR-only. CAMBI is included in `sdr` and `pq`, but excluded from `hlg` and the legacy `all` group. See [CLI usage](CLI_USAGE.md#metric-groups).
-- **QCS:** Available only for per-frame or sampled scores, not pooled-only SimpleVQA or HDR-ChipQA, nor CAMBI. See [QCS](QCS.md).
+- [QCS](QCS.md) uses frame or window scores. The file CLI excludes CAMBI, SimpleVQA and HDR-ChipQA from QCS.
 
 ## Metric Capabilities
+
+The table below covers the file CLI. See [frame worker capabilities](FRAME_IPC.md) for decoded pictures.
 
 PixVQA supports native and Python-based quality metrics. Metrics can be combined in a single `--metrics` list, and their input requirements are validated before processing.
 

@@ -9,14 +9,24 @@ PixVQA supports four optional Python-based video quality metrics. They are **not
 | `simplevqa` (SimpleVQA) | No-reference | Compressed SDR only |
 | `hdr-chipqa` (HDR-ChipQA) | No-reference, one score per video | SDR and PQ; experimental HLG; compressed or supported raw YUV420 |
 
-Pixop has developed an in-house CompressedVQA-HDR-NR to MOS (1–5) mapping function, which is applied automatically for supported inputs.
+All four models also accept comparison frames through the
+[frame worker](FRAME_IPC.md#metric-behavior). See the individual
+sections there for display selection, sequence length and output units.
 
-For complete format details, see [Metrics & Formats](METRICS_AND_FORMATS.md).
+PixVQA automatically reports an estimated MOS (1–5) for supported
+CompressedVQA-HDR-NR files with verified model assets, SDR or PQ transfer
+and an encoded height of 1080 or 2160. See [Metrics & Formats](METRICS_AND_FORMATS.md)
+for file requirements.
+
+For decoded frames, the worker also supports [CVQA estimates at other
+heights and on HLG](FRAME_IPC.md#optional-cvqa-estimated-mos) and
+[SimpleVQA predictions for short SDR clips](FRAME_IPC.md#simplevqa).
 
 **Learned NR production defaults (2026-11-10):** SimpleVQA and CVQA-HDR-NR
 decode video exclusively through a bounded-memory FFmpeg BGR24 pipe;
 OpenCV remains used for pixel resizing/color conversion only. Deterministic
-PyTorch inference is enabled by default. No decoder-selection macro or
+PyTorch inference uses FP32 by default, including CUDA convolutions.
+No decoder-selection macro or
 development environment variables are required. The installer provisions pinned
 FFmpeg n8.1.3 `ffmpeg` and `ffprobe` into the learned `.venv/bin` directory;
 learned decoding resolves those binaries directly (system `PATH` is not used).
@@ -26,25 +36,44 @@ and [decoder bug-fix report](dev/LEARNED_METRIC_DECODER_BUGFIX_REPORT_2026-11-10
 
 ## Install
 
-From the PixVQA checkout, after building the native executable:
+On Ubuntu, run the installer from the matching PixVQA checkout. The default
+Linux profile uses CUDA. For a CPU-only installation, choose `cpu` instead.
 
 ```bash
-bash scripts/install_learned_metrics.sh
+PIXVQA_LEARNED_BACKEND=cpu bash scripts/install_learned_metrics.sh
 ```
 
-Alternatively, `install_pixvqa.sh` offers optional learned-metric installation during guided setup (answer **yes** when prompted).
+| Profile | Python 3.12 wheels | Scope |
+|---|---|---|
+| `cpu` | PyTorch 2.13.0+cpu, torchvision 0.28.0+cpu | Linux x86-64 without CUDA |
+| `cuda` | PyTorch 2.13.0+cu130, torchvision 0.28.0+cu130 | Linux x86-64 with a compatible NVIDIA driver |
+| `macos` | PyTorch 2.13.0, torchvision 0.28.0 | Apple Silicon CPU and experimental MPS for frames |
 
-### CUDA and Python requirements
+The profile selects the wheels installed. The frame worker's `device`
+setting selects inference at runtime. CUDA wheels supply their runtime
+separately from the toolkit used to build `make full`. HDR-ChipQA regression has its
+own Python 3.10 and scikit-learn 1.0.2 environment.
 
-PixVQA separates native GPU processing from optional AI-based quality metrics:
+Reuse checks the selected profile, shared pins and ColorVideoVDP commit.
+Keep the same profile when rerunning. When changing profiles, set
+`PIXVQA_LEARNED_ENV_DIR` to a new absolute directory and check that
+`[learned].python` in your local configuration selects that environment.
+Set `PIXVQA_LEARNED_INSTALL_OFFLINE=1` to reuse an already provisioned
+installation offline. Playback never runs the installer.
 
-- **Native PixVQA — CUDA Toolkit 12.8:** Required with a compatible NVIDIA driver only to build the CUDA/NVDEC-enabled `full` variant. CPU-only and software-decoding builds do not require CUDA.
-- **Learned metrics — CUDA 13.0 (PyTorch wheels):** SimpleVQA, CVQA-HDR-NR and other learned metrics share **Python 3.12** with **PyTorch 2.13.0+cu130** and **torchvision 0.28.0+cu130**. CUDA 13.0 runtime components are supplied through Python packages; **you do not need to install a second system-wide CUDA 13.0 toolkit**.
-- **HDR-ChipQA — Python 3.10 (regression only):** Feature extraction uses the shared Python 3.12 environment. Its pretrained scikit-learn regression model runs in a small isolated **Python 3.10 / scikit-learn 1.0.2** environment (`.venv-chipqa-inference`). No additional CUDA installation is needed.
+On macOS, `scripts/setup_learned_env.sh NEW_ENV COLORVIDEOVDP_CHECKOUT`
+selects the `macos` profile by default. This step only sets up the shared
+Python environment. Configure the model assets separately.
 
-The guided installer configures these environments when learned metrics are enabled. **Existing Python environments are preserved rather than upgraded automatically.** If their installed versions do not match the dependency lockfile, the installer explains how to create a replacement by setting `PIXVQA_LEARNED_ENV_DIR` to a new absolute path. Reuse runs `scripts/verify_learned_env_pins.sh`, which checks every pin in `learned-env.txt` except ColorVideoVDP (commit stamp is authoritative). CUDA stack wheels (`nvidia-*`, `cuda-*`, `triton`) are required only when the installed `torch` already matches the lock; older stacks that bundle those libraries inside the `torch` wheel are rejected on the `torch` / `torchvision` pins instead of false “not installed” noise.
+On Apple Silicon, request experimental `device=mps` in the
+[frame worker](FRAME_IPC.md#models) for CVQA-HDR-NR,
+SimpleVQA or ColorVideoVDP. Use native arm64 Python and leave
+`PYTORCH_ENABLE_MPS_FALLBACK` unset or set it to `0`. The worker checks
+inference on MPS and reports a failure if it cannot run there.
+`auto` tries CUDA then CPU. Both `gpu` and `cuda` require CUDA.
+HDR-ChipQA uses CPU. File scoring does not support MPS.
 
-The installer automatically:
+The Ubuntu installer performs the following steps.
 
 1. Creates a repository-local Python environment (`.venv`).
 2. Installs the Python dependencies.
@@ -54,7 +83,7 @@ The installer automatically:
 
 HDR-ChipQA also uses a separate `.venv-chipqa-inference` environment, created automatically. Re-running the installer reuses verified assets.
 
-**Main packages:** PyTorch, torchvision, PyTorchVideo, NumPy, SciPy, OpenCV, scikit-image, pandas, matplotlib, and scikit-learn (in HDR-ChipQA's separate inference environment), plus metric-specific dependencies. See the [complete pinned dependency list](../python/requirements/learned-env.txt).
+**Main packages:** PyTorch, torchvision, PyTorchVideo, NumPy, SciPy, OpenCV, scikit-image, pandas, matplotlib, and scikit-learn (in HDR-ChipQA's separate inference environment), plus metric-specific dependencies. See the [shared dependency pins](../python/requirements/learned-common.txt).
 
 An internet connection is needed to obtain missing models. Normally you do **not** need to download repositories or checkpoints manually; if a download fails, the installer reports an error.
 

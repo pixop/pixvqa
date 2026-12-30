@@ -1,5 +1,7 @@
 #pragma once
 
+#include <array>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -149,6 +151,29 @@ std::string hdr_display_line(const HdrSide& side, double hlg_peak_nits);
 
 // BT.2100 system gamma for a nominal peak Lw: 1.2 + 0.42 log10(Lw/1000).
 double hdr_hlg_system_gamma(double peak_nits);
+
+// Full-range, post-gain RGB in BT.2020. The player supplies the resolved
+// HLG system gamma, including the extended BT.2100-3 peak range.
+class HdrRgb48 {
+ public:
+  using Codes = std::array<uint16_t, 3>;
+  using Nits = std::array<double, 3>;
+
+  HdrRgb48(HdrTransfer transfer, double peak_nits, double system_gamma);
+  Nits display(Codes rgb) const;
+  // Only for consumers requiring PQ. Native PQ passes through bit for bit.
+  Codes pq(Codes rgb) const;
+  static Codes encode_pq(Nits light);
+  // Bit-equivalent to rounding each pq() code to the nearest multiple of 257.
+  std::array<uint8_t, 3> pq8(Codes rgb) const;
+  static std::array<uint8_t, 3> encode_pq8(Nits light);
+
+ private:
+  const double* table_;
+  bool hlg_;
+  double peak_;
+  double gamma_;
+};
 
 // Display luminance in cd/m2.
 // y is nominal luma in about [0, 1]. cb and cr are centered, neutral at 0.

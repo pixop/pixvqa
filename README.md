@@ -96,6 +96,8 @@ For planar 10-bit 4:2:0 YUV:
 
 Full-reference comparisons stop at the shorter input and warn if frame counts differ. Use `--frames N` to cap evaluation explicitly.
 
+Applications such as video-compare can use the [frame worker](docs/FRAME_IPC.md) to score decoded frames directly.
+
 ## Documentation
 
 [Installation & Builds](docs/GETTING_STARTED.md) · [Manual Installation](docs/INSTALL.md) · [CLI Usage](docs/CLI_USAGE.md) · [Metrics & Formats](docs/METRICS_AND_FORMATS.md) · [Learned Metrics](docs/LEARNED_METRICS.md) · [PU21](docs/PU21.md) · [QCS](docs/QCS.md) · [References](docs/REFERENCES.md) · [Licensing](docs/LICENSING.md)

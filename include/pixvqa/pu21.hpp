@@ -4,6 +4,7 @@
 #include "pixvqa/types.hpp"
 
 #include <string>
+#include <vector>
 
 namespace pixvqa {
 
@@ -24,6 +25,22 @@ struct Pu21FrameScore {
   double msssim = 0;
   bool clamped = false;
 };
+
+// Shared intermediate for reconstructed files and packed comparison RGB.
+// RGB drives pooled PSNR. Photometric luminance drives both SSIM metrics.
+struct Pu21Image {
+  int width = 0, height = 0;
+  std::vector<double> r, g, b, y;
+  bool clamped = false;
+
+  void prepare(int w, int h, bool rgb, bool luminance);
+  // Independent pixels can be encoded in parallel. OR the returned clipping
+  // flags into clamped after the workers join.
+  bool encode(size_t index, const HdrRgb48::Nits& nits, bool bt709 = false);
+};
+
+std::string pu21_score_images(const Pu21Image& ref, const Pu21Image& test, bool want_psnr,
+                              bool want_ssim, bool want_msssim, int threads, Pu21FrameScore& out);
 
 // One reconstruction is shared by every selected PU21 metric.
 // SSIM and MS-SSIM run only when requested. A frame smaller than 11x11 cannot

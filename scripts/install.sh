@@ -22,9 +22,17 @@ for dir in hdr_vmaf_v1.1.8 hdr_vmaf_v1.1.8_hfr; do
     cp -a "$ROOT/model/$dir/"*.json "$PREFIX/share/pixvqa/model/$dir/"
   fi
 done
+# Ship the optional frame adapters without installing Torch or model assets.
+py="$PREFIX/share/pixvqa/python"
+install -d "$py"
+install -m 644 "$ROOT/python/pixvqa_device.py" "$ROOT/python/pixvqa_frame.py" "$py/"
+for package in pixvqa_video pixvqa_cvqahdr pixvqa_simplevqa pixvqa_cvvdp pixvqa_hdr_chipqa; do
+  install -d "$py/$package"
+  install -m 644 "$ROOT/python/$package/"*.py "$py/$package/"
+done
 cp -a "$ROOT/README.md" "$ROOT/THIRD_PARTY_NOTICES.md" "$PREFIX/share/doc/pixvqa/"
 cp -a "$ROOT/licenses/PU21_BSD.txt" "$PREFIX/share/doc/pixvqa/licenses/"
 cp -a "$ROOT/third_party/netflix-vmaf/LICENSE" "$PREFIX/share/doc/pixvqa/licenses/VMAF_LICENSE"
 cp -a "$ROOT/third_party/netflix-vmaf/NOTICE" "$PREFIX/share/doc/pixvqa/licenses/VMAF_NOTICE"
 echo "Installed $BIN to $PREFIX/bin/pixvqa"
-echo "Models are in $PREFIX/share/pixvqa/model. Pass --model with that path. There is no default model."
+echo "Bundled models are in $PREFIX/share/pixvqa/model. Use --model PATH to override auto selection."

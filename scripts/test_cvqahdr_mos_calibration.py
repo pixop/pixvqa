@@ -117,6 +117,62 @@ class FormulaTests(unittest.TestCase):
                 self.assertLessEqual(actual, 5)
                 previous = actual
 
+    def test_sequence_heights(self):
+        for transfer in ("pq", "sdr"):
+            for x in (-1, 0, 3, 6, L, 8.5, 9.25, 10, 10.5, 15, 20):
+                for h in (1080, 2160):
+                    result = mc.predict_sequence_mos(x, transfer=transfer, encoded_height=h)
+                    self.assertEqual(result.estimate, mc.predict_mos(x, transfer=transfer, encoded_height=h))
+                    self.assertEqual((result.method, result.version), ("anchor", mc.CALIBRATION_VERSION))
+                previous = 1.0
+                for h in (1, 240, 360, 540, 720, 1079, 1080, 1081, 1440, 1800, 2159, 2160, 2161, 4320, 2**31-1):
+                    result = mc.predict_sequence_mos(x, transfer=transfer, encoded_height=h)
+                    self.assertLessEqual(previous, result.estimate + 1e-14)
+                    self.assertTrue(1 <= result.estimate <= 5)
+                    previous = result.estimate
+                    if h not in (1080, 2160):
+                        self.assertEqual(result.method, "interpolated" if 1080 < h < 2160 else "extrapolated")
+                        self.assertTrue(result.version.endswith("-height-v1"))
+
+    def test_sequence_score_order_and_continuity(self):
+        for transfer in ("sdr", "pq"):
+            for height in (1, 360, 720, 1440, 4320, 2**31 - 1):
+                previous = 1.0
+                for i in range(-100, 2001):
+                    result = mc.predict_sequence_mos(i / 100, transfer=transfer, encoded_height=height)
+                    self.assertLessEqual(previous, result.estimate + 1e-12)
+                    self.assertLessEqual(result.estimate, 5)
+                    previous = result.estimate
+            for height in (1080, 2160):
+                for x in (0, 6, 8.5, 10, 11):
+                    anchor = mc.predict_mos(x, transfer=transfer, encoded_height=height)
+                    for h in (height - 1, height + 1):
+                        value = mc.predict_sequence_mos(x, transfer=transfer, encoded_height=h).estimate
+                        self.assertLess(abs(value - anchor), .001)
+
+    def test_sequence_resolution_feature(self):
+        # At x=10 the correction is zero. Recover the resolution feature
+        # independently from the output, including reciprocal scale changes.
+        positions = {270: -9/16, 540: -1/4, 720: -1/9, 1080: 0, 1440: math.log2(4/3),
+                     1620: math.log2(1.5), 2160: 1, 3240: 1 + 1/9, 4320: 1.25, 8640: 1 + 9/16}
+        for h, expected in positions.items():
+            mos = mc.predict_sequence_mos(10, transfer="sdr", encoded_height=h).estimate
+            p = (mos - 1 - .24) / 4
+            z = math.log(p / (1 - p))
+            actual = (z - .09446591142061583 - .6046767170474217 * .75) / .6167771933889601
+            self.assertAlmostEqual(actual, expected, delta=1e-13)
+
+    def test_sequence_ineligible_and_digest(self):
+        for t, h in (("hlg", 1440), ("unknown", 720), ("sdr", True), ("sdr", 0), ("pq", -1), ("pq", 1080.5)):
+            with self.assertRaises(ValueError):
+                mc.predict_sequence_mos(8, transfer=t, encoded_height=h)
+        for h in (720, 1080, 1440, 2160, 4320):
+            for value in (math.inf, -math.inf, math.nan):
+                with self.assertRaises(ValueError):
+                    mc.predict_sequence_mos(value, transfer="pq", encoded_height=h)
+            with patch.object(b08, "EXPECTED_DIGEST", "bad"), self.assertRaises(ValueError):
+                mc.predict_sequence_mos(8, transfer="pq", encoded_height=h)
+
     def test_knots_continuity_and_extension(self):
         for t,h in ROUTES:
             for x in (L-1e-8,L,L+1e-8,7.75,9.15,9.25,10,10.098637140060532,12,20,-10):

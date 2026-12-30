@@ -1,5 +1,6 @@
 #include "pixvqa/cpu_dispatch.hpp"
 #include "pixvqa/msssim.hpp"
+#include "pixvqa/ssim.hpp"
 #include "pixvqa/thread_pool.hpp"
 
 #include <algorithm>
@@ -42,7 +43,7 @@ void to_double(PlaneView src, std::vector<double>& dst) {
 
 // Non-overlapping 2x2 mean. Odd axes are zero-padded on both sides first,
 // matching pytorch-msssim's avg_pool2d(kernel=2, padding=size%2).
-void avg_pool2(const std::vector<double>& src, int h, int w, std::vector<double>& dst, int& oh,
+void avg_pool2(const double* src, int h, int w, std::vector<double>& dst, int& oh,
                int& ow) {
   const int pad_h = h & 1;
   const int pad_w = w & 1;
@@ -109,11 +110,6 @@ bool msssim_profile_enabled() {
     enabled = (p && p[0] == '1') ? 1 : 0;
   }
   return enabled != 0;
-}
-
-bool msssim_force_scalar() {
-  // PIXVQA_MSSSIM_BACKEND is not a public control. AVX2 is used when the CPU has it.
-  return false;
 }
 
 struct StageUs {
@@ -216,9 +212,9 @@ double msssim_plane_scalar(PlaneView ref, PlaneView dist, double peak, int threa
     if (!last) {
       int nh = 0, nw = 0;
       t0 = stamp();
-      avg_pool2(cur_x, h, w, next, nh, nw);
+      avg_pool2(cur_x.data(), h, w, next, nh, nw);
       cur_x.swap(next);
-      avg_pool2(cur_y, h, w, next, nh, nw);
+      avg_pool2(cur_y.data(), h, w, next, nh, nw);
       cur_y.swap(next);
       if (profile) add_us(stage.pool, t0, stamp());
       h = nh;
@@ -242,72 +238,34 @@ double msssim_plane_scalar(PlaneView ref, PlaneView dist, double peak, int threa
 
 double msssim_plane(PlaneView ref, PlaneView dist, double peak, int threads,
                          MsssimPlaneInfo* detail) {
-  if (msssim_force_scalar() || !cpu_has_avx2()) {
-    return msssim_plane_scalar(ref, dist, peak, threads, detail);
-  }
-  return msssim_plane_avx2(ref, dist, peak, threads, detail);
+#ifndef PIXVQA_SCALAR_ONLY
+  if (cpu_has_avx2()) return msssim_plane_avx2(ref, dist, peak, threads, detail);
+#endif
+  return msssim_plane_scalar(ref, dist, peak, threads, detail);
 }
 
-double msssim_plane_doubles(const double* ref, const double* dist, int width, int height, double peak,
-                            int threads) {
-  if (threads < 1) threads = 1;
-  const int scales = msssim_scales(height, width);
-  if (scales < 1) {
-    throw std::runtime_error("plane too small for MS-SSIM (need at least 11x11)");
-  }
-  double kernel[kMsssimWin];
-  gaussian_kernel(kernel);
-  const double c1 = (0.01 * peak) * (0.01 * peak);
-  const double c2 = (0.03 * peak) * (0.03 * peak);
-  const size_t n0 = static_cast<size_t>(height) * width;
-  std::vector<double> cur_x(ref, ref + n0);
-  std::vector<double> cur_y(dist, dist + n0);
-  int h = height;
-  int w = width;
-  double terms[5];
-  std::vector<double> next;
-  for (int scale = 0; scale < scales; ++scale) {
-    std::vector<double> x2(cur_x.size()), y2(cur_y.size()), xy_src(cur_x.size());
-    for (size_t i = 0; i < cur_x.size(); ++i) {
-      x2[i] = cur_x[i] * cur_x[i];
-      y2[i] = cur_y[i] * cur_y[i];
-      xy_src[i] = cur_x[i] * cur_y[i];
-    }
-    std::vector<double> mux, muy, xx, yy, xy;
-    filter_separable(cur_x, h, w, kernel, mux, threads);
-    filter_separable(cur_y, h, w, kernel, muy, threads);
-    filter_separable(x2, h, w, kernel, xx, threads);
-    filter_separable(y2, h, w, kernel, yy, threads);
-    filter_separable(xy_src, h, w, kernel, xy, threads);
-    const int oh = h - (kMsssimWin - 1);
-    const int ow = w - (kMsssimWin - 1);
-    const double n = static_cast<double>(oh) * static_cast<double>(ow);
-    double sum_cs = 0.0;
-    double sum_ssim = 0.0;
-    const size_t count = static_cast<size_t>(oh) * ow;
-    for (size_t i = 0; i < count; ++i) {
-      const double vx = xx[i] - mux[i] * mux[i];
-      const double vy = yy[i] - muy[i] * muy[i];
-      const double cov = xy[i] - mux[i] * muy[i];
-      const double cs = (2.0 * cov + c2) / (vx + vy + c2);
-      const double lum = (2.0 * mux[i] * muy[i] + c1) / (mux[i] * mux[i] + muy[i] * muy[i] + c1);
-      sum_cs += cs;
-      sum_ssim += lum * cs;
-    }
-    const bool last = scale + 1 == scales;
-    terms[scale] = std::max(0.0, last ? sum_ssim / n : sum_cs / n);
-    if (!last) {
-      int nh = 0, nw = 0;
-      avg_pool2(cur_x, h, w, next, nh, nw);
-      cur_x.swap(next);
-      avg_pool2(cur_y, h, w, next, nh, nw);
-      cur_y.swap(next);
-      h = nh;
-      w = nw;
-    }
-  }
+double msssim_plane_doubles(const double* ref, const double* dist, int w, int h, double peak,
+                            int threads, double* first_ssim) {
+  const int scales = msssim_scales(h, w);
+  if (!scales) throw std::runtime_error("plane too small for MS-SSIM (need at least 11x11)");
+  std::vector<double> x, y, next;
   double score = 1.0;
-  for (int i = 0; i < scales; ++i) score *= std::pow(terms[i], kMsssimWeight[i]);
+  for (int scale = 0; scale < scales; ++scale) {
+    const auto means = ssim_means_doubles(ref, w, dist, w, w, h, peak, threads);
+    if (!scale && first_ssim) *first_ssim = means.ssim;
+    const bool last = scale + 1 == scales;
+    score *= std::pow(std::max(0.0, last ? means.ssim : means.cs), kMsssimWeight[scale]);
+    if (last) break;
+    int nh = 0, nw = 0;
+    avg_pool2(ref, h, w, next, nh, nw);
+    x.swap(next);
+    avg_pool2(dist, h, w, next, nh, nw);
+    y.swap(next);
+    ref = x.data();
+    dist = y.data();
+    w = nw;
+    h = nh;
+  }
   return score;
 }
 

@@ -137,22 +137,20 @@ def check_cuda(td: Path) -> None:
     else:
         print("SKIP auto with VMAF: HDR model absent")
 
-    odd_r, odd_d = td / "o_r.yuv", td / "o_d.yuv"
-    write_yuv(odd_r, 45, 32, "422", 2, 0)
-    write_yuv(odd_d, 45, 32, "422", 2, 5)
-    odd = run(FULL, ["--metrics", "psnr,pu21-psnr", "--hdr-transfer", "pq", "-v", "0",
-                     *sides(odd_r, odd_d, "45x32", "422p:10")])
-    expect_devices("odd-width 4:2:2 keeps PU21 on CPU", odd,
-                   {"PSNR": "gpu", "PU21-PSNR": "cpu (auto: GPU PU21 needs even chroma geometry)"})
-    if odd.returncode == 0:
-        odd_cpu = run(FULL, ["--device", "cpu", "--metrics", "pu21-psnr", "--hdr-transfer", "pq", "-v", "0",
-                             *sides(odd_r, odd_d, "45x32", "422p:10")])
-        pu_auto = [line for line in scores(odd.stdout) if "PU21" in line]
-        pu_cpu = [line for line in scores(odd_cpu.stdout) if "PU21" in line]
-        if not pu_auto or pu_auto != pu_cpu:
-            fail("odd-width auto PU21 differs from --device cpu")
-        else:
-            print("OK   odd-width auto PU21 equals --device cpu")
+
+def check_422(binary: Path, td: Path, device: str) -> None:
+    ref, dist = td / "r422.yuv", td / "d422.yuv"
+    write_yuv(ref, 46, 33, "422", 2, 0)
+    write_yuv(dist, 46, 33, "422", 2, 5)
+    args = ["--metrics", "psnr,pu21-psnr", "--hdr-transfer", "pq", "-v", "0"]
+    valid = run(binary, [*args, *sides(ref, dist, "46x33", "422p:10")])
+    expect_devices(f"odd-height 4:2:2 on {device}", valid, {"PSNR": device, "PU21-PSNR": device})
+
+    odd = run(binary, [*args, *sides(ref, dist, "45x33", "422p:10")])
+    if odd.returncode == 0 or "4:2:2 requires even width" not in odd.stderr:
+        fail(f"expected odd-width 4:2:2 rejection on {device}, rc={odd.returncode}\n{odd.stderr[-400:]}")
+    else:
+        print(f"OK   odd-width 4:2:2 rejected on {device}")
 
 
 def main() -> int:
@@ -162,6 +160,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="pixvqa_device_auto_") as td:
         root = Path(td)
         check_cpu_build(root)
+        check_422(CPU, root, "cpu")
         if not FULL.is_file():
             print("SKIP CUDA auto cases: build/full/pixvqa is absent")
         else:
@@ -172,6 +171,7 @@ def main() -> int:
                 print("SKIP CUDA auto cases: no CUDA build or no usable device")
             else:
                 check_cuda(root)
+                check_422(FULL, root, "gpu")
     if FAILS:
         print(f"{FAILS} failure(s)", file=sys.stderr)
         return 1

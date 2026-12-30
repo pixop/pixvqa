@@ -15,6 +15,11 @@ namespace pixvqa {
 // Five-scale MS-SSIM is a separate entry point and is not selected by SSIM.
 double ssim_mean_scalar(PlaneView x, PlaneView y, double L, bool full, int threads = 1);
 // Same 11x11 Gaussian, border, and formula as ssim_mean_scalar, on binary64 samples.
+struct SsimMeans {
+  double ssim, cs;
+};
+SsimMeans ssim_means_doubles(const double* x, int xstride, const double* y, int ystride, int width,
+                             int height, double L, int threads);
 double ssim_mean_doubles(const double* x, int xstride, const double* y, int ystride, int width,
                          int height, double L, bool full);
 double ssim_mean_avx2(PlaneView x, PlaneView y, double L, bool full, int threads = 1);
@@ -23,6 +28,10 @@ double ssim_mean_avx2_tiled(PlaneView x, PlaneView y, double L, bool full, int t
 
 inline double ssim_mean(PlaneView x, PlaneView y, double L, bool full, SsimKernelMode mode,
                         int threads = 1) {
+#ifdef PIXVQA_SCALAR_ONLY
+  (void)mode;
+  return ssim_mean_scalar(x, y, L, full, threads);
+#else
   switch (mode) {
     case SsimKernelMode::Scalar:
       return ssim_mean_scalar(x, y, L, full, threads);
@@ -32,6 +41,7 @@ inline double ssim_mean(PlaneView x, PlaneView y, double L, bool full, SsimKerne
     default:
       return ssim_mean_avx2_tiled(x, y, L, full, threads);
   }
+#endif
 }
 
 PlaneScore compute_ssim_frame(const Frame& ref, const Frame& test, const VideoFormat& fmt,

@@ -45,14 +45,24 @@ exit 0
 PY
 chmod +x "$work/infer/bin/python"
 printf '1.0.2\n' > "$work/infer/SKLEARN_PIN"
-output="$("$work/scripts/setup_hdr_chipqa_envs.sh" "$work/feature/bin/python" "$work/infer")"
+if PIXVQA_LEARNED_INSTALL_OFFLINE=1 bash "$work/scripts/setup_hdr_chipqa_envs.sh" "$work/feature/bin/python" "$work/infer"; then
+  echo 'offline setup tried to repair missing features' >&2
+  exit 1
+fi
+[[ ! -e "$work/feature/pip-calls" ]]
+output="$(bash "$work/scripts/setup_hdr_chipqa_envs.sh" "$work/feature/bin/python" "$work/infer")"
 [[ "$output" == "$work/infer/bin/python" ]] || { echo "stdout contaminated: $output" >&2; exit 1; }
 [[ -f "$work/feature/cv2-installed" && -f "$work/feature/skvideo-installed" && -f "$work/feature/matplotlib-installed" && -f "$work/feature/pandas-installed" ]] || exit 1
 grep -q opencv-python-headless "$work/feature/pip-calls"
 grep -q scikit-video "$work/feature/pip-calls"
 grep -q matplotlib "$work/feature/pip-calls"
 grep -q pandas "$work/feature/pip-calls"
-output="$("$work/scripts/setup_hdr_chipqa_envs.sh" "$work/feature/bin/python" "$work/infer")"
+if PIXVQA_LEARNED_INSTALL_OFFLINE=1 bash "$work/scripts/setup_hdr_chipqa_envs.sh" "$work/feature/bin/python" "$work/missing"; then
+  echo 'offline setup tried to provision an interpreter' >&2
+  exit 1
+fi
+[[ ! -e "$work/missing" ]]
+output="$(bash "$work/scripts/setup_hdr_chipqa_envs.sh" "$work/feature/bin/python" "$work/infer")"
 [[ "$output" == "$work/infer/bin/python" ]] || { echo "stdout contaminated: $output" >&2; exit 1; }
 [[ $(wc -l < "$work/feature/pip-calls") == 1 ]] || { echo 'reinstalled on second run' >&2; exit 1; }
 echo 'PASS HDR-ChipQA reused feature env repairs cv2 and emits only inference path on stdout'

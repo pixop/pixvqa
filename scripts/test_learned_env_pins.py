@@ -14,6 +14,23 @@ from pixvqa_learned_install import env_pins  # noqa: E402
 
 
 class LearnedEnvPinsTests(unittest.TestCase):
+    def test_release_profiles(self) -> None:
+        root = Path(__file__).resolve().parents[1] / "python/requirements"
+        shared = env_pins.parse_lock_pins(root / "learned-common.txt")
+        self.assertIn("pytorchvideo", shared)
+        self.assertIn("open-clip-torch", shared)
+        for profile, tag in (("env", "+cu130"), ("cpu", "+cpu"), ("macos", "")):
+            with self.subTest(profile=profile):
+                pins = env_pins.parse_lock_pins(root / f"learned-{profile}.txt")
+                self.assertEqual(pins["torch"], "2.13.0" + tag)
+                self.assertEqual(pins["torchvision"], "0.28.0" + tag)
+                self.assertTrue(shared.items() <= pins.items())
+                stack = set(pins) - set(shared) - {"torch", "torchvision"}
+                if profile == "env":
+                    self.assertIn("nvidia-cudnn-cu13", stack)
+                else:
+                    self.assertFalse(stack)
+
     def test_parse_lock_pins_ignores_comments(self) -> None:
         with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as handle:
             handle.write("# comment\n\ntorch==2.13.0+cu130\nnumpy==2.5.2\n")

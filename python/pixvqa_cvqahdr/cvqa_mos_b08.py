@@ -65,10 +65,14 @@ def _clip(y):
 def baseline(x, transfer, encoded_height):
     if transfer not in ("pq","sdr") or encoded_height not in (1080,2160):
         raise ValueError("supported routes: pq/sdr and 1080/2160")
+    return baseline_at_resolution(x, transfer, encoded_height==2160)
+
+def baseline_at_resolution(x, transfer, resolution):
+    """Evaluate the baseline with its resolution feature already encoded."""
     x=float(x)
     if not math.isfinite(x):
         raise ValueError("CVQA must be finite")
-    z=A2[0]+A2[1]*((x-CENTER)/SCALE)+A2[2]*(encoded_height==2160)+A2[3]*(transfer=="pq")
+    z=A2[0]+A2[1]*((x-CENTER)/SCALE)+A2[2]*resolution+A2[3]*(transfer=="pq")
     t=min(1.,max(0.,(x-BOOST_START)/(BOOST_END-BOOST_START)))
     return _clip(1+4*_sigmoid(z)+AMPLITUDE*t*t*(3-2*t))
 
@@ -88,6 +92,9 @@ def explore(x, transfer, encoded_height, weight):
     """Research slider only; canonical callers use predict_mos."""
     x=float(x)
     a=baseline(x,transfer,encoded_height)
+    return apply_correction(x,a,weight)
+
+def apply_correction(x, a, weight):
     if not math.isfinite(weight) or not 0 <= weight <= .3:
         raise ValueError("exploration weight must be in [0,0.3]")
     return _clip(1+(a-1)*(1+weight*rho(x)))

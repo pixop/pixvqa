@@ -1,7 +1,5 @@
 #include "pixvqa/thread_pool.hpp"
 
-#include <cstdlib>
-
 namespace pixvqa {
 
 ThreadPool::ThreadPool(int n) {
@@ -40,9 +38,7 @@ PersistentFor& PersistentFor::instance() {
   return inst;
 }
 
-PersistentFor::PersistentFor() {
-  std::atexit([]() { PersistentFor::instance().shutdown(); });
-}
+PersistentFor::PersistentFor() = default;
 
 PersistentFor::~PersistentFor() { shutdown(); }
 

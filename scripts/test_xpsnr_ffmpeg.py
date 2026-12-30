@@ -313,11 +313,15 @@ def main() -> int:
     if not BIN.exists():
         print("missing", BIN, file=sys.stderr)
         return 2
-    # Missing fps must fail closed.
-    probe = subprocess.run(
-        [str(BIN), "--metrics", "xpsnr", "-r", "a", "-s", "64x64", "-f", "420p:10", "-t", "b", "-s", "64x64", "-f", "420p:10"],
-        capture_output=True, text=True,
-    )
+    # Exercise cadence validation after the CLI has opened both inputs.
+    with tempfile.TemporaryDirectory() as tmp:
+        raw = Path(tmp) / "frame.yuv"
+        raw.write_bytes(bytes(64 * 64 * 3))
+        probe = subprocess.run(
+            [str(BIN), "--metrics", "xpsnr", "-r", str(raw), "-s", "64x64", "-f", "420p:10",
+             "-t", str(raw), "-s", "64x64", "-f", "420p:10"],
+            capture_output=True, text=True,
+        )
     if probe.returncode == 0 or "requires --fps" not in probe.stderr:
         fail(f"missing --fps rc={probe.returncode} stderr={probe.stderr.strip()}")
     else:

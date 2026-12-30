@@ -1,4 +1,4 @@
-"""Verify a reused learned-metric venv matches python/requirements/learned-env.txt pins."""
+"""Verify a reused learned-metric venv against the selected platform and shared pins."""
 
 from __future__ import annotations
 
@@ -22,10 +22,21 @@ def parse_lock_pins(lock_path: Path) -> dict[str, str]:
     pins: dict[str, str] = {}
     for line in lock_path.read_text(encoding="utf-8").splitlines():
         line = line.strip()
-        if not line or line.startswith("#") or "==" not in line:
+        if not line or line.startswith("#"):
             continue
+        if line == "-r learned-common.txt" and lock_path.name != "learned-common.txt":
+            shared = parse_lock_pins(lock_path.with_name("learned-common.txt"))
+            if pins.keys() & shared.keys():
+                raise ValueError(f"duplicate shared pin in {lock_path}")
+            pins.update(shared)
+            continue
+        if "==" not in line:
+            raise ValueError(f"unrecognized requirement in {lock_path}: {line}")
         name, version = line.split("==", 1)
-        pins[name.strip().lower().replace("_", "-")] = version.strip()
+        key = normalize_dist_name(name)
+        if key in pins:
+            raise ValueError(f"duplicate pin for {name} in {lock_path}")
+        pins[key] = version.strip()
     return pins
 
 
@@ -97,7 +108,7 @@ def migration_hint(env_dir: str = "") -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Verify learned env matches learned-env.txt (fail closed on reuse)",
+        description="Verify learned env matches pinned requirements (fail closed on reuse)",
     )
     parser.add_argument("lockfile", type=Path)
     parser.add_argument("--env-dir", default="", help="Rejected venv path for error text")

@@ -72,6 +72,8 @@ def main() -> int:
                 3 if name == "shared-gpu" else 2
             ), name
             assert "torch.use_deterministic_algorithms(True)" in staged, name
+            assert 'conv.fp32_precision = "ieee"' in staged, name
+            assert 'torch.backends.cuda.matmul.fp32_precision = "ieee"' in staged, name
             assert "def _pixvqa_trace_tensor(stage, value):" in staged, name
             assert "_pixvqa_video_capture(dist)" in staged, name
             assert "from pixvqa_video.ffmpeg_bgr import FFmpegCapture as _pixvqa_video_capture" in staged, name

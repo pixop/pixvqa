@@ -88,6 +88,12 @@ printf '#!/bin/sh\nexit 0\n' > "$tiny"
 chmod +x "$tiny"
 PREFIX="$custom" PIXVQA_BIN="$tiny" bash scripts/install.sh >/dev/null
 [[ -x "$custom/bin/pixvqa" ]] || fail 'custom prefix has no bin/pixvqa'
+for adapter in cvqahdr simplevqa cvvdp hdr_chipqa; do
+  [[ -f "$custom/share/pixvqa/python/pixvqa_$adapter/frame_ipc.py" ]] || fail "missing $adapter frame adapter"
+done
+for file in stream.py inference.py; do
+  [[ -f "$custom/share/pixvqa/python/pixvqa_hdr_chipqa/$file" ]] || fail "missing HDR-ChipQA $file"
+done
 [[ "$(snapshot "$a")" == "$before_a" ]] || fail 'custom install modified checkout A'
 [[ "$(snapshot "$b")" == "$before_b" ]] || fail 'custom install modified checkout B'
 

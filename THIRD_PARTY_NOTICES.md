@@ -54,8 +54,9 @@ zimg's own COPYING file identifies the WTFPL.
 
 The eight SDR JSON files under `model/` are byte copies of the VMAF v1.0.16
 models from v3.2.1. The eight HDR JSON files are byte copies of HDR VMAF
-v1.1.8 from commit 74f930d. See `model/README.md`. PixVQA does not select a
-model automatically. The user passes `--model`.
+v1.1.8 from commit 74f930d. See `model/README.md`. The worker selects
+a model for the signal, frame rate, resolution and viewing distance.
+The file CLI also accepts an explicit `--model` path.
 
 ## PU21
 

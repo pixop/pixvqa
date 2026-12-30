@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Fail closed when a reused learned .venv does not match python/requirements/learned-env.txt.
+# Fail closed when a reused learned .venv does not match the selected platform lockfile.
 set -euo pipefail
 [[ $# -ge 2 ]] || { echo "usage: $0 LEARNED_PYTHON LOCKFILE" >&2; exit 2; }
 py="$1"

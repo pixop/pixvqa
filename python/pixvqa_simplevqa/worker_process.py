@@ -9,22 +9,23 @@ import types
 from pathlib import Path
 
 
-def _load_main():
-    root = Path(os.environ["PIXVQA_SVQA_WORKER_ROOT"])
-    root_s = str(root)
-    if root_s not in sys.path:
-        sys.path.insert(0, root_s)
+def load_staged(root: Path):
+    """Import the adapter's staged demo for either persistent worker."""
     spec = importlib.util.spec_from_file_location("svqa_staged_demo", root / "test_demo.py")
     if spec is None or spec.loader is None:
         raise RuntimeError("could not load staged test_demo.py")
     mod = importlib.util.module_from_spec(spec)
     sys.modules["svqa_staged_demo"] = mod
-    spec.loader.exec_module(mod)
-    return mod.main
+    sys.path.insert(0, str(root))
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        sys.path.remove(str(root))
+    return mod
 
 
 def main() -> int:
-    score_fn = _load_main()
+    score_fn = load_staged(Path(os.environ["PIXVQA_SVQA_WORKER_ROOT"])).main
     sys.stdout.write(json.dumps({"status": "ready", "import_s": "done"}) + "\n")
     sys.stdout.flush()
 

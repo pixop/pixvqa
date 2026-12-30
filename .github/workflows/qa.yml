@@ -41,6 +41,18 @@ jobs:
       - name: I/O regression suite
         run: python3 scripts/test_io_regressions.py
 
+      - name: Frame IPC and device policy
+        run: |
+          python3 tests/test_frame_ipc.py
+          PIXVQA_BIN=build/cpu/pixvqa python3 tests/test_frame_ipc_cvqa.py
+          PIXVQA_BIN=build/cpu/pixvqa python3 tests/test_frame_sequence.py
+          python3 tests/test_frame_devices.py
+
+      - name: Check learned dependency profiles and paths
+        run: |
+          python3 scripts/test_learned_env_pins.py
+          python3 scripts/test_learned_config_path_migration.py
+
       - name: QCS regression suite
         run: python3 scripts/test_qcs.py
 

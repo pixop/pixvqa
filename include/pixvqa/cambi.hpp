@@ -133,6 +133,9 @@ class CambiMeter {
   mutable CambiProfileTimings* profile_ = nullptr;
 };
 
-bool cambi_profile_enabled();
+inline bool cambi_profile_enabled() {
+  const char* env = pix_getenv("CAMBI_PROFILE");
+  return env && env[0] == '1' && env[1] == '\0';
+}
 
 }  // namespace pixvqa

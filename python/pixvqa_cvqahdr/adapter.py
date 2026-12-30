@@ -13,7 +13,9 @@ import time
 import threading
 from pathlib import Path
 
-from pixvqa_cvqahdr import PINNED_COMMIT, PINNED_UPSTREAM
+from pixvqa_cvqahdr import (
+    PINNED_CHECKPOINT_SHA256, PINNED_COMMIT, PINNED_PROFILE_SHA256, PINNED_UPSTREAM,
+)
 from pixvqa_cvqahdr.mos_calibration import (
     apply_mos_calibration,
     gate_reviewed_mos_outcome,
@@ -27,12 +29,12 @@ from pixvqa_video.stream_selection import VIDEO_ENTRIES, select_video_track
 from pixvqa_video.ffmpeg_bins import resolve_ffprobe_legacy
 
 
-def configure_deterministic_inference() -> bool:
+def configure_deterministic_inference(*, required=False) -> bool:
     """Production-default deterministic execution; configure before CUDA initialization.
 
     May raise if a GPU operator has no deterministic implementation.
     """
-    if os.environ.get("PIXVQA_LEARNED_DETERMINISTIC", "1").lower() in ("0", "false", "no"):
+    if not required and os.environ.get("PIXVQA_LEARNED_DETERMINISTIC", "1").lower() in ("0", "false", "no"):
         return False
     os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
     import random
@@ -42,6 +44,15 @@ def configure_deterministic_inference() -> bool:
     random.seed(0)
     np.random.seed(0)
     torch.manual_seed(0)
+    if torch.version.cuda is not None:
+        # Determinism alone still permits TF32 in convolutional operators.
+        conv = getattr(torch.backends.cudnn, "conv", None)
+        if hasattr(conv, "fp32_precision") and hasattr(torch.backends.cuda.matmul, "fp32_precision"):
+            torch.backends.cuda.matmul.fp32_precision = "ieee"
+            conv.fp32_precision = "ieee"
+        else:
+            torch.backends.cuda.matmul.allow_tf32 = False
+            torch.backends.cudnn.allow_tf32 = False
     torch.backends.cudnn.benchmark = False
     torch.backends.cudnn.deterministic = True
     torch.use_deterministic_algorithms(True)
@@ -91,7 +102,7 @@ def verify_upstream(repository: str) -> dict:
             ["git", "-C", repository, "rev-parse", "HEAD"], capture_output=True, text=True, check=True
         ).stdout.strip()
         status = subprocess.run(
-            ["git", "-C", repository, "status", "--porcelain"], capture_output=True, text=True, check=True
+            ["git", "--no-optional-locks", "-C", repository, "status", "--porcelain"], capture_output=True, text=True, check=True
         ).stdout
     except (OSError, subprocess.CalledProcessError) as exc:
         raise PreflightError(f"could not inspect upstream repository {repository}: {exc}") from exc
@@ -102,6 +113,46 @@ def verify_upstream(repository: str) -> dict:
         "commit_verified": head == PINNED_COMMIT,
         "working_tree_clean": not bool(status.strip()),
     }
+
+
+class AssetError(PreflightError):
+    """The frame worker must only use the published model and profile."""
+
+    def __init__(self, reason: str, message: str):
+        super().__init__(message)
+        self.reason = reason
+
+
+def inspect_assets(repository: str, checkpoint: str, profile: str, *, pinned=False) -> dict:
+    """File mode records alternate assets. Frame estimates require the known pins."""
+    for name, path in (("checkpoint", checkpoint), ("profile", profile)):
+        if not os.path.isfile(path):
+            raise AssetError("missing-" + name, f"{name} not found: {path}")
+    upstream = verify_upstream(repository)
+    if pinned:
+        if not upstream["commit_verified"]:
+            raise AssetError("upstream-mismatch", f"expected CompressedVQA-HDR {PINNED_COMMIT}")
+        # The weights themselves can be untracked in the upstream checkout.
+        if subprocess.run(["git", "-C", repository, "diff", "--quiet", "HEAD", "--", "NR"]).returncode:
+            raise AssetError("upstream-mismatch", "local modifications to the upstream NR code")
+    hashes = {"checkpoint": sha256(checkpoint), "profile": sha256(profile)}
+    if pinned:
+        for name, expected in (("checkpoint", PINNED_CHECKPOINT_SHA256), ("profile", PINNED_PROFILE_SHA256)):
+            if hashes[name] != expected:
+                raise AssetError(name + "-mismatch", f"{name} SHA-256 does not match the PixVQA pin")
+    return {"upstream": upstream, "hashes": hashes}
+
+
+def load_model(module, checkpoint, device, torch):
+    """Load on host first to avoid retaining a second checkpoint on the GPU."""
+    model = module.SigLIP2_384_multi_dataset()
+    state = torch.load(checkpoint, map_location="cpu", weights_only=True)
+    model.load_state_dict(state, strict=True)
+    del state
+    model.eval().to(device=device, dtype=torch.float32)
+    if any(p.device.type != device.type for p in model.parameters()):
+        raise AdapterError(f"model parameters are not all on {device}")
+    return model
 
 
 def runtime_sampling_options() -> tuple[float, float]:
@@ -321,6 +372,32 @@ def forward_with_samples(model, batch, torch):
     return outputs, raw_score, raw_values, pooled_parity
 
 
+class FrameTransform:
+    """The upstream spatial preprocessing, shared by file and packed RGB inputs."""
+
+    size = 384
+
+    def __init__(self):
+        from torchvision import transforms
+
+        self.transform = transforms.Compose([
+            transforms.Resize(self.size), transforms.CenterCrop(self.size), transforms.ToTensor(),
+            transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
+        ])
+
+    def __call__(self, frame, *, bgr=False):
+        import cv2
+        from PIL import Image
+
+        height, width, _ = frame.shape
+        if height > width:
+            dim = (self.size, int(self.size / width * height))
+        else:
+            dim = (int(self.size / height * width), self.size)
+        resized = cv2.resize(frame, dim)
+        if bgr:
+            resized = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB)
+        return self.transform(Image.fromarray(resized))
 
 
 def preprocess_custom_interval(test: str, sampling: dict, torch):
@@ -330,30 +407,17 @@ def preprocess_custom_interval(test: str, sampling: dict, torch):
     changes only the midpoint selection, not the spatial transforms.
     """
     import cv2
-    from PIL import Image
-    from torchvision import transforms
-
     from pixvqa_video.ffmpeg_bgr import FFmpegCapture
     capture = FFmpegCapture(test)
     if not capture.isOpened():
         raise AdapterError(f"FFmpeg could not open {test}")
-    size = 384
+    transform = FrameTransform()
+    size = transform.size
     height = int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT))
     width = int(capture.get(cv2.CAP_PROP_FRAME_WIDTH))
     if width <= 0 or height <= 0:
         capture.release()
         raise AdapterError("invalid decoded video geometry")
-    if height > width:
-        rw = size
-        rh = int(rw / width * height)
-    else:
-        rh = size
-        rw = int(rh / height * width)
-    dim = (rw, rh)
-    transform = transforms.Compose([
-        transforms.Resize(size), transforms.CenterCrop(size), transforms.ToTensor(),
-        transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
-    ])
     selected = [entry["frame_index"] for entry in sample_schedule(sampling)]
     video = torch.zeros((len(selected), 3, size, size))
     sample_index = 0
@@ -363,9 +427,7 @@ def preprocess_custom_interval(test: str, sampling: dict, torch):
             ok, frame = capture.read()
             if ok:
                 if sample_index < len(selected) and frame_index == selected[sample_index]:
-                    resized = cv2.resize(frame, dim)
-                    rgb = Image.fromarray(cv2.cvtColor(resized, cv2.COLOR_BGR2RGB))
-                    video[sample_index] = transform(rgb)
+                    video[sample_index] = transform(frame, bgr=True)
                     sample_index += 1
                 frame_index += 1
     finally:
@@ -434,6 +496,11 @@ class GpuSampler:
         }
 
 
+def pool_raw(raw_values, torch) -> float:
+    """Mirror the official FP32 temporal reduction before applying the logistic."""
+    return torch.as_tensor(raw_values, dtype=torch.float32, device="cpu").mean().item()
+
+
 def forward_chunked(model, video, device, torch, chunk_size: int, profile: bool = False):
     """Keep the model's raw per-frame predictions; calibrate only their global mean."""
     raw_values = []
@@ -467,7 +534,7 @@ def forward_chunked(model, video, device, torch, chunk_size: int, profile: bool 
               f"chunks: {len(chunks)}/{total_chunks}", file=sys.stderr, flush=True)
     # Mirror the official float32 temporal mean; the different reduction
     # grouping may introduce minor floating-point differences.
-    raw_score = torch.tensor(raw_values, dtype=torch.float32).mean().item()
+    raw_score = pool_raw(raw_values, torch)
     return raw_score, raw_values, parity, chunks
 
 
@@ -477,15 +544,7 @@ def preflight(test: str, repository: str, checkpoint: str, profile: str, device:
         raise PreflightError(f"unsupported device {device!r}; use auto, cpu, or cuda")
     if not os.path.isfile(test):
         raise PreflightError(f"video not found: {test}")
-    for label, path in (("checkpoint", checkpoint), ("calibration profile", profile)):
-        if not os.path.isfile(path):
-            raise PreflightError(f"{label} not found: {path}")
-        try:
-            with open(path, "rb") as handle:
-                handle.read(1)
-        except OSError as exc:
-            raise PreflightError(f"{label} is not readable: {path}: {exc}") from exc
-    upstream = verify_upstream(repository)
+    assets = inspect_assets(repository, checkpoint, profile)
     try:
         import cv2  # noqa: F401
         import numpy  # noqa: F401
@@ -505,7 +564,7 @@ def preflight(test: str, repository: str, checkpoint: str, profile: str, device:
     calibration = load_calibration(profile)
     NR_model, VQA_NR = import_official(repository)
     return {
-        "upstream": upstream, "sampling": sampling, "calibration": calibration,
+        **assets, "sampling": sampling, "calibration": calibration,
         "NR_model": NR_model, "VQA_NR": VQA_NR, "device": effective,
     }
 
@@ -568,10 +627,7 @@ def run(test: str, repository: str, checkpoint: str, profile: str, device: str, 
         torch.cuda.reset_peak_memory_stats(selected_device)
     t0 = time.perf_counter()
     try:
-        model = NR_model.SigLIP2_384_multi_dataset().to(selected_device)
-        state_dict = torch.load(checkpoint, map_location=selected_device, weights_only=True)
-        model.load_state_dict(state_dict, strict=True)
-        model.eval()
+        model = load_model(NR_model, checkpoint, selected_device, torch)
         t_loaded = time.perf_counter()
         # Preserve the pinned upstream midpoint selection and image transforms
         # without mutating cv2.VideoCapture process-wide. The default 1 Hz
@@ -583,8 +639,6 @@ def run(test: str, repository: str, checkpoint: str, profile: str, device: str, 
                 f"OpenCV preflight expected {sampling['sampled_frames']}"
             )
         t_preprocessed = time.perf_counter()
-        if any(p.device.type != selected_device.type for p in model.parameters()):
-            raise AdapterError(f"model parameters are not all on {effective}")
         chunk_samples = sampling["chunk_max_sampled_frames"]
         raw_score, raw_values, pooled_parity, chunks = forward_chunked(
             model, video, selected_device, torch, chunk_samples, profile=profiling_enabled
@@ -652,10 +706,10 @@ def run(test: str, repository: str, checkpoint: str, profile: str, device: str, 
         "temporal": temporal,
         "calibration_profile": {
             "path": profile,
-            "sha256": sha256(profile),
+            "sha256": context["hashes"]["profile"],
             "values": [float(value) for value in calibration],
         },
-        "checkpoint": {"path": checkpoint, "sha256": sha256(checkpoint)},
+        "checkpoint": {"path": checkpoint, "sha256": context["hashes"]["checkpoint"]},
         "runtime": {
             "opencv": cv2.__version__,
             "torch": torch.__version__,

@@ -54,11 +54,6 @@ void copy_plane_u8_from_u16(const PlaneBuffer& src, uint8_t* dst, ptrdiff_t stri
 
 }  // namespace
 
-bool cambi_profile_enabled() {
-  const char* env = pix_getenv("CAMBI_PROFILE");
-  return env && env[0] == '1' && env[1] == '\0';
-}
-
 CambiMeter::CambiMeter() = default;
 
 CambiMeter::~CambiMeter() { destroy(); }

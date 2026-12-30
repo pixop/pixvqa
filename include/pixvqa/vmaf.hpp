@@ -76,6 +76,9 @@ VmafModelFileInfo vmaf_inspect_model_file(const std::string& path);
 // conversion_target, so third-party HDR models retain explicit color handling.
 bool vmaf_is_bundled_hdr_model_file(const std::string& path);
 
+// Check the digest against the exact automatic model (including HFR and distance).
+bool vmaf_model_matches(const std::string& path, const std::string& id);
+
 // Look up SpEED/cambi minimum luma size for a model JSON identified by SHA-256.
 // Returns false when the digest is not one of the eight known v1.0.16 files.
 bool vmaf_min_size_for_sha256(const std::string& sha256, int& min_w, int& min_h);
