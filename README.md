@@ -59,14 +59,14 @@ Beyond average quality scores, PixVQA integrates [**Quality Consistency Score (Q
 
 ## Install
 
-**Using video-compare?** Extract the [standalone frame worker](docs/FRAME_WORKER.md)
-for Windows x64, Apple Silicon or Linux x86-64. The packaged worker includes
-VMAF and CAMBI for SDR and HDR. Run the included `install-ai`
-launcher for optional CPU models. Setup keeps its Python installations inside
-the extracted directory. You can skip the full CLI build below.
+**Windows x64, Apple Silicon and Linux x86-64** can use the
+[portable CPU package](docs/PORTABLE_CPU.md). Extract the archive and run
+`bin/pixvqa --help` or point video-compare at the same executable.
+The package includes FFmpeg, VMAF and CAMBI. Run the included `install-ai`
+launcher to add all four optional models in a private Python installation.
 
-**Scoring video files directly?** The full CLI installer supports Ubuntu
-22.04/24.04 x86-64, including WSL2.
+**Building from source** on Ubuntu 22.04/24.04 x86-64, including WSL2,
+also gives you the option of NVIDIA acceleration.
 
 ```bash
 git clone https://github.com/pixop/pixvqa.git

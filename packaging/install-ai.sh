@@ -15,7 +15,7 @@ if [[ ! -e ai ]]; then
   mkdir ai
   touch ai/.pixvqa-setup
 elif [[ ! -f ai/.pixvqa-setup || -L ai ]]; then
-  echo "Keeping the existing ai directory. Extract the worker to a new folder." >&2
+  echo "Keeping the existing ai directory. Extract PixVQA to a new folder." >&2
   exit 1
 fi
 archive="ai/uv-@UV_VERSION@.tar.gz"

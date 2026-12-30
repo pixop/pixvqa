@@ -3,6 +3,7 @@ from array import array
 import hashlib
 import json
 import math
+import random
 import re
 from importlib.metadata import distributions
 import os
@@ -33,7 +34,46 @@ def check_windows_worker(executable):
     assert not imports, imports
 
 
-def reference_vmaf(model, hdr, ramp):
+def run_tool(root, name, *args, timeout=90):
+    binary = root / "bin" / (name + (".exe" if os.name == "nt" else ""))
+    env = dict(os.environ, PATH=SYSTEM_PATH)
+    result = subprocess.run([binary, *args], env=env, cwd=root.parent, capture_output=True,
+                            timeout=timeout, encoding="utf-8", errors="replace")
+    if result.returncode:
+        print(result.stdout, result.stderr, file=sys.stderr)
+        result.check_returncode()
+    return result.stdout
+
+
+def encode(root, raw, size, hdr=False, codec="ffv1"):
+    output = raw.with_suffix(".mkv" if codec == "ffv1" else ".mp4")
+    trc, primaries, matrix = ("smpte2084", "bt2020", "bt2020nc") if hdr else ("bt709",) * 3
+    tags = ["-color_range", "tv", "-color_trc", trc, "-colorspace", matrix, "-color_primaries", primaries]
+    run_tool(root, "ffmpeg", "-v", "error", "-f", "rawvideo", "-s", size, "-pix_fmt",
+             "yuv420p10le" if hdr else "yuv420p", "-r", "25", *tags, "-i", raw,
+             "-c:v", codec, *tags, output)
+    stream = run_tool(root, "ffprobe", "-v", "error", "-show_streams", "-of", "json", output)
+    assert json.loads(stream)["streams"][0]["color_transfer"] == trc, stream
+    return output
+
+
+def check_cli(root, ref, dist, hdr, expected):
+    compressed = [encode(root, raw, "1920x1080", hdr) for raw in (ref, dist)]
+    args = ["--metrics", "psnr,ssim,msssim,xpsnr,vmaf,cambi", "--device", "cpu", "--fps", "25", "-v", "0"]
+    raw = run_tool(root, "pixvqa", *args, "-r", ref, "-t", dist, "-s", "1920x1080",
+                   "-f", "420p:10" if hdr else "420p:8", "--hdr-transfer", "pq" if hdr else "sdr")
+    decoded = run_tool(root, "pixvqa", *args, "-r", compressed[0], "-t", compressed[1])
+    for name in ("PSNR", "SSIM", "MS-SSIM", "XPSNR", "VMAF", "CAMBI"):
+        prefix = f"[ {name} "
+        original, = (line for line in raw.splitlines() if line.startswith(prefix))
+        assert original in decoded.splitlines(), (original, decoded)
+    score = float(re.search(r"\[ VMAF mean:([\d.]+)", decoded)[1])
+    assert math.isclose(score, expected, abs_tol=1e-5), (score, expected)
+    assert "Total frames:2 " in decoded, decoded
+    print("CLI raw/FFV1 parity and reference VMAF", "PQ" if hdr else "SDR", score)
+
+
+def reference_vmaf(root, model, hdr, ramp):
     """Score independently generated limited-range 4:2:0 with the pinned CLI."""
     tools = ROOT / "deps/libvmaf-74f930d/bin"
     cli = os.environ.get("VMAF_CLI", tools / ("vmaf.exe" if os.name == "nt" else "vmaf"))
@@ -67,12 +107,19 @@ def reference_vmaf(model, hdr, ramp):
         # A flat reference produces expected singular-covariance warnings.
         process = subprocess.run(command, cwd=ROOT, env=env, stderr=subprocess.PIPE, timeout=60)
         assert process.returncode == 0, process.stderr
-        return json.loads(result.read_bytes())["pooled_metrics"]["vmaf"]["mean"]
+        expected = json.loads(result.read_bytes())["pooled_metrics"]["vmaf"]["mean"]
+        check_cli(root, ref, dist, hdr, expected)
+        return expected
 
 
 def check_native(root):
     """Run the extracted worker without Python, MSYS2 or learned models."""
-    notices = ["netflix-vmaf/LICENSE", "netflix-vmaf/NOTICE", "zimg/COPYING"]
+    assert "--metrics" in run_tool(root, "pixvqa", "--help")
+    assert "decode: software" in run_tool(root, "pixvqa", "--version")
+    for tool in ("ffmpeg", "ffprobe"):
+        assert "version n8.1.3" in run_tool(root, tool, "-version")
+    notices = ["netflix-vmaf/LICENSE", "netflix-vmaf/NOTICE", "zimg/COPYING",
+               "ffmpeg/COPYING.LGPLv2.1", "ffmpeg/dav1d-COPYING"]
     if os.name == "nt":
         notices.extend(("crt/COPYING", "gcc/COPYING.RUNTIME", "gcc/COPYING3", "winpthreads/COPYING"))
     for name in notices:
@@ -107,7 +154,7 @@ def check_native(root):
             assert metadata["text-id"] == model, metadata
             scores = {(r["metric"], r["side"]): float(r["value"]) for r in result if r["op"] == "SUMMARY"}
             # HDR scores vary across builds, so compare on the same runner.
-            expected = reference_vmaf(model, trc == "pq", ramp)
+            expected = reference_vmaf(root, model, trc == "pq", ramp)
             assert math.isclose(scores["vmaf", "pair"], expected, abs_tol=1e-5), (scores, expected)
             assert scores["cambi", "left"] == 0, scores
             assert math.isclose(scores["cambi", "right"], cambi, abs_tol=1e-5), scores
@@ -149,6 +196,73 @@ def install(root, env, label):
     return scores
 
 
+def check_learned_cli(root):
+    """Use only the bundled tools and score a real compressed file per model."""
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp).resolve()
+        # SimpleVQA needs at least eight seconds. Keep the perceptual cases
+        # shorter and use textured inputs for the HDR-ChipQA spatial features.
+        def clip(name, count, seed):
+            path = folder / name
+            generator = random.Random(seed)
+            with path.open("wb") as file:
+                for _ in range(count):
+                    file.write(generator.randbytes(256 * 256))
+                    file.write(bytes([128]) * (256 * 128))
+            return encode(root, path, "256x256", codec="mpeg4")
+
+        ref = clip("reference Å.yuv", 6, 42)
+        test = clip("distorted Å.yuv", 208, 43)
+        for metric, args in (
+            ("cvqa-hdr-nr", ["-n", "52"]),
+            ("simplevqa", []),
+            ("cvvdp", ["-r", ref, "-n", "6"]),
+            ("hdr-chipqa", []),
+        ):
+            output = run_tool(root, "pixvqa", "--metrics", metric, "--device", "cpu",
+                              "-t", ref if metric == "hdr-chipqa" else test, *args, timeout=360)
+            record = json.loads(output)
+            value = record["jod" if metric == "cvvdp" else "quality_score"]
+            assert record["metric"] == metric and math.isfinite(value), record
+            assert record.get("device", "cpu") == "cpu", record
+            print("Offline CLI", metric, value)
+
+
+def player_tests(root, app, learned):
+    """Use the player's real SDL shortcuts and verify CSV and JSON exports."""
+    worker = root / "bin" / ("pixvqa.exe" if os.name == "nt" else "pixvqa")
+    env = dict(os.environ, PIXVQA_BIN=str(worker), SDL_VIDEO_DRIVER="dummy", SDL_RENDER_DRIVER="software",
+               SDL_AUDIO_DRIVER="dummy", PYTHONUTF8="1")
+    folder = Path("build/player-ai" if learned else "build/player-native").resolve()
+    suite = ["--case", "fixed-32"] if learned else ["--suite", "smoke"]
+    try:
+        subprocess.run([sys.executable, "-B", app.with_name("qualify_pixvqa.py"), app, *suite,
+                        "--output", folder], env=env, check=True, timeout=600)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        for log in folder.glob("*/player.log"):
+            print(log, log.read_text(encoding="utf-8", errors="replace")[-2400:])
+        raise
+    if not learned:
+        return
+
+    # Compare the streaming ColorVideoVDP path with an independent prediction
+    # on the whole sequence. The player's test also checks HDR-ChipQA.
+    python = root / "ai/env" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    check = """import sys
+from pathlib import Path
+app = Path(sys.argv[1])
+sys.path[:0] = [str(app.parent), sys.argv[2]]
+from pixvqa_frame import configure_private_runtime, private_dlls
+configure_private_runtime()
+with private_dlls():
+    import check_perceptual
+    check_perceptual.torch.set_num_threads(4)
+    check_perceptual.check(app, Path(sys.argv[3]), ("pq", "pq"), "cpu", chip=True)
+"""
+    subprocess.run([python, "-I", "-B", "-X", "utf8", "-c", check, app, root / "share/pixvqa/python", folder],
+                   env=env, check=True, timeout=360)
+
+
 def offline(root):
     # Exercise both private interpreters without Git or a system Python on
     # PATH. Reject network attempts in the actual adapters, even when caught.
@@ -186,12 +300,13 @@ for metric in api['PACKAGES']:
                                   text=True, env=env, timeout=360, stderr=subprocess.STDOUT)
     print(log)
     assert "leaked semaphore" not in log
+    check_learned_cli(root)
     assert not marker.exists()
     return {name: float(value) for name, value in re.findall(r"Offline (\S+) (\S+)", log)}
 
 
-def main(build):
-    archive, = [p for p in build.glob("pixvqa-worker-*") if p.name.endswith((".tar.gz", ".zip"))]
+def main(build, player=None):
+    archive, = [p for p in build.glob("pixvqa-cpu-*") if p.name.endswith((".tar.gz", ".zip"))]
     expected = Path(str(archive) + ".sha256").read_text().split()[0]
     assert hashlib.sha256(archive.read_bytes()).hexdigest() == expected
     before = snapshot()
@@ -200,9 +315,13 @@ def main(build):
         shutil.unpack_archive(archive, base)
         folder, = base.iterdir()
         root = folder.rename(base / "PixVQA Å")
-        if os.name == "nt":
-            check_windows_worker(root / "bin/pixvqa.exe")
-        check_native(root)
+        if not player:
+            if os.name == "nt":
+                for binary in (root / "bin").iterdir():
+                    check_windows_worker(binary)
+            check_native(root)
+            return
+        player_tests(root, player, learned=False)
         unrelated = base / "existing"
         unrelated.mkdir()
         (unrelated / "sentinel").write_text("unchanged")
@@ -224,10 +343,12 @@ def main(build):
         assert (unrelated / "sentinel").read_text() == "unchanged"
         assert before == snapshot()
         offline_scores = offline(moved)
+        player_tests(moved, player, learned=True)
+        assert not (moved / "ai/network-attempt").exists()
         for scores in (repaired, offline_scores):
             for name, value in expected_scores.items():
                 assert math.isclose(value, scores[name], abs_tol=1e-6), (name, value, scores[name])
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]))
+    main(Path(sys.argv[1]), Path(sys.argv[2]).resolve(strict=True) if len(sys.argv) > 2 else None)

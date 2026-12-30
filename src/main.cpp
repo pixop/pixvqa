@@ -1,3 +1,4 @@
+#include "cli_platform.hpp"
 #include "backend_log.hpp"
 #include "frame_ipc.hpp"
 #include "learned_config.hpp"
@@ -46,13 +47,18 @@
 #include <cctype>
 #include <limits>
 #include <memory>
-#include <poll.h>
 #include <string>
 #include <utility>
-#include <sys/stat.h>
+#ifdef _WIN32
+#include "windows_process.hpp"
+#include <random>
+#include <thread>
+#else
+#include <poll.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#endif
 #include <vector>
 
 using namespace pixvqa;
@@ -132,49 +138,16 @@ struct HdrChipqaOptions {
   bool output_json_set = false;
 };
 
-struct TemporaryCvvdpDirectory {
+struct TemporaryBackendDirectory {
   std::string path;
 
-  ~TemporaryCvvdpDirectory() {
+  ~TemporaryBackendDirectory() {
     if (path.empty()) return;
-    const std::string json = path + "/result.json";
-    const std::string csv = path + "/result.csv";
-    unlink(json.c_str());
-    unlink(csv.c_str());
-    rmdir(path.c_str());
-  }
-};
-
-struct TemporaryCvqaHdrDirectory {
-  std::string path;
-
-  ~TemporaryCvqaHdrDirectory() {
-    if (path.empty()) return;
-    const std::string json = path + "/result.json";
-    unlink(json.c_str());
-    rmdir(path.c_str());
-  }
-};
-
-struct TemporarySimplevqaDirectory {
-  std::string path;
-
-  ~TemporarySimplevqaDirectory() {
-    if (path.empty()) return;
-    const std::string json = path + "/result.json";
-    unlink(json.c_str());
-    rmdir(path.c_str());
-  }
-};
-
-struct TemporaryHdrChipqaDirectory {
-  std::string path;
-
-  ~TemporaryHdrChipqaDirectory() {
-    if (path.empty()) return;
-    const std::string json = path + "/result.json";
-    unlink(json.c_str());
-    rmdir(path.c_str());
+    const auto dir = std::filesystem::u8path(path);
+    std::error_code ec;
+    std::filesystem::remove(dir / "result.json", ec);
+    std::filesystem::remove(dir / "result.csv", ec);
+    std::filesystem::remove(dir, ec);
   }
 };
 
@@ -272,7 +245,7 @@ bool known_tf(const std::string& v) {
 
 void print_banner() {
   std::printf("\nPixop VQA\n");
-  std::printf("Version %s %s for Linux 64-bit \n", PIXVQA_PRODUCT_NAME, PIXVQA_VERSION);
+  std::printf("Version %s %s\n", PIXVQA_PRODUCT_NAME, PIXVQA_VERSION);
   std::printf("\n\n");
 }
 
@@ -1738,19 +1711,8 @@ bool resolve_learned_config(const std::string& cli_path) {
   if (!learned_config::load_learned_config(path, g_learned_config)) return false;
   std::fprintf(stderr, "pixvqa: info: learned-metric config %s\n", path.c_str());
   const LearnedConfig& c = g_learned_config;
-  if (!c.adapter_path.empty()) {
-    const char* existing = std::getenv("PYTHONPATH");
-    const std::string value = existing && existing[0]
-                                  ? std::string(existing) + ":" + c.adapter_path
-                                  : c.adapter_path;
-    setenv("PYTHONPATH", value.c_str(), 1);
-  }
-  if (!c.extra_path.empty()) {
-    const char* existing = std::getenv("PATH");
-    const std::string value =
-        existing && existing[0] ? c.extra_path + ":" + existing : c.extra_path;
-    setenv("PATH", value.c_str(), 1);
-  }
+  cli::extend_search_path("PYTHONPATH", c.adapter_path, false);
+  cli::extend_search_path("PATH", c.extra_path, true);
   return true;
 }
 
@@ -1780,6 +1742,7 @@ void apply_learned_config(CvvdpOptions& cvvdp, CvqaHdrNrOptions& cvqahdr, Simple
   if (hdr_chipqa.repository.empty()) hdr_chipqa.repository = c.hdr_chipqa_repository;
 }
 
+#ifndef _WIN32
 void write_all(int fd, const char* data, size_t size) {
   while (size > 0) {
     const ssize_t n = write(fd, data, size);
@@ -1792,6 +1755,8 @@ void write_all(int fd, const char* data, size_t size) {
   }
 }
 
+#endif
+
 struct BackendProcess {
   bool started = false;
   bool exited = false;
@@ -1802,9 +1767,63 @@ struct BackendProcess {
 // stdout is captured for the caller; stderr is forwarded as it arrives. Both pipes
 // are drained together so a backend filling one cannot block on the other.
 BackendProcess run_backend_process(const char* label, std::vector<std::string> args) {
+#ifdef PIXVQA_PORTABLE_CPU
+  // Isolate only the package's private interpreter. User-specified Python
+  // installations keep the regular module search path and -m entry points.
+  const auto root = resources::executable_directory().parent_path();
+  const auto python = std::filesystem::u8path(args.front()).lexically_normal();
+  if (python.parent_path().parent_path() == root / "ai" / "env" && args[1] == "-m") {
+    args[0] = python.u8string();
+    args[1] = (root / "share" / "pixvqa" / "run_adapter.py").u8string();
+    args.insert(args.begin() + 1, {"-I", "-B", "-X", "utf8"});
+  }
+#endif
   BackendProcess proc;
   std::fflush(stdout);
   std::fflush(stderr);
+#ifdef _WIN32
+  win::Handle out, err, write_out, write_err;
+  SECURITY_ATTRIBUTES security{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
+  if (!CreatePipe(&out.value, &write_out.value, &security, 0) ||
+      !CreatePipe(&err.value, &write_err.value, &security, 0) ||
+      !SetHandleInformation(out.value, HANDLE_FLAG_INHERIT, 0) ||
+      !SetHandleInformation(err.value, HANDLE_FLAG_INHERIT, 0)) {
+    std::fprintf(stderr, "pixvqa: could not create %s pipe (Windows error %lu)\n", label, GetLastError());
+    return proc;
+  }
+
+  win::Child child;
+  if (!child.start(args, GetStdHandle(STD_INPUT_HANDLE), write_out.value, write_err.value)) {
+    std::fprintf(stderr, "pixvqa: could not execute %s interpreter '%s' (Windows error %lu)\n",
+                 label, args.front().c_str(), GetLastError());
+    return proc;
+  }
+  proc.started = true;
+  write_out.reset();
+  write_err.reset();
+
+  std::thread relay([&] {
+    backend_log::Relay log(label);
+    auto emit = [](const std::string& line) { std::fwrite(line.data(), 1, line.size(), stderr); };
+    char buffer[4096];
+    DWORD n = 0;
+    while (ReadFile(err.value, buffer, sizeof(buffer), &n, nullptr) && n)
+      log.consume(buffer, n, emit);
+    log.finish(emit);
+  });
+  char buffer[4096];
+  DWORD n = 0;
+  while (ReadFile(out.value, buffer, sizeof(buffer), &n, nullptr) && n)
+    proc.out.append(buffer, n);
+  relay.join();
+
+  DWORD code = 0;
+  if (WaitForSingleObject(child.process.value, INFINITE) == WAIT_OBJECT_0 &&
+      GetExitCodeProcess(child.process.value, &code)) {
+    proc.exited = true;
+    proc.exit_code = static_cast<int>(code);
+  }
+#else
   int out_pipe[2];
   int err_pipe[2];
   if (pipe(out_pipe) != 0) {
@@ -1879,6 +1898,7 @@ BackendProcess run_backend_process(const char* label, std::vector<std::string> a
     proc.exited = true;
     proc.exit_code = WEXITSTATUS(status);
   }
+#endif
   return proc;
 }
 
@@ -2040,10 +2060,10 @@ struct LearnedPlan {
   bool cvvdp_raw_test = false;
   int raw_width = 0;
   int raw_height = 0;
-  TemporaryCvvdpDirectory cvvdp_temporary;
-  TemporaryCvqaHdrDirectory cvqahdr_temporary;
-  TemporarySimplevqaDirectory simplevqa_temporary;
-  TemporaryHdrChipqaDirectory hdr_chipqa_temporary;
+  TemporaryBackendDirectory cvvdp_temporary;
+  TemporaryBackendDirectory cvqahdr_temporary;
+  TemporaryBackendDirectory simplevqa_temporary;
+  TemporaryBackendDirectory hdr_chipqa_temporary;
   BackendOutcome cvvdp_result;
   BackendOutcome cvqahdr_result;
   BackendOutcome simplevqa_result;
@@ -2100,6 +2120,20 @@ const char* device_token(const Options& opt) {
 
 bool make_backend_directory(std::string& path, const char* pattern, const char* label) {
   if (!path.empty()) return true;
+#ifdef _WIN32
+  std::error_code ec;
+  const auto root = std::filesystem::temp_directory_path(ec);
+  std::random_device random;
+  for (int attempt = 0; !ec && attempt < 32; ++attempt) {
+    auto dir = root / ("pixvqa-" + std::to_string(random()));
+    if (std::filesystem::create_directory(dir, ec)) {
+      path = dir.u8string();
+      return true;
+    }
+  }
+  std::fprintf(stderr, "pixvqa: could not create %s temporary directory\n", label);
+  return false;
+#else
   std::vector<char> buffer(pattern, pattern + std::strlen(pattern) + 1);
   if (!mkdtemp(buffer.data())) {
     std::fprintf(stderr, "pixvqa: could not create %s temporary directory: %s\n", label,
@@ -2108,6 +2142,7 @@ bool make_backend_directory(std::string& path, const char* pattern, const char* 
   }
   path = buffer.data();
   return true;
+#endif
 }
 
 bool cvvdp_command(LearnedPlan& plan, std::vector<std::string>& args) {
@@ -2157,12 +2192,9 @@ bool cvqahdr_command(LearnedPlan& plan, std::vector<std::string>& args) {
     return false;
   const std::string output_json =
       cvqahdr.output_json_set ? cvqahdr.output_json : plan.cvqahdr_temporary.path + "/result.json";
-  // Pass optional adapter settings through the child's environment so the
-  // existing Python CLI entrypoint and both preflight/run paths stay compatible.
-  args = {"env",
-          "PIXVQA_CVQA_NR_SAMPLE_INTERVAL_SEC=" + std::to_string(cvqahdr.sample_interval_sec),
-          "PIXVQA_CVQA_NR_CHUNK_SIZE_SEC=" + std::to_string(cvqahdr.chunk_size_sec),
-          backend_python(cvqahdr.python, "PIXVQA_CVQAHDR_PYTHON", g_learned_config.nr_python),
+  cli::set_environment("PIXVQA_CVQA_NR_SAMPLE_INTERVAL_SEC", std::to_string(cvqahdr.sample_interval_sec).c_str());
+  cli::set_environment("PIXVQA_CVQA_NR_CHUNK_SIZE_SEC", std::to_string(cvqahdr.chunk_size_sec).c_str());
+  args = {backend_python(cvqahdr.python, "PIXVQA_CVQAHDR_PYTHON", g_learned_config.nr_python),
           "-m", "pixvqa_cvqahdr",
           "--test", plan.opt.test_path, "--repo", cvqahdr.repository, "--checkpoint",
           cvqahdr.checkpoint, "--profile", cvqahdr.profile, "--device", device_token(plan.opt),
@@ -2236,7 +2268,7 @@ bool hdr_chipqa_command(LearnedPlan& plan, std::vector<std::string>& args) {
 }
 
 void apply_scheduler_admission_env(const Options& opt) {
-  if (opt.scheduler_admission) setenv("PIXVQA_SCHEDULER_ADMISSION", "1", 1);
+  if (opt.scheduler_admission) cli::set_environment("PIXVQA_SCHEDULER_ADMISSION", "1");
 }
 
 bool learned_build_command(LearnedPlan& plan, LearnedBackendKind which, std::vector<std::string>& args) {
@@ -2698,9 +2730,8 @@ bool annexb_hevc_prefix(const unsigned char* b, std::streamsize n) {
 
 bool file_looks_compressed(const std::string& path, DeviceChoice request) {
   // FIFOs are raw YUV. Opening one here would consume it or block the writer.
-  struct stat st;
-  if (stat(path.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) return false;
-  std::ifstream in(path, std::ios::binary);
+  if (!cli::regular_file(path)) return false;
+  std::ifstream in(std::filesystem::u8path(path), std::ios::binary);
   if (!in) return false;
   unsigned char b[16] = {};
   in.read(reinterpret_cast<char*>(b), sizeof b);
@@ -3616,22 +3647,23 @@ bool same_rate(const SideSpec& a, const SideSpec& b) {
 
 int classify_side(const Options& opt, SideSpec& side, const char* role) {
   (void)opt;
-  struct stat st {};
-  if (stat(side.path.c_str(), &st) != 0) {
+  std::error_code ec;
+  const auto status = std::filesystem::status(std::filesystem::u8path(side.path), ec);
+  if (ec) {
     std::fprintf(stderr, "pixvqa: cannot open %s file '%s': %s\n",
-                 role, side.path.c_str(), std::strerror(errno));
+                 role, side.path.c_str(), ec.message().c_str());
     return 2;
   }
   // FIFOs are valid raw inputs; opening them here could block or consume data.
-  if (S_ISREG(st.st_mode)) {
-    FILE* file = std::fopen(side.path.c_str(), "rb");
+  if (std::filesystem::is_regular_file(status)) {
+    FILE* file = cli::open_input(side.path);
     if (!file) {
       std::fprintf(stderr, "pixvqa: cannot open %s file '%s': %s\n",
                    role, side.path.c_str(), std::strerror(errno));
       return 2;
     }
     std::fclose(file);
-  } else if (!S_ISFIFO(st.st_mode)) {
+  } else if (!std::filesystem::is_fifo(status)) {
     std::fprintf(stderr, "pixvqa: %s input '%s' must be a regular file or FIFO\n",
                  role, side.path.c_str());
     return 2;
@@ -4614,7 +4646,7 @@ int run_cli(int argc, char** argv) {
     try {
       const std::string resolved = vmaf_resolve_model_path(opt.vmaf_model_path);
       {
-        std::ifstream probe(resolved);
+        std::ifstream probe(std::filesystem::u8path(resolved));
         if (!probe) {
           std::fprintf(stderr, "pixvqa: VMAF model file not found or not readable: %s\n",
                        resolved.c_str());
@@ -5343,7 +5375,9 @@ int run_cli(int argc, char** argv) {
     if (prof) {
       std::fprintf(stderr, "[PIXVQA_PROFILE] io=%.1fms compute=%.1fms\n", io_s * 1e3, compute_s * 1e3);
     }
+#ifndef PIXVQA_SCALAR_ONLY
     pixvqa_dump_ssim_profile();
+#endif
 #ifdef PIXVQA_HAS_CUDA
     if (opt.use_cuda) cuda_dump_profile();
 #endif
@@ -5361,7 +5395,18 @@ int run_cli(int argc, char** argv) {
 
 }  // namespace
 
+#ifdef _WIN32
+int wmain(int argc, wchar_t** wide) {
+  // FFmpeg and the CLI use UTF-8, independently of the active console code page.
+  std::vector<std::string> arguments;
+  for (int i = 0; i < argc; ++i) arguments.push_back(std::filesystem::path(wide[i]).u8string());
+  std::vector<char*> pointers;
+  for (auto& arg : arguments) pointers.push_back(arg.data());
+  pointers.push_back(nullptr);
+  char** argv = pointers.data();
+#else
 int main(int argc, char** argv) {
+#endif
   if (argc >= 2 && std::strcmp(argv[1], "--frame-ipc-worker") == 0) {
     if (argc != 2) {
       std::fprintf(stderr, "pixvqa: FIPC/3 negotiates metrics over stdin, expected --frame-ipc-worker alone\n");

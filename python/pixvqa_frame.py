@@ -114,7 +114,7 @@ def private_dlls():
     return nullcontext()
 
 
-def run(serve, description, *, profile=False, assets=("repository", "checkpoint")):
+def configure_private_runtime():
     # Keep model and font caches private after setup too, including when
     # a desktop client launches the worker with its own environment.
     runtime = Path(sys.prefix).resolve()
@@ -123,6 +123,9 @@ def run(serve, description, *, profile=False, assets=("repository", "checkpoint"
         os.environ.update(MPLCONFIGDIR=str(cache / "matplotlib"), HF_HOME=str(cache / "huggingface"),
                           TORCH_HOME=str(cache / "torch"), MPLBACKEND="Agg", HF_HUB_OFFLINE="1")
 
+
+def run(serve, description, *, profile=False, assets=("repository", "checkpoint")):
+    configure_private_runtime()
     parser = argparse.ArgumentParser(description=description)
     for key in (*assets, "device"):
         parser.add_argument("--" + key, required=True)

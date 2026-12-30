@@ -1,11 +1,15 @@
-# This is a separate, relocatable worker. Never bundle a development
+# Both packages are relocatable. Never bundle a development
 # configuration, Python environment, or third-party learned checkpoints.
 set(PIXVQA_WORKER_VERSION "0.3.0-dev" CACHE STRING "Worker release or Git build version")
 if(NOT PIXVQA_WORKER_VERSION MATCHES "^[0-9]+[.][0-9]+[.][0-9]+([.-][A-Za-z0-9][A-Za-z0-9.+-]*)?$")
   message(FATAL_ERROR "Invalid PIXVQA_WORKER_VERSION")
 endif()
 target_compile_definitions(pixvqa PRIVATE PIXVQA_VERSION="${PIXVQA_WORKER_VERSION}")
-set(CPACK_PACKAGE_NAME "pixvqa-worker")
+if(PIXVQA_PORTABLE_CPU)
+  set(CPACK_PACKAGE_NAME "pixvqa-cpu")
+else()
+  set(CPACK_PACKAGE_NAME "pixvqa-worker")
+endif()
 set(CPACK_PACKAGE_VERSION "${PIXVQA_WORKER_VERSION}")
 set(CPACK_PACKAGE_VENDOR "Pixop")
 set(CPACK_PACKAGE_CHECKSUM SHA256)

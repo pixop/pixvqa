@@ -130,7 +130,7 @@ def inspect_assets(repository: str, checkpoint: str, profile: str, *, pinned=Fal
             raise AssetError("missing-" + name, f"{name} not found: {path}")
     from pixvqa_sources import CVQA, verified_export
 
-    exported = pinned and verified_export(Path(repository), PINNED_COMMIT, CVQA, {"NR_HDR_VQA.pth", "NR_HDR_VQA.npy"})
+    exported = verified_export(Path(repository), PINNED_COMMIT, CVQA, {"NR_HDR_VQA.pth", "NR_HDR_VQA.npy"})
     if exported:
         upstream = {"repository": repository, "expected_commit": PINNED_COMMIT, "actual_commit": PINNED_COMMIT,
                     "commit_verified": True, "working_tree_clean": True}
@@ -143,7 +143,7 @@ def inspect_assets(repository: str, checkpoint: str, profile: str, *, pinned=Fal
         if subprocess.run(["git", "-C", repository, "diff", "--quiet", "HEAD", "--", "NR"]).returncode:
             raise AssetError("upstream-mismatch", "local modifications to the upstream NR code")
     hashes = {"checkpoint": sha256(checkpoint), "profile": sha256(profile)}
-    if pinned:
+    if pinned or exported:
         for name, expected in (("checkpoint", PINNED_CHECKPOINT_SHA256), ("profile", PINNED_PROFILE_SHA256)):
             if hashes[name] != expected:
                 raise AssetError(name + "-mismatch", f"{name} SHA-256 does not match the PixVQA pin")

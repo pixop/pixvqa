@@ -716,8 +716,10 @@ with a Unicode prefix. The regular installer puts bundled models under
 automatic lookup. The current media directory is never a source of implicit
 models or learned-adapter configuration.
 
-The [standalone packages](../.github/workflows/portable-ai.yml) include
-VMAF and CAMBI on Linux, macOS and Windows. To reproduce them locally,
+The [portable CPU packages](PORTABLE_CPU.md) include the full file CLI,
+FFmpeg, VMAF and CAMBI on Linux, macOS and Windows.
+See [build instructions](INSTALL.md#build-the-portable-cpu-package).
+To include VMAF and CAMBI in a worker-only build,
 run `bash scripts/build_libvmaf.sh` first. It also builds zimg. On macOS,
 put Homebrew libtool's `libexec/gnubin` on PATH. On Windows, use an MSYS2
 UCRT64 shell with GCC and configure CMake with `-G Ninja`.

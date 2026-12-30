@@ -1,4 +1,4 @@
-name: Portable AI setup
+name: Portable CPU distribution
 
 on:
   push:
@@ -9,8 +9,8 @@ permissions:
   contents: read
 
 jobs:
-  install:
-    name: CPU models (${{ matrix.os }})
+  build:
+    name: CPU CLI (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
@@ -95,7 +95,7 @@ jobs:
             scripts/build_portable_ffmpeg.sh
             scripts/git_retry.sh
           if-no-files-found: error
-      - name: Build and test the standalone worker
+      - name: Build and test the CLI and frame worker
         run: |
           set -euo pipefail
           if [[ "$RUNNER_OS" == Windows ]]; then
@@ -103,18 +103,111 @@ jobs:
             # Only the upstream reference CLI needs the MSYS2 runtime DLLs.
             echo "VMAF_CLI_RUNTIME=$(cygpath -w "$MINGW_PREFIX/bin")" >> "$GITHUB_ENV"
           fi
-          cmake -S . -B build/portable -DPIXVQA_FRAME_WORKER_ONLY=ON -DPIXVQA_VMAF=ON \
+          cmake -S . -B build/portable -DPIXVQA_PORTABLE_CPU=ON \
+            -DPIXVQA_WORKER_VERSION="$(bash scripts/version.sh)" \
             -DCMAKE_BUILD_TYPE=Release -DPython3_EXECUTABLE="${{ steps.python.outputs.python-path }}"
           cmake --build build/portable --config Release --parallel
           ctest --test-dir build/portable -C Release --output-on-failure --no-tests=error
           cmake --build build/portable --config Release --target package
-      - name: Time a clean install and verify offline inference
-        # Git Bash on Windows exercises the launcher with GNU tar first on PATH.
+      - name: Verify the extracted CLI and worker without Python or system FFmpeg
         shell: bash
         run: python -u scripts/ci/test_portable_ai.py build/portable
-      - name: Save the tested archive and checksum
+      - name: Save the CPU archive and checksum
         uses: actions/upload-artifact@v7
         with:
-          name: pixvqa-worker-${{ matrix.os }}
-          path: build/portable/pixvqa-worker-*
+          name: pixvqa-cpu-${{ matrix.os }}
+          path: build/portable/pixvqa-cpu-*
           if-no-files-found: error
+
+  integration:
+    name: Install AI and test video-compare (${{ matrix.os }})
+    needs: build
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Keep the distribution on the older glibc baseline. The player
+          # uses Ubuntu 26.04's SDL3 packages and its own FFmpeg build.
+          - os: ubuntu-26.04
+            archive: ubuntu-24.04
+          - os: macos-15
+            archive: macos-15
+          - os: windows-2022
+            archive: windows-2022
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: pixvqa-cpu-${{ matrix.archive }}
+          path: build/portable
+      - uses: actions/checkout@v6
+        with:
+          repository: pixop/video-compare
+          ref: abaf1f74b99201c1f4ba3d043f9c817fb301841b
+          path: player
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Check the player and worker protocol
+        shell: bash
+        run: python player/tests/check_pixvqa_contract.py "$PWD"
+      - name: Install Linux player dependencies
+        if: runner.os == 'Linux'
+        uses: ./player/.github/actions/setup-linux
+      - name: Build Linux player
+        if: runner.os == 'Linux'
+        run: make -C player -j"$(nproc)" DEBUG_FLAGS= USE_PKG_CONFIG=1 tests/integration_video_compare
+      - name: Build macOS player
+        if: runner.os == 'macOS'
+        run: |
+          brew install ffmpeg sdl3 sdl3_ttf pkg-config
+          make -C player -j"$(sysctl -n hw.ncpu)" DEBUG_FLAGS= tests/integration_video_compare
+      - name: Set up Windows player toolchain
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          release: false
+          path-type: inherit
+          update: true
+          install: >-
+            make wget unzip tar p7zip
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-make
+      - name: Build Windows player with its pinned FFmpeg and SDL3
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        working-directory: player
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for dep in ffmpeg sdl3 sdl3_ttf; do
+            ./scripts/download_and_extract_windows_deps.sh "$dep"
+          done
+          mingw32-make -j"$(nproc)" DEBUG_FLAGS= USE_PINNED_WINDOWS_DEPS=1 tests/integration_video_compare.exe
+          cp ./*.dll /ucrt64/bin/{libgcc_s_seh-1,libstdc++-6,libwinpthread-1}.dll tests/
+          cygpath -aw ffmpeg-*/bin >> "$GITHUB_PATH"
+      - name: Test playback, time AI installation and verify offline CLI and player scores
+        shell: bash
+        run: |
+          app=player/tests/integration_video_compare
+          if [[ "$RUNNER_OS" == Windows ]]; then app+=.exe; fi
+          python -u scripts/ci/test_portable_ai.py build/portable "$app"
+      - name: Save player reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: playback-${{ matrix.os }}
+          path: |
+            build/player-*/*/*.json
+            build/player-*/*/*.csv
+            build/player-*/**/player.log
+            build/player-*/*.json
+          if-no-files-found: ignore

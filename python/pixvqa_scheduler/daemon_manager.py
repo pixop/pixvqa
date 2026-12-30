@@ -1,7 +1,6 @@
 """Spawn and attach to the cross-process admission daemon."""
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 import select
@@ -84,6 +83,8 @@ class _DaemonManager:
         raise RuntimeError(f"admission daemon startup timed out after {startup_timeout}s")
 
     def ensure(self, startup_timeout: float = _STARTUP_TIMEOUT_S) -> tuple[str, bytes]:
+        import fcntl
+
         if _probe(self._address, self._authkey):
             return self._address, self._authkey
         self._lock_file = open(self._lock_path, "a+", encoding="utf-8")

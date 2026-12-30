@@ -12,6 +12,7 @@ if __name__ == "__main__":
 
 from pixvqa_hdr_chipqa import (
     FEATURE_DIM,
+    PINNED_UPSTREAM_COMMIT,
     GOLDEN_FEATURE_SHA256,
     GOLDEN_SCORE,
     SCALER_NAME,
@@ -69,12 +70,22 @@ def resolve_python(explicit: str | None, env_var: str, *, required: bool = True)
     )
 
 
+def verified_install(repo: Path) -> bool:
+    from pixvqa_sources import CHIPQA, verified_export
+
+    try:
+        return verified_export(repo, PINNED_UPSTREAM_COMMIT, CHIPQA, set(_BUNDLED))
+    except (OSError, ValueError) as exc:
+        raise SetupError(str(exc)) from exc
+
+
 def validate_repo(repo: Path) -> dict[str, str]:
     repo = repo.expanduser().resolve()
     if not repo.is_dir():
         raise SetupError(f"HDR-ChipQA upstream checkout not found: {repo}")
     if not (repo / "hdr_chipqa.py").is_file():
         raise SetupError(f"upstream hdr_chipqa.py missing: {repo / 'hdr_chipqa.py'}")
+    verified_install(repo)
     out: dict[str, str] = {"repo": str(repo)}
     for name, expected in _BUNDLED.items():
         path = repo / name
@@ -142,6 +153,8 @@ print(json.dumps({{"quality_score": score, "feature_sha256": sha, "feature_dim":
 
 
 def git_revision(repo: Path) -> str | None:
+    if verified_install(repo):
+        return PINNED_UPSTREAM_COMMIT
     proc = subprocess.run(
         ["git", "-C", str(repo), "rev-parse", "HEAD"],
         capture_output=True,

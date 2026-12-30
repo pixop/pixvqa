@@ -39,8 +39,12 @@ def main(worker, probe, cmake, build, config, vmaf):
         (cwd / "config/learned_metrics.local.toml").write_text("unexpected")
         subprocess.run([target / probe.name], cwd=cwd, check=True, timeout=10)
         banner = subprocess.check_output([target / worker.name, "--version"], cwd=cwd, timeout=10)
-        assert b"FIPC/3.5" in banner, banner
-        version = banner.split()[1]
+        if banner.startswith(b"pixvqa version "):
+            assert b"decode: software" in banner, banner
+            version = banner.split()[2]
+        else:
+            assert b"FIPC/3.5" in banner, banner
+            version = banner.split()[1]
         demo = subprocess.check_output(
             [sys.executable, "-I", prefix / "examples/fipc_demo.py", target / worker.name],
             cwd=cwd, timeout=15, text=True)

@@ -8,9 +8,23 @@ PixVQA's own source is under the MIT License in `LICENSE`. Copyright (c) 2026
 Pixop ApS. That license does not relicense the third-party components below.
 See `docs/LICENSING.md`.
 
+## Portable CPU distribution
+
+The `pixvqa-cpu` archive contains the full CPU CLI, the frame worker and the
+VMAF models and notices listed below. It ships FFmpeg n8.1.3 as replaceable
+shared libraries and includes ffmpeg and ffprobe. The FFmpeg build disables
+GPL, version 3, nonfree components, network protocols and autodetection.
+It includes software decoders and links the BSD-licensed dav1d 1.5.1
+statically into libavcodec. The exact build script, configuration and
+notices are under `share/licenses/pixvqa/ffmpeg`. The matching source
+archives are in `pixvqa-codec-sources` in the same GitHub Actions run.
+
+The package excludes CUDA, Python runtimes and learned weights. The optional
+launcher downloads third-party packages and models separately.
+
 ## Standalone frame worker
 
-The CPU worker ships without FFmpeg, CUDA, Python environments or learned
+The smaller `pixvqa-worker` archive ships without FFmpeg, CUDA, Python environments or learned
 weights. The VMAF build includes the model files and statically links the
 pinned libvmaf and zimg. Its archive includes their notices next to PixVQA's
 license and the PU21 notice. The Windows UCRT64 package also includes the
@@ -27,7 +41,7 @@ The CPU decode binary and the GPU binary link libavformat, libavcodec, and
 libavutil dynamically. LGPL obligations for a distributed binary include
 providing the corresponding source, the exact configure flags, and a way for
 a recipient to relink. This repository does not vendor the FFmpeg source.
-The license-relevant flags are `--enable-shared`, `--disable-static`,
+For the separate NVIDIA build the license-relevant flags are `--enable-shared`, `--disable-static`,
 `--disable-gpl`, `--disable-version3`, `--enable-libdav1d`,
 `--enable-ffnvcodec`, `--enable-nvdec`, and `--enable-cuvid`,
 with swscale, encoders, muxers, and libx264 left disabled.
@@ -41,8 +55,8 @@ NVIDIA driver.
 ## libdav1d
 
 Version 1.5.1. BSD-2-Clause. libavcodec links it when FFmpeg is configured
-with `--enable-libdav1d`. A CPU decode build needs that shared library at
-runtime. It does not require CUDA.
+with `--enable-libdav1d`. The source installer uses a shared library. The portable
+package links dav1d into libavcodec. It does not require CUDA.
 
 ## libvmaf and the VMAF Models
 

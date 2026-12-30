@@ -1,0 +1,87 @@
+# PixVQA CPU package
+
+Extract the entire archive into a new writable folder. Keep `bin`, `lib`
+(where present) and `share` together. The same executable scores video
+files and accepts decoded frames from video-compare. Native metrics are
+ready immediately. You can use them offline without installing Python,
+FFmpeg, GPU drivers or any models.
+
+## Score a video
+
+From the extracted folder, use two videos with matching dimensions and
+frame rates. On Windows, replace `./bin/pixvqa` with `.\bin\pixvqa.exe`.
+
+```sh
+./bin/pixvqa --version
+./bin/pixvqa --help
+./bin/pixvqa --metrics psnr,ssim,xpsnr -r original.mp4 -t encoded.mp4
+./bin/pixvqa --metrics cambi -t encoded.mp4
+```
+
+For 1080p or 2160p SDR and PQ video, try `--metrics sdr` or
+`--metrics pq` to include VMAF. Automatic model selection uses the
+transfer, resolution and frame rate. The package includes 16 VMAF models.
+For raw YUV, supply the dimensions, format and frame rate explicitly.
+
+```sh
+./bin/pixvqa --metrics psnr,ssim -s 1920x1080 -f 420p:10 --fps 30 -r original.yuv -t encoded.yuv
+```
+
+This build uses software decoding and CPU metrics. Its private FFmpeg
+n8.1.3 libraries, `ffmpeg` and `ffprobe` support local media, including
+H.264, HEVC, AV1 with dav1d and VVC. The tools include a limited set of
+encoders and muxers for scoring. Leave them in the package folder.
+The [CLI reference](docs/CLI_USAGE.md) also covers options for other builds,
+including CUDA and NVDEC.
+
+## Add AI metrics
+
+This step is optional. Allow several GB of free space and internet access
+during setup. Use a short path on Windows. The launcher uses curl and tar,
+downloads a verified copy of uv, and sets up private Python runtimes,
+CPU packages and model files in `ai`. It tests each model on generated
+frames. Existing Python installations and your system PATH stay unchanged.
+
+| Platform | Run once in the extracted folder |
+| --- | --- |
+| Windows x64 | Double-click `install-ai.cmd` |
+| macOS on Apple Silicon | Open `install-ai.command` |
+| Linux x86-64 | Run `./install-ai.sh` |
+
+After setup you can run these examples offline. For SimpleVQA, choose an SDR
+clip at least eight seconds long. CVQA-HDR-NR needs at least two complete
+sampling intervals. Both use compressed video. ColorVideoVDP takes a
+reference and a test video.
+
+```sh
+./bin/pixvqa --metrics cvqa-hdr-nr -t encoded.mp4
+./bin/pixvqa --metrics simplevqa -t encoded.mp4
+./bin/pixvqa --metrics cvvdp -r original.mp4 -t encoded.mp4
+./bin/pixvqa --metrics hdr-chipqa -t encoded.mp4
+```
+
+## Use with video-compare
+
+Point video-compare to the same executable. For example, after AI setup
+open two SDR videos with at least 64 frames and press **Ctrl+M** when the
+buffer fills.
+
+```sh
+video-compare --pixvqa ./bin/pixvqa -f 64 -a on --metrics nr original.mp4 encoded.mp4
+```
+
+On Windows use `--pixvqa ".\bin\pixvqa.exe"`. The player starts the worker
+mode automatically. See [frame worker instructions](docs/FRAME_WORKER.md)
+for additional examples.
+
+## Move or remove
+
+Close PixVQA and video-compare before moving the folder. If you installed
+AI, run the launcher again at the new location to repair the Python paths.
+Rerunning also retries failed model downloads. It preserves custom
+`share/pixvqa/config/learned_metrics.local.toml` files. Delete the extracted
+folder to uninstall.
+
+Licenses, build flags and the FFmpeg build script are under
+`share/licenses/pixvqa`. The matching FFmpeg and dav1d source archives
+are the `pixvqa-codec-sources` artifact of the same GitHub Actions run.

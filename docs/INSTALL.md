@@ -62,6 +62,34 @@ for the CPU and CUDA profiles. For a separate, relocatable IPC binary,
 see [Packaging a standalone worker](FRAME_IPC.md#packaging-a-standalone-worker).
 For file scoring, see [CLI Usage](CLI_USAGE.md).
 
+## Build the portable CPU package
+
+To use an existing archive, see [Portable CPU](PORTABLE_CPU.md). To build
+the CLI and video-compare worker as a single executable, use a clean checkout
+and the toolchain for your platform in the
+[packaging workflow](../.github/workflows/portable-ai.yml).
+On Windows, run these steps in the MSYS2 UCRT64 shell with
+`CMAKE_GENERATOR=Ninja` and `CXX=g++`. On macOS, add Homebrew libtool's
+`libexec/gnubin` to PATH. Linux also requires `patchelf`.
+
+```sh
+bash scripts/build_libvmaf.sh
+bash scripts/build_portable_ffmpeg.sh
+cmake -S . -B build/cpu-package -DPIXVQA_PORTABLE_CPU=ON \
+  -DPIXVQA_WORKER_VERSION="$(bash scripts/version.sh)" -DCMAKE_BUILD_TYPE=Release
+cmake --build build/cpu-package --parallel
+ctest --test-dir build/cpu-package --output-on-failure --no-tests=error
+cmake --build build/cpu-package --target package
+python3 scripts/ci/test_portable_ai.py build/cpu-package
+```
+
+The last step exercises the extracted native package with an isolated PATH.
+Publish the archive and SHA-256 file from `build/cpu-package` together with
+the matching sources in `deps/portable-ffmpeg/sources` and the build scripts.
+Keep the source archives available for as long as the binaries are offered.
+The workflow tests the same archive with video-compare and the optional AI
+installer in a separate job.
+
 ## Rebuilding an Existing Installation
 
 If the guided installer has completed successfully, the ignored

@@ -1,4 +1,4 @@
-"""Install optional models in an extracted PixVQA frame worker, without system Python."""
+"""Install optional models in an extracted PixVQA package, without system Python."""
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
@@ -123,9 +123,12 @@ python = "../../../ai/env/{INTERPRETER}"
 
 [cvqa-hdr-nr]
 repository = "../../../ai/deps/CompressedVQA-HDR"
+checkpoint = "../../../ai/deps/CompressedVQA-HDR/NR_HDR_VQA.pth"
+profile = "../../../ai/deps/CompressedVQA-HDR/NR_HDR_VQA.npy"
 
 [simplevqa]
 repository = "../../../ai/deps/SimpleVQA"
+checkpoint = "../../../ai/deps/SimpleVQA/ckpts/UGC_BVQA_model.pth"
 
 [hdr-chipqa]
 repository = "../../../ai/deps/hdr_chipqa"
@@ -133,7 +136,7 @@ inference_python = "../../../ai/regression/{INTERPRETER}"
 """
     if CONFIG.exists():
         if CONFIG.read_text(encoding="utf-8") != config:
-            raise RuntimeError(f"Keeping your custom {CONFIG}. Run setup in a fresh worker folder.")
+            raise RuntimeError(f"Keeping your custom {CONFIG}. Run setup in a fresh PixVQA folder.")
         return
     temp = CONFIG.with_suffix(".tmp")
     temp.write_text(config, encoding="utf-8")
@@ -158,7 +161,7 @@ def score(metric):
 
 def main():
     if Path(sys.prefix) != AI / "env" or not Path(sys.base_prefix).is_relative_to(AI / "python"):
-        raise RuntimeError("Run the install-ai launcher from the extracted worker.")
+        raise RuntimeError("Run the install-ai launcher from the extracted package.")
     configure()
     for key in list(os.environ):
         if key.startswith("PIXVQA_"):

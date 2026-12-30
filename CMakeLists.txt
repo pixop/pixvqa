@@ -6,7 +6,16 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(PIXVQA_NATIVE "Enable -march=native" ON)
-option(PIXVQA_FRAME_WORKER_ONLY "Build just the portable frame worker without the POSIX file CLI" OFF)
+option(PIXVQA_FRAME_WORKER_ONLY "Build just the portable frame worker without the file CLI" OFF)
+
+option(PIXVQA_PORTABLE_CPU "Package the CPU CLI and frame worker with FFmpeg and VMAF" OFF)
+if(PIXVQA_PORTABLE_CPU)
+  if(PIXVQA_FRAME_WORKER_ONLY)
+    message(FATAL_ERROR "Choose either PIXVQA_PORTABLE_CPU or PIXVQA_FRAME_WORKER_ONLY")
+  endif()
+  set(PIXVQA_NATIVE OFF)
+  set(PIXVQA_VMAF ON)
+endif()
 
 option(PIXVQA_FRAME_SIMD "Include runtime-dispatched SSIM kernels in the Linux x86-64 worker" ON)
 option(PIXVQA_VMAF "Link pinned static libvmaf and zimg for VMAF and CAMBI (SDR and HDR)" OFF)
@@ -52,9 +61,66 @@ if(PIXVQA_FRAME_WORKER_ONLY)
   else()
     target_compile_definitions(pixvqa PRIVATE PIXVQA_SCALAR_ONLY PIXVQA_BUILD_KIND="cpu-scalar")
   endif()
-  if(PIXVQA_VMAF)
-    pixvqa_enable_vmaf(pixvqa)
+else()
+  add_library(pixvqa_core
+    src/metric_resolve.cpp
+    src/yuv_io.cpp
+    src/psnr.cpp
+    src/ssim_ref.cpp
+    src/msssim.cpp
+    src/thread_pool.cpp
+    src/xpsnr.cpp
+    src/hdr.cpp
+    src/ref_rgb_gamut_clamp.cpp
+    src/pu21.cpp
+    src/cambi_report.cpp
+  )
+
+  if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$" AND CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang)$")
+    target_sources(pixvqa_core PRIVATE src/ssim_simd.cpp src/msssim_avx2.cpp)
+  else()
+    target_compile_definitions(pixvqa_core PUBLIC PIXVQA_SCALAR_ONLY)
   endif()
+
+  target_include_directories(pixvqa_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_compile_options(pixvqa_core PRIVATE -O3 -Wall -Wextra)
+  if(PIXVQA_NATIVE)
+    target_compile_options(pixvqa_core PRIVATE -march=native)
+  endif()
+
+  target_link_libraries(pixvqa_core PUBLIC Threads::Threads)
+
+  add_executable(pixvqa src/main.cpp ${FRAME_SOURCES})
+  target_link_libraries(pixvqa PRIVATE pixvqa_core)
+  if(PIXVQA_VMAF)
+    target_sources(pixvqa PRIVATE src/cambi_live.cpp)
+  endif()
+  target_compile_definitions(pixvqa PRIVATE PIXVQA_BUILD_KIND="cpu")
+  target_compile_options(pixvqa PRIVATE -O3 -Wall -Wextra)
+
+  if(MINGW)
+    target_link_options(pixvqa PRIVATE -municode)
+  endif()
+  if(PIXVQA_PORTABLE_CPU)
+    target_compile_definitions(pixvqa PRIVATE PIXVQA_PORTABLE_CPU)
+    include(cmake/PortableFFmpeg.cmake)
+    install(FILES packaging/run_adapter.py DESTINATION share/pixvqa)
+    install(DIRECTORY python/pixvqa_scheduler DESTINATION share/pixvqa/python
+            FILES_MATCHING PATTERN "*.py" PATTERN "__pycache__" EXCLUDE)
+  endif()
+
+  add_executable(selftest src/selftest.cpp)
+  target_link_libraries(selftest PRIVATE pixvqa_core)
+  target_compile_options(selftest PRIVATE -O3 -Wall -Wextra)
+
+  add_test(NAME selftest COMMAND selftest)
+endif()
+
+if(PIXVQA_VMAF)
+  pixvqa_enable_vmaf(pixvqa)
+endif()
+
+if(PIXVQA_FRAME_WORKER_ONLY OR PIXVQA_PORTABLE_CPU)
   include(cmake/FramePackage.cmake)
   include(cmake/PortableAI.cmake)
   install(TARGETS pixvqa RUNTIME DESTINATION bin)
@@ -65,7 +131,12 @@ if(PIXVQA_FRAME_WORKER_ONLY)
   install(FILES LICENSE THIRD_PARTY_NOTICES.md licenses/PU21_BSD.txt DESTINATION share/licenses/pixvqa)
   install(FILES config/learned_metrics.example.toml DESTINATION share/pixvqa/config)
   install(FILES examples/fipc_demo.py DESTINATION examples)
-  install(FILES docs/FRAME_WORKER.md DESTINATION . RENAME README.md)
+  if(PIXVQA_PORTABLE_CPU)
+    install(FILES docs/PORTABLE_CPU.md DESTINATION . RENAME README.md)
+    install(FILES docs/FRAME_WORKER.md docs/CLI_USAGE.md DESTINATION docs)
+  else()
+    install(FILES docs/FRAME_WORKER.md DESTINATION . RENAME README.md)
+  endif()
   if(Python3_Interpreter_FOUND)
     add_executable(resource_probe tests/resource_probe.cpp)
     target_include_directories(resource_probe PRIVATE src)
@@ -74,45 +145,4 @@ if(PIXVQA_FRAME_WORKER_ONLY)
              "${CMAKE_BINARY_DIR}" "$<CONFIG>" "$<IF:$<BOOL:${PIXVQA_VMAF}>,ON,OFF>")
   endif()
   include(CPack)
-  return()
 endif()
-
-# CPU-only library. CUDA and FFmpeg builds use build_cuda.sh and build_decode.sh.
-add_library(pixvqa_core
-  src/yuv_io.cpp
-  src/psnr.cpp
-  src/ssim_ref.cpp
-  src/ssim_simd.cpp
-  src/msssim.cpp
-  src/msssim_avx2.cpp
-  src/thread_pool.cpp
-  src/xpsnr.cpp
-  src/hdr.cpp
-  src/ref_rgb_gamut_clamp.cpp
-  src/pu21.cpp
-  src/metric_resolve.cpp
-  src/cambi_report.cpp
-)
-
-target_include_directories(pixvqa_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-target_compile_options(pixvqa_core PRIVATE -O3 -Wall -Wextra)
-if(PIXVQA_NATIVE)
-  target_compile_options(pixvqa_core PRIVATE -march=native)
-endif()
-
-target_link_libraries(pixvqa_core PUBLIC Threads::Threads)
-
-add_executable(pixvqa src/main.cpp ${FRAME_SOURCES})
-target_link_libraries(pixvqa PRIVATE pixvqa_core)
-if(PIXVQA_VMAF)
-  target_sources(pixvqa PRIVATE src/cambi_live.cpp)
-  pixvqa_enable_vmaf(pixvqa)
-endif()
-target_compile_definitions(pixvqa PRIVATE PIXVQA_BUILD_KIND="cpu")
-target_compile_options(pixvqa PRIVATE -O3 -Wall -Wextra)
-
-add_executable(selftest src/selftest.cpp)
-target_link_libraries(selftest PRIVATE pixvqa_core)
-target_compile_options(selftest PRIVATE -O3 -Wall -Wextra)
-
-add_test(NAME selftest COMMAND selftest)

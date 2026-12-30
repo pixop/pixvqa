@@ -24,7 +24,7 @@ if not exist ai (
     mkdir ai || exit /b 1
     type nul > ai\.pixvqa-setup || exit /b 1
 ) else if not exist ai\.pixvqa-setup (
-    echo Keeping the existing ai directory. Extract the worker to a new folder.
+    echo Keeping the existing ai directory. Extract PixVQA to a new folder.
     exit /b 1
 )
 

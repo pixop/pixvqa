@@ -476,14 +476,14 @@ def _inline_extract_script(
     parent_pythonpath: str,
 ) -> str:
     return f"""
-import os, runpy, sys, tempfile
+import os, runpy, sys, types
 from pathlib import Path
 import pixvqa_hdr_chipqa.numpy_legacy_shim  # noqa: F401
 hdr = Path({str(repo)!r})
-tmp_pkg = hdr / "ChipQA" / "ChipQA_tmp"
-td = Path(tempfile.mkdtemp(prefix="pixvqa-hdr-chipqa-path-"))
-(td / "ChipQA").symlink_to(tmp_pkg, target_is_directory=True)
-for p in (str(td), str(hdr), {parent_pythonpath!r}):
+pkg = types.ModuleType("ChipQA")
+pkg.__path__ = [str(hdr / "ChipQA" / "ChipQA_tmp")]
+sys.modules["ChipQA"] = pkg
+for p in (str(hdr), {parent_pythonpath!r}):
     if p not in sys.path:
         sys.path.insert(0, p)
 import ChipQA.save_stats as _ss

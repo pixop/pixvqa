@@ -717,8 +717,14 @@ def execute(prepared: dict, interpretation: str, display: str, nframes: int, dev
     binary = prepared["binary"]
     out.parent.mkdir(parents=True, exist_ok=True)
     csv_path = out.with_suffix(".csv")
+    # The relocatable uv launcher on Unix requires external shell utilities.
+    # Run the packaged entry point directly even with an empty system PATH.
+    private = Path(__file__).resolve().parents[4] / "ai/env"
+    program = [binary]
+    if Path(sys.prefix).resolve() == private and Path(binary).parent == Path(sys.executable).parent:
+        program = [sys.executable, "-I", "-B", "-m", "pycvvdp.run_cvvdp"]
     cmd = [
-        binary, "--test", prepared["test_path"], "--ref", prepared["ref_path"], "--display", display,
+        *program, "--test", prepared["test_path"], "--ref", prepared["ref_path"], "--display", display,
         "--device", device, "--metric", "cvvdp", "--temp-padding", "replicate", "--result", str(csv_path),
     ]
     if prepared.get("gpu_mem_gb") is not None:
