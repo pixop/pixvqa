@@ -114,6 +114,10 @@ else()
   target_compile_options(selftest PRIVATE -O3 -Wall -Wextra)
 
   add_test(NAME selftest COMMAND selftest)
+  if(Python3_Interpreter_FOUND)
+    add_test(NAME cli_options COMMAND ${CMAKE_COMMAND} -E env "PIXVQA_BIN=$<TARGET_FILE:pixvqa>"
+             ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cli_options.py)
+  endif()
 endif()
 
 if(PIXVQA_VMAF)

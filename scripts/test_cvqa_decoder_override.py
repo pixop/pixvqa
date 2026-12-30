@@ -17,9 +17,9 @@ def main() -> int:
     sampler_source = inspect.getsource(adapter.preprocess_custom_interval)
     runner_source = inspect.getsource(adapter.run)
     preflight_source = inspect.getsource(adapter.preflight_video)
-    assert "FFmpegCapture(test)" in sampler_source
-    assert "FFmpegCapture(path)" in preflight_source
-    assert "preprocess_custom_interval(test, sampling, torch)" in runner_source
+    assert "FFmpegCapture(test, max_frames=max_frames" in sampler_source
+    assert "FFmpegCapture(path, max_frames=max_frames, fps=fps)" in preflight_source
+    assert "preprocess_custom_interval(test, sampling, torch, max_frames=max_frames)" in runner_source
     assert "_CaptureOverride" not in runner_source
     assert "VQA_NR.video_processing(test)" not in runner_source
     assert "PIXVQA_LEARNED_DECODER" not in inspect.getsource(adapter)

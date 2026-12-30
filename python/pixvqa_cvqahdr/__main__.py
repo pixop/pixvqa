@@ -11,6 +11,7 @@ import sys
 
 from pixvqa_cvqahdr.adapter import AdapterError, PreflightError, preflight, run
 from pixvqa_scheduler.admission import AdmissionError, optional_admission
+from pixvqa_video.ffmpeg_bgr import parse_fps
 
 
 @contextlib.contextmanager
@@ -104,6 +105,7 @@ def main(argv=None) -> int:
     )
     parser.add_argument("--max-frames", type=int, default=-1,
                         help="Limit scoring to this many decoded frames of the distorted video.")
+    parser.add_argument("--fps", type=parse_fps, help="Override the sampling rate (N or N/D).")
     parser.add_argument("--check", action="store_true",
                         help="Validate imports, assets, and the video sampler, then exit.")
     parser.add_argument("--protocol", choices=["json", "lines"], default="json",
@@ -115,7 +117,7 @@ def main(argv=None) -> int:
         with stdout_to_stderr():
             if args.check:
                 preflight(args.test, args.repo, args.checkpoint, args.profile, args.device,
-                          max_frames=args.max_frames)
+                          max_frames=args.max_frames, fps=args.fps)
             else:
                 with optional_admission("cvqa-hdr-nr"):
                     record = run(
@@ -127,6 +129,7 @@ def main(argv=None) -> int:
                         args.output_json,
                         args.verify_decoded_frames,
                         max_frames=args.max_frames,
+                        fps=args.fps,
                     )
     except AdmissionError as exc:
         print(f"pixvqa-cvqa-hdr-nr: admission: {exc}", file=sys.stderr)

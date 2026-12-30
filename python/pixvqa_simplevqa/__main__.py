@@ -10,6 +10,7 @@ from pixvqa_scheduler.admission import AdmissionError, optional_admission
 from pixvqa_device import DeviceError, resolve_device as select_device
 
 from pixvqa_video.ffmpeg_bins import FFmpegBinError, resolve_ffprobe_bin
+from pixvqa_video.ffmpeg_bgr import parse_fps
 
 from .adapter import InferenceError, SetupError, run, validate
 
@@ -50,7 +51,8 @@ def main(argv=None) -> int:
                     help="Override ffprobe path (default: pinned binary beside learned Python)")
     ap.add_argument("--timeout", type=int, default=3600)
     ap.add_argument("--max-frames", type=int, default=-1,
-                    help="Accepted for CLI parity; upstream demo scores the full clip.")
+                    help="Limit the spatial and motion samplers to this many decoded frames.")
+    ap.add_argument("--fps", type=parse_fps, help="Override the sampling rate (N or N/D).")
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--output-json", default="")
     ap.add_argument(
@@ -80,12 +82,12 @@ def main(argv=None) -> int:
         except FFmpegBinError as exc:
             print(f"pixvqa-simplevqa: {exc}", file=sys.stderr)
             return 2
-    if args.max_frames not in (-1, 0):
-        print("pixvqa-simplevqa: --max-frames is not enforced by the upstream demo (full-clip score)",
-              file=sys.stderr)
+    if (args.use_worker or args.use_shared_gpu_worker) and (args.max_frames != -1 or args.fps is not None):
+        ap.error("--max-frames and --fps require standalone file scoring")
     try:
         if args.check:
-            result = validate(args.repo, args.checkpoint, args.test, ffprobe=ffprobe)
+            result = validate(args.repo, args.checkpoint, args.test, ffprobe=ffprobe,
+                              max_frames=args.max_frames, fps=args.fps)
             result["status"] = "assets_and_imports_present"
             result["note"] = "SlowFast pretrained cache and successful inference not checked."
         else:
@@ -106,6 +108,8 @@ def main(argv=None) -> int:
                     device=dev,
                     ffprobe=ffprobe,
                     timeout=args.timeout,
+                    max_frames=args.max_frames,
+                    fps=args.fps,
                     use_worker=args.use_worker,
                     use_shared_gpu_worker=args.use_shared_gpu_worker,
                 )

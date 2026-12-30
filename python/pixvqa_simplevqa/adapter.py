@@ -426,7 +426,10 @@ def _format_duration_seconds(format_block: dict) -> float | None:
     return None
 
 
-def inspect_video(path: Path, ffprobe: str | None = None) -> dict:
+def inspect_video(path: Path, ffprobe: str | None = None, *,
+                  max_frames: int = -1, fps: float | None = None) -> dict:
+    if max_frames != -1 and max_frames <= 0:
+        raise SetupError("--max-frames expects a positive integer or -1")
     ffprobe = _resolved_ffprobe(ffprobe)
     path = path.expanduser().resolve()
     if not path.is_file():
@@ -484,8 +487,10 @@ def inspect_video(path: Path, ffprobe: str | None = None) -> dict:
         raise SetupError("ffprobe format record is not a JSON object")
     duration_s = _format_duration_seconds(fmt)
 
+    fps_override = fps is not None
     try:
-        fps = _parse_fps(stream)
+        if fps is None:
+            fps = _parse_fps(stream)
     except (KeyError, IndexError, ValueError, ZeroDivisionError, TypeError) as exc:
         raise SetupError("video metadata has no valid video stream/frame rate") from exc
 
@@ -496,15 +501,20 @@ def inspect_video(path: Path, ffprobe: str | None = None) -> dict:
 
     advertised_frame_count = nb_parsed
     frame_count_basis = "container" if nb_parsed is not None else "duration_estimate"
-    if is_mov_container(fmt.get("format_name")):
+    if max_frames > 0 or fps_override or is_mov_container(fmt.get("format_name")):
         if type(stream.get("index")) is not int:
             raise SetupError("ffprobe did not identify the selected video track")
         try:
             nb_parsed, frame_count_basis = resolve_presentation_frame_count(
                 ffprobe, path, nb_parsed, fmt.get("format_name"), stream=str(stream["index"]),
+                max_frames=max_frames,
             )
         except (OSError, ValueError, RuntimeError) as exc:
             raise SetupError(f"could not establish SimpleVQA presentation-frame count: {exc}") from exc
+
+    if max_frames > 0 or fps_override:
+        # The container duration describes the full clip at its original rate.
+        duration_s = nb_parsed / fps
 
     # Reject sub-second or invalid clips when duration is known.
     if duration_s is not None:
@@ -570,7 +580,7 @@ def verified_install(repo: Path) -> bool:
 
 def validate(repo: Path, checkpoint: Path, video: Path, *,
              check_imports: bool = True, probe_video: bool = True,
-             ffprobe: str | None = None) -> dict:
+             ffprobe: str | None = None, max_frames: int = -1, fps: float | None = None) -> dict:
     repo, checkpoint, video = (p.expanduser().resolve() for p in (repo, checkpoint, video))
     if not repo.is_dir():
         raise SetupError(f"upstream SimpleVQA checkout not found: {repo}")
@@ -591,7 +601,7 @@ def validate(repo: Path, checkpoint: Path, video: Path, *,
         missing = [name for name in REQUIRED_IMPORTS if importlib.util.find_spec(name) is None]
         if missing:
             raise SetupError("missing required Python modules: " + ", ".join(missing))
-    meta = inspect_video(video, ffprobe=ffprobe) if probe_video else {}
+    meta = inspect_video(video, ffprobe=ffprobe, max_frames=max_frames, fps=fps) if probe_video else {}
     tr = meta.get("transfer")
     if isinstance(tr, str) and tr.strip().lower() in _HDR_TRANSFER_REJECT:
         raise SetupError("SimpleVQA reference backend supports SDR only; PQ/HLG rejected")
@@ -821,14 +831,14 @@ def parse_score(text: str, expected_video: Path) -> float:
 def run(repo: Path, checkpoint: Path, video: Path, *,
         device: str = "cpu", ffprobe: str | None = None,
         timeout: int = 3600, use_worker: bool = False,
-        use_shared_gpu_worker: bool = False) -> dict:
+        use_shared_gpu_worker: bool = False, max_frames: int = -1, fps: float | None = None) -> dict:
     if device not in ("cpu", "cuda"):
         raise SetupError("device must be cpu or cuda")
     if timeout <= 0:
         raise SetupError("timeout must be positive")
     if use_worker and use_shared_gpu_worker:
         raise SetupError("use_worker and use_shared_gpu_worker are mutually exclusive")
-    info = validate(repo, checkpoint, video, ffprobe=ffprobe)
+    info = validate(repo, checkpoint, video, ffprobe=ffprobe, max_frames=max_frames, fps=fps)
     repo, checkpoint, video = Path(info["repo"]), Path(info["checkpoint"]), Path(info["video"])
     video_in = str(video)
     if use_shared_gpu_worker:
@@ -880,6 +890,16 @@ def run(repo: Path, checkpoint: Path, video: Path, *,
         else:
             demo = cuda_single_decode_overlay_test_demo(upstream_demo)
             upstream_test_demo = "cuda-streaming-motion-overlay"
+        if max_frames > 0 or fps is not None:
+            # Configure every capture in this staged demo, including the no-arg
+            # constructor followed by open(). No process-wide OpenCV changes.
+            if demo.count(_SIMPLEVQA_CAPTURE_HELPER) != 1:
+                raise SetupError("SimpleVQA capture initialization changed")
+            demo = demo.replace(
+                _SIMPLEVQA_CAPTURE_HELPER,
+                _SIMPLEVQA_CAPTURE_HELPER + "from functools import partial\n"
+                f"_pixvqa_video_capture = partial(_pixvqa_video_capture, max_frames={max_frames!r}, fps={fps!r})\n",
+            )
         try:
             if exported:
                 from . import SLOWFAST_NAME
@@ -945,6 +965,7 @@ def run(repo: Path, checkpoint: Path, video: Path, *,
         "checkpoint_sha256": digest(checkpoint),
         "upstream_repo": str(repo), "upstream_commit": git_revision(repo),
         "upstream_test_demo": upstream_test_demo,
+        "frames_evaluated": info["input"]["frame_count"],
         "video": str(video), "video_metadata": info["input"],
         "backend": "upstream-test_demo",
         "decoder": "ffmpeg-bgr24",

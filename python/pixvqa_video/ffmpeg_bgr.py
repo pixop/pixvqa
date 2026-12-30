@@ -60,10 +60,22 @@ class _DecoderStderr:
         return f"\nFFmpeg stderr (tail):\n{tail}" if tail else ""
 
 
+def parse_fps(value: str) -> float:
+    try:
+        fps = float(Fraction(value))
+    except (ValueError, ZeroDivisionError, OverflowError) as exc:
+        raise ValueError("invalid fps") from exc
+    if fps <= 0:
+        raise ValueError("fps must be positive")
+    return fps
+
+
 class FFmpegCapture:
     """Sequential FFmpeg BGR24 pipe with explicit subprocess lifecycle."""
 
-    def __init__(self, path=None, *args):
+    def __init__(self, path=None, *args, max_frames=-1, fps=None):
+        self._max_frames = max_frames
+        self._fps_override = fps
         self._proc = None
         self._stderr = None
         self._width = 0
@@ -104,14 +116,14 @@ class FFmpegCapture:
         index = stream["index"]
         self._width = int(stream["width"])
         self._height = int(stream["height"])
-        self._fps = float(Fraction(stream["avg_frame_rate"]))
+        self._fps = self._fps_override if self._fps_override is not None else parse_fps(stream["avg_frame_rate"])
         if self._fps <= 0 or self._width <= 0 or self._height <= 0:
             raise ValueError("invalid FFmpeg video geometry or frame rate")
         count = stream.get("nb_frames")
         self.advertised_frame_count = None if count in (None, "N/A") else int(count)
         self._frames, self.frame_count_basis = resolve_presentation_frame_count(
             ffprobe, source, self.advertised_frame_count,
-            (meta.get("format") or {}).get("format_name"), stream=str(index),
+            (meta.get("format") or {}).get("format_name"), stream=str(index), max_frames=self._max_frames,
         )
         # ffprobe reports coded dimensions. Keep raw BGR frames in that same
         # orientation, matching native decoding, rather than reshaping rotated pixels.
@@ -119,6 +131,7 @@ class FFmpegCapture:
             ffmpeg, "-hide_banner", "-loglevel", "error", "-xerror", "-nostdin", "-noautorotate",
             "-threads", "1", "-i", source, "-map", f"0:{index}",
             "-an", "-sn", "-dn", "-fps_mode", "passthrough",
+            *(["-frames:v", str(self._max_frames)] if self._max_frames > 0 else []),
             "-pix_fmt", "bgr24", "-f", "rawvideo", "-",
         ]
         self._read_frames = 0

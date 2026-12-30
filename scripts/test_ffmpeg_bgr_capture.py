@@ -184,6 +184,34 @@ class CountContracts(unittest.TestCase):
                 self.assertEqual(frame_count.resolve_presentation_frame_count("probe", path, None, "mp4")[0],31)
                 self.assertEqual(count.call_count,2)
 
+    def test_prefix_probe_stops_at_the_limit_and_caches_by_limit(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "unknown.mkv"
+            path.touch()
+            with patch.object(frame_count, "_prefix_count", side_effect=[100, 132]) as probe:
+                for limit, expected in ((100, 100), (100, 100), (200, 132)):
+                    count, _ = frame_count.resolve_presentation_frame_count(
+                        "probe", path, None, "matroska", stream="2", max_frames=limit)
+                    self.assertEqual(count, expected)
+                self.assertEqual(probe.call_count, 2)
+                self.assertEqual([call.args[1:] for call in probe.call_args_list], [("2", 100), ("2", 200)])
+
+    def test_simplevqa_prefix_uses_the_requested_time_base(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "sample.avi"
+            path.touch()
+            stream = {"index": 0, "nb_frames": "132", "avg_frame_rate": "25/1"}
+            def inspect(limit):
+                responses = [{"streams": [stream]}, {"format": {"duration": "5.28", "format_name": "avi"}}]
+                with patch.object(simple, "_run_ffprobe", side_effect=[
+                    subprocess.CompletedProcess([], 0, json.dumps(obj), "") for obj in responses
+                ]):
+                    return simple.inspect_video(path, ffprobe="probe", max_frames=limit, fps=12)
+            with self.assertRaisesRegex(simple.SetupError, "at least 8 spatial"):
+                inspect(95)
+            self.assertEqual(inspect(96)["duration_seconds"], 8)
+            self.assertEqual(inspect(200)["frame_count"], 132)
+
     def test_simplevqa_uses_presentation_count_for_minimum_length(self):
         with tempfile.TemporaryDirectory() as d:
             path=Path(d)/"edit.mp4"
@@ -231,8 +259,8 @@ def probe_counts(probe, path):
     return int(stream["nb_frames"]),int(stream["nb_read_frames"])
 
 
-def decode_hashes(path, expected_advertised, expected_presented, expected_basis):
-    with patch.dict(sys.modules, {"cv2": CV2}), FFmpegCapture(str(path)) as cap:
+def decode_hashes(path, expected_advertised, expected_presented, expected_basis, **options):
+    with patch.dict(sys.modules, {"cv2": CV2}), FFmpegCapture(str(path), **options) as cap:
         assert cap.isOpened()
         assert cap.getBackendName()=="FFMPEG_PIPE"
         assert cap.advertised_frame_count==expected_advertised
@@ -347,6 +375,11 @@ def real_fixtures(native=None):
         a,fps=decode_hashes(edited,advertised,presented,"mp4_edit_list_decoded_count")
         b,_=decode_hashes(edited,advertised,presented,"mp4_edit_list_decoded_count")
         assert a==b and fps==12.0
+        with patch.object(frame_count, "resolve_ffmpeg_bin", return_value=decoder):
+            prefix, rate = decode_hashes(edited, advertised, 10, "decoded_prefix", max_frames=10, fps=24)
+            assert prefix == a[:10] and rate == 24
+            limited, _ = decode_hashes(edited, advertised, presented, "decoded_count", max_frames=presented + 1)
+            assert limited == a
         # Independent FFmpeg playback oracle (no ignore_editlist, no resampling).
         raw=run_command(decoder,["-xerror","-nostdin","-threads","1","-i",str(edited),
                                  "-map","0:v:0","-an","-sn","-dn","-fps_mode","passthrough",
