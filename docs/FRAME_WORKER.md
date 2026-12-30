@@ -26,8 +26,9 @@ and read through `ENDINFO` to list metrics, presets and their options.
 Keep stderr separate for diagnostics. See `docs/FRAME_IPC.md` in the
 matching PixVQA checkout for the FIPC/3.5 protocol.
 
-Native metrics run on CPU without Python. Packages marked `no-vmaf`
-omit VMAF and CAMBI.
+GitHub releases include all native CPU metrics, including VMAF for SDR
+and HDR, and CAMBI. They run without Python. Local builds marked
+`no-vmaf` omit VMAF and CAMBI.
 
 ## Optional models
 

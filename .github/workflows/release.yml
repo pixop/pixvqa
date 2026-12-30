@@ -81,4 +81,4 @@ jobs:
           gh release create "$GITHUB_REF_NAME" "${assets[@]}" \
             --draft --verify-tag --prerelease="$prerelease" --generate-notes \
             --title "PixVQA $GITHUB_REF_NAME" \
-            --notes "The [CPU frame worker](https://github.com/$GH_REPO/blob/$GITHUB_REF_NAME/docs/FRAME_WORKER.md) archives accept decoded frames and include all native CPU metrics, including SDR and HDR VMAF and CAMBI. Learned metrics require separate environments and model assets."
+            --notes "These [CPU workers](https://github.com/$GH_REPO/blob/$GITHUB_REF_NAME/docs/FRAME_WORKER.md) score decoded frames with all native metrics, including SDR and HDR VMAF and CAMBI. Learned metrics require separate environments and model assets."
