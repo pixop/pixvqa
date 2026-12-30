@@ -10,6 +10,27 @@ The GitHub packages target Windows x64, macOS 15 or later on Apple
 Silicon, and Linux x86-64. The Linux build uses Ubuntu 24.04 and needs
 glibc 2.38 or later and libstdc++ with GLIBCXX_3.4.30.
 
+## First launch on macOS
+
+The Mac package uses ad hoc signatures and has not been notarized by Apple.
+Gatekeeper may block `pixvqa` and several bundled FFmpeg libraries (`.dylib`
+files) one at a time. Even if you plan to use video-compare, start by running
+`./bin/pixvqa --version` in Terminal from the extracted folder.
+
+If macOS says Apple could not verify a file is free of malware, proceed only
+if you trust the download and recognize the file as part of this package.
+
+1. Click **Done** in the alert.
+2. Open **System Settings → Privacy & Security** and scroll down to **Security**.
+3. Check the filename, click **Open Anyway** and confirm when prompted.
+4. Run `./bin/pixvqa --version` again. Repeat for each blocked library
+   until PixVQA prints its version.
+
+You may see separate prompts when you first use `ffmpeg`, `ffprobe` or
+`install-ai.command`, or after installing a new release. If macOS reports
+malware or says a file is damaged, stop and follow
+[Apple’s guidance](https://support.apple.com/en-us/102445).
+
 ## Score a video
 
 From the extracted folder, use two videos with matching dimensions and

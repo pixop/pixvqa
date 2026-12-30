@@ -67,7 +67,8 @@ For file scoring, see [CLI Usage](CLI_USAGE.md).
 
 ## Build the portable CPU package
 
-To use an existing archive, see [Portable CPU](PORTABLE_CPU.md). To build
+To use an existing archive, see [Portable CPU](PORTABLE_CPU.md), including
+[First launch on macOS](PORTABLE_CPU.md#first-launch-on-macos). To build
 the CLI and video-compare worker as a single executable, use a clean checkout
 and the toolchain for your platform in the
 [packaging workflow](../.github/workflows/portable-ai.yml).
