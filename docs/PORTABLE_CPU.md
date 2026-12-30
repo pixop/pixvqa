@@ -31,6 +31,38 @@ these steps after installing a new release. If macOS reports
 malware or says a file is damaged, stop and follow
 [Apple’s guidance](https://support.apple.com/en-us/102445).
 
+### Optional workaround if PixVQA hangs without an approval prompt
+
+If `./bin/pixvqa --version` hangs and **Open Anyway** never appears, press
+**Control-C**. If the approval prompt appears, use the steps above instead.
+
+> **Security warning** — This command copies PixVQA and its FFmpeg tools and
+> libraries without quarantine metadata. It bypasses the usual macOS
+> first-launch quarantine checks for those copies. Use it only if you trust
+> the source and have verified the download. **Stop if macOS reports malware
+> or a damaged file.**
+
+For a GitHub Actions download, run `shasum -a 256` followed by the path to
+the downloaded ZIP. Compare the result with the artifact digest for that
+exact build. A match confirms the ZIP came through unchanged. It does not
+guarantee the software is safe.
+
+Quit any running PixVQA jobs. In Terminal, run this once from the extracted
+PixVQA folder containing `bin`, `lib` and `share`.
+
+```sh
+test -x ./bin/pixvqa && test -d ./lib && mkdir pixvqa-original && mv bin lib pixvqa-original/ && /usr/bin/ditto --norsrc --noqtn pixvqa-original .
+```
+
+This saves the original `bin` and `lib` in `pixvqa-original` and uses macOS’s
+built-in `ditto` to recreate them with the same file contents, executable
+permissions and symbolic links, without copying quarantine metadata.
+Your existing paths and AI installation stay in place. No `sudo` is needed.
+
+Retry `./bin/pixvqa --version`. If copying failed, keep `pixvqa-original`
+and extract the archive into a new folder. Running the command again stops
+if the backup already exists.
+
 ### Do I need to approve ffmpeg and ffprobe?
 
 - **video-compare** sends decoded frames to PixVQA. Neither command needs
