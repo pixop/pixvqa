@@ -2,7 +2,7 @@ name: Portable CPU distribution
 
 on:
   push:
-    branches: [feature/portable-ai-setup]
+    branches: [feature/portable-ai-setup, feature/cli-metric-options]
   workflow_dispatch:
 
 permissions:

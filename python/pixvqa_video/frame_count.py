@@ -7,6 +7,7 @@ Only regular, unchanged local files are cached within the current process.
 """
 from __future__ import annotations
 
+import json
 import os
 import stat
 import subprocess
@@ -76,21 +77,48 @@ def _mp4_packet_summary(ffprobe: str, source: str, stream: str) -> tuple[int, bo
     return count, discarded
 
 
-def _decoded_count(ffprobe: str, source: str, stream: str) -> int:
-    return _positive_count(probe_checked(ffprobe, [
-        "-count_frames", "-select_streams", stream,
-        "-show_entries", "stream=nb_read_frames", "-of", "default=nw=1:nk=1", source,
-    ]), "decoded frame count")
+def _decoded_count(ffprobe: str, source: str, stream: str, limit: int = -1) -> int:
+    """Count presented frames, bounding the probe by packets for a prefix."""
+    packet_limit = limit
+    while True:
+        interval = (["-read_intervals", f"%+#{packet_limit}", "-count_packets"]
+                    if limit > 0 else [])
+        result = json.loads(probe_checked(ffprobe, [
+            "-select_streams", stream, *interval, "-count_frames", "-show_entries",
+            "stream=nb_read_frames,nb_read_packets", "-of", "json", source,
+        ]))
+        # MPEG-TS also lists tracks inside programs. Read only the top-level
+        # stream so the same count is never returned twice.
+        if len(result.get("streams", [])) != 1:
+            raise RuntimeError(f"ffprobe expected one video stream for {stream}")
+        info = result["streams"][0]
+        if limit < 0:
+            return _positive_count(info.get("nb_read_frames", "0"), "decoded frame count")
+
+        # ffprobe omits zero counts, e.g. when every packet so far is preroll.
+        frames = int(info.get("nb_read_frames", 0))
+        packets = int(info.get("nb_read_packets", 0))
+        if frames >= limit:
+            return limit
+        if packets < packet_limit:
+            return _positive_count(str(frames), "decoded prefix count")
+        # An edit list can discard the first packets. Allow for the deficit
+        # and grow the extra allowance geometrically for long prerolls.
+        packet_limit += max(limit - frames, packet_limit - limit)
 
 
 def _resolve_count(ffprobe: str, source: str, advertised: int | None,
-                   mov: bool, stream: str = "v:0") -> tuple[int, str]:
+                   mov: bool, stream: str = "v:0", max_frames: int = -1) -> tuple[int, str]:
+    if max_frames > 0 and (advertised is None or (mov and max_frames < advertised)):
+        count = _decoded_count(ffprobe, source, stream, max_frames)
+        return count, "decoded_prefix" if count == max_frames else "decoded_count"
     if advertised is None:
         return _decoded_count(ffprobe, source, stream), "decoded_count"
     if advertised <= 0:
         raise RuntimeError("FFmpegCapture requires a known positive frame count")
     if not mov:
-        return advertised, "container"
+        frames = min(advertised, max_frames) if max_frames > 0 else advertised
+        return frames, "container"
     packets, discarded = _mp4_packet_summary(ffprobe, source, stream)
     if not discarded and packets == advertised:
         return advertised, "container"
@@ -120,28 +148,31 @@ def _fingerprint(source: str) -> tuple[int, ...] | None:
 
 @lru_cache(maxsize=32)
 def _cached_count(ffprobe: str, source: str, advertised: int | None,
-                  mov: bool, stream: str, fingerprint: tuple[int, ...]) -> tuple[int, str]:
-    return _resolve_count(ffprobe, source, advertised, mov, stream)
+                  mov: bool, stream: str, fingerprint: tuple[int, ...],
+                  max_frames: int) -> tuple[int, str]:
+    return _resolve_count(ffprobe, source, advertised, mov, stream, max_frames)
 
 
 def resolve_presentation_frame_count(ffprobe: str, path: str | os.PathLike,
                                      advertised: int | None,
                                      format_name: str | None, *,
-                                     stream: str = "v:0") -> tuple[int, str]:
+                                     stream: str = "v:0", max_frames: int = -1) -> tuple[int, str]:
     """Return a positive presentation count and its provenance.
 
     The raw MP4 sample count remains available to callers as separate metadata.
     Cached counts are invalidated by file identity, size or timestamp changes.
     """
+    if max_frames != -1 and max_frames < 1:
+        raise ValueError("--max-frames expects a positive integer or -1")
     source = os.fspath(path)
     mov = is_mov_container(format_name)
     if advertised is not None and not mov:
-        return _resolve_count(ffprobe, source, advertised, mov, stream)
+        return _resolve_count(ffprobe, source, advertised, mov, stream, max_frames)
     fingerprint = _fingerprint(source)
     if fingerprint is None:
-        return _resolve_count(ffprobe, source, advertised, mov, stream)
+        return _resolve_count(ffprobe, source, advertised, mov, stream, max_frames)
     source = os.path.abspath(source)
-    count = _cached_count(ffprobe, source, advertised, mov, stream, fingerprint)
+    count = _cached_count(ffprobe, source, advertised, mov, stream, fingerprint, max_frames)
     if _fingerprint(source) != fingerprint:
         raise RuntimeError("video changed during presentation-frame-count probe")
     return count

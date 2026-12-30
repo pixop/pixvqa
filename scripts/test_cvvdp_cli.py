@@ -293,8 +293,15 @@ def test_mixed_input_prepare() -> None:
             script = Path(tmp) / "fake-cvvdp"
             script.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
             script.chmod(0o755)
+            try:
+                prepare_inputs(str(raw), "/tmp/dist.mp4", "pq", "standard_hdr_pq", 2, str(script),
+                               64, 64, 24, 1, None, raw_ref=True, raw_test=False)
+            except adapter.PreflightError as exc:
+                assert "--cvvdp-bin" in str(exc), exc
+            else:
+                raise AssertionError("mixed CVVDP silently ignored the requested binary")
             prepared = prepare_inputs(
-                str(raw), "/tmp/dist.mp4", "pq", "standard_hdr_pq", 2, str(script),
+                str(raw), "/tmp/dist.mp4", "pq", "standard_hdr_pq", 2, None,
                 64, 64, 24, 1, None, raw_ref=True, raw_test=False,
             )
             if not os.path.islink(prepared["ref_path"]) or prepared["test_path"] != "/tmp/dist.mp4":
@@ -303,7 +310,7 @@ def test_mixed_input_prepare() -> None:
             if os.path.basename(prepared["ref_path"]) != name:
                 raise SystemExit(f"bad symlink name {prepared['ref_path']}")
             prepared2 = prepare_inputs(
-                "/tmp/ref.mp4", str(raw), "pq", "standard_hdr_pq", 2, str(script),
+                "/tmp/ref.mp4", str(raw), "pq", "standard_hdr_pq", 2, None,
                 64, 64, 24, 1, None, raw_ref=False, raw_test=True,
             )
             if prepared2["ref_path"] != "/tmp/ref.mp4" or not os.path.islink(prepared2["test_path"]):
@@ -320,7 +327,7 @@ def test_mixed_input_prepare() -> None:
             if not os.path.islink(prepared_both["ref_path"]) or not os.path.islink(prepared_both["test_path"]):
                 raise SystemExit("both-raw layout wrong")
             prepared_sdr_both = prepare_inputs(
-                str(raw_ref2), str(raw_test2), "sdr", "standard_fhd", 2, str(script),
+                str(raw_ref2), str(raw_test2), "sdr", "standard_fhd", 2, None,
                 64, 64, 24, 1, None, raw_ref=True, raw_test=True,
             )
             if not (os.path.islink(prepared_sdr_both["ref_path"])

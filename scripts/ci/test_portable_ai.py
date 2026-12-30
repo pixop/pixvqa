@@ -61,12 +61,12 @@ def run_tool(root, name, *args, timeout=90):
     return result.stdout
 
 
-def encode(root, raw, size, hdr=False):
+def encode(root, raw, size, hdr=False, rate=25):
     output = raw.with_suffix(".mkv")
     trc, primaries, matrix = ("smpte2084", "bt2020", "bt2020nc") if hdr else ("bt709",) * 3
     tags = ["-color_range", "tv", "-color_trc", trc, "-colorspace", matrix, "-color_primaries", primaries]
     run_tool(root, "ffmpeg", "-v", "error", "-f", "rawvideo", "-s", size, "-pix_fmt",
-             "yuv420p10le" if hdr else "yuv420p", "-r", "25", *tags, "-i", raw,
+             "yuv420p10le" if hdr else "yuv420p", "-r", str(rate), *tags, "-i", raw,
              "-c:v", "ffv1", *tags, output)
     stream = run_tool(root, "ffprobe", "-v", "error", "-show_streams", "-of", "json", output)
     assert json.loads(stream)["streams"][0]["color_transfer"] == trc, stream
@@ -245,6 +245,25 @@ print(hashlib.sha256(values.tobytes()).hexdigest())
     assert record["feature_sha256"] == expected.decode().strip(), record
     print("PASS 612 HDR-ChipQA features match upstream", record["feature_sha256"])
 
+    # Compare complete feature vectors, not just the pooled score. The last
+    # five-frame temporal block is incomplete at this boundary.
+    raw = raw.rename(folder / "full.raw")
+    trimmed = folder / "first12.yuv"
+    with raw.open("rb") as source:
+        trimmed.write_bytes(source.read(960 * 540 * 3 // 2 * 12))
+    geometry = ["-s", "960x540", "-f", "420p:8", "--fps", "30"]
+    for path, options in ((trimmed, geometry), (raw, [*geometry, "-n", "12"]),
+                          (clip, ["--frames", "12"])):
+        result = json.loads(run_tool(root, "pixvqa", "--metrics", "hdr-chipqa", "-t", path,
+                                     *options, timeout=360))
+        assert result["frames_evaluated"] == 12, result
+        if path == trimmed:
+            prefix_digest = result["feature_sha256"]
+            assert prefix_digest != record["feature_sha256"]
+        else:
+            assert result["feature_sha256"] == prefix_digest, result
+    print("PASS HDR-ChipQA raw and compressed limits match the trimmed input", prefix_digest)
+
 
 def check_learned_cli(root):
     """Use only the bundled tools and score a real compressed file per model."""
@@ -252,22 +271,35 @@ def check_learned_cli(root):
         folder = Path(tmp).resolve()
         # SimpleVQA needs at least eight seconds. Use lossless compression so
         # the CPU-specific encoder optimizations cannot change the inputs.
-        def clip(name, count, seed):
+        def clip(name, count, seed, rate=25):
             path = folder / name
             generator = random.Random(seed)
             with path.open("wb") as file:
                 for _ in range(count):
                     file.write(generator.randbytes(256 * 256))
                     file.write(bytes([128]) * (256 * 128))
-            return encode(root, path, "256x256")
+            return encode(root, path, "256x256", rate=rate)
 
         ref = clip("reference Å.yuv", 6, 42)
         test = clip("distorted Å.yuv", 208, 43)
+        prefix = clip("first100.yuv", 100, 43, rate=12)
         chip = folder / "SDR Å.mp4"
         shutil.copyfile(ROOT / "samples/dist_hevc.mp4", chip)
+        binary = root / "bin" / ("pixvqa.exe" if os.name == "nt" else "pixvqa")
+        for metric, options, reason in (
+            ("simplevqa", ["-n", "95", "--fps", "12"], b"at least 8 spatial samples"),
+            ("hdr-chipqa", ["-n", "4"], b"at least 5 frames"),
+            ("hdr-chipqa", ["--dist-tf", "st2084"], b"PQ transfer requested"),
+        ):
+            failed = subprocess.run([binary, "--metrics", metric, "--device", "cpu", "-t", test, *options],
+                                    env=dict(os.environ, PATH=SYSTEM_PATH), cwd=root.parent,
+                                    capture_output=True, timeout=90)
+            assert failed.returncode == 2 and reason in failed.stderr, failed
+        print("PASS insufficient frame limits and contradictory test transfer rejected")
+
         for metric, args in (
             ("cvqa-hdr-nr", ["-n", "52"]),
-            ("simplevqa", []),
+            ("simplevqa", ["-n", "100", "--fps", "12"]),
             ("cvvdp", ["-r", ref, "-n", "6"]),
             ("hdr-chipqa", []),
         ):
@@ -287,11 +319,33 @@ def check_learned_cli(root):
                 runtime = record["runtime"]
                 assert runtime["cvvdp"]["commit_verified"], runtime
                 assert all(runtime[name]["version_matches_expected"] for name in ("torch", "torchvision")), runtime
+            if metric == "simplevqa":
+                trimmed = json.loads(run_tool(root, "pixvqa", "--metrics", "simplevqa", "--device",
+                                              "cpu", "-t", prefix, timeout=360))
+                for result in (record, trimmed):
+                    assert result["frames_evaluated"] == 100, result
+                    assert result["video_metadata"]["frame_count"] == 100, result
+                    assert result["video_metadata"]["fps"] == 12, result
+                assert value == trimmed[field], (value, trimmed[field])
+                print("PASS SimpleVQA limit and fps match the trimmed input", value)
             if metric == "hdr-chipqa":
                 check_chipqa(root, chip, record)
             assert record["metric"] == metric and math.isfinite(value), record
             assert record.get("device", "cpu") == "cpu", record
             print("Offline CLI", metric, value)
+
+        # The reference ends before the request. Both metrics must see the
+        # same 100 frames, with sample times derived from the explicit rate.
+        report = folder / "mixed.json"
+        run_tool(root, "pixvqa", "--metrics", "xpsnr,cvqa-hdr-nr", "--device", "cpu",
+                 "-r", prefix, "-t", test, "-n", "150", "--fps", "24000/1001",
+                 "--cvqahdr-output-json", report, timeout=360)
+        mixed = json.loads(report.read_bytes())
+        assert mixed["sampling"]["opencv_frame_count"] == 100, mixed["sampling"]
+        samples = mixed["temporal"]["samples"]
+        assert [s["frame_index"] for s in samples] == [12, 36, 60, 84], samples
+        assert math.isclose(samples[-1]["time_seconds"], 84 * 1001 / 24000), samples[-1]
+        print("PASS mixed XPSNR and CVQA respect the shorter input and rational fps")
 
 
 def check_catalog(root, app, learned):

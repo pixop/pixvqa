@@ -104,9 +104,21 @@ Native metrics work immediately. In an Ubuntu source checkout, use
 
 **Resource limits:** CVVDP can use substantial **GPU VRAM**; HDR-ChipQA can use substantial **host RAM**, especially with several jobs in parallel. See [Performance considerations](LEARNED_METRICS.md#performance-considerations).
 
+### Frame limits and sampling
+
+`-n N` or `--frames N` limits the input to the first N frames in presentation order. The limit counts video frames, including a partial final interval, even when a model samples only some of them. In a mixed run, the learned metrics also stop at the number of frames processed by the native metrics.
+
+- SimpleVQA needs at least eight complete one-second intervals at the rounded frame rate. At 12 fps, `-n 100` scores the first 100 frames. At 25 fps, use at least `-n 200`.
+- CVQA-HDR-NR needs at least two complete sampling intervals. It takes the midpoint of each complete interval.
+- HDR-ChipQA needs at least five frames. It accepts both `.raw` and `.yuv` for planar 4:2:0 input. Use `--dist-hdr-transfer` to specify the test transfer when it differs from the shared setting.
+
+Use `--fps N` or `--fps N/D` to override the sampling rate for CVQA-HDR-NR and SimpleVQA. It changes sample timing without dropping or duplicating frames. CVVDP reads the stream rate for compressed pairs. Its `--cvvdp-bin` override applies to compressed pairs and raw PQ or HLG pairs. Mixed inputs and SDR raw pairs require the CVVDP Python API.
+
+Give each `--*-output-json` option a distinct file path. CVVDP also writes a CSV with the same base name. PixVQA checks for collisions with other reports and video inputs before scoring.
+
 ### Concurrent learned-metric jobs
 
-The global scheduler requires Linux. Windows and macOS run metrics without it.
+The global scheduler covers CVQA-HDR-NR and SimpleVQA, whether run individually or together. It requires Linux. Windows and macOS run metrics without it.
 
 For multiple independent PixVQA processes (for example, GNU Parallel jobs), the optional **global admission scheduler** coordinates the learned GPU backends and queues work when its resource reservations or concurrency caps would be exceeded. It is **off by default**. Enable it with the public CLI flag:
 
@@ -164,12 +176,12 @@ Common options are listed below. For less frequently used backend, HDR, and comp
 | `-r PATH`, `-t PATH` | Reference (full-reference metrics) and required distorted video. |
 | `--input auto\|raw\|compressed` | Input-type override for subsequent inputs; default `auto`. |
 | `-s WxH`, `-f 420p\|422p\|444p[:8\|:10]` | Raw-video size and planar format; omitted bit depth means 10. |
-| `--fps N\|N/D` | Override frame rate; required when the input cannot supply a reliable constant rate for XPSNR/VMAF auto-selection. |
+| `--fps N\|N/D` | Override frame rate for XPSNR, VMAF auto-selection, raw video and [learned sampling](#frame-limits-and-sampling). |
 | `-n N`, `--frames N` | Maximum evaluated frames across selected metrics; default: common available duration. |
 | `-v 0..9` | Verbosity; `0` summary and requested windows, `1` per-frame plus summary (default `1`). |
 | `--threads auto\|N` | Native-metric worker threads; default `auto`. |
 | `--decode auto\|cpu\|gpu` | Native decoder; default `auto`. GPU requires NVDEC. |
-| `--device auto\|cpu\|gpu` | Metric device preference; default `auto`; VMAF uses CPU libvmaf; CAMBI defaults to CPU and supports explicit CUDA. |
+| `--device auto\|cpu\|gpu` | Metric device preference. VMAF and HDR-ChipQA run on CPU. HDR-ChipQA alone rejects `gpu`. In a mixed run, it warns and stays on CPU. CAMBI supports explicit CUDA. |
 | `--cambi-eotf auto\|sdr\|pq` | CAMBI transfer; default `auto` (metadata, otherwise SDR). |
 | `--window-frames N` | Non-overlapping reporting windows of 1–3000 frames. Omitted: each metric’s usual output. |
 | `--model PATH\|auto` | VMAF model; default `auto`. Explicit model overrides selection. |

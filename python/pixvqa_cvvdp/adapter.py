@@ -694,7 +694,12 @@ def prepare_inputs(ref, test, interpretation, display, nframes, cvvdp_bin, raw_w
                 counts.append(int(count))
         effective_frames = min(([nframes] if nframes > 0 else []) + counts) if (counts or nframes > 0) else -1
         display_model = check_display(interpretation, display)
-        binary = resolve_cvvdp_binary(cvvdp_bin)
+        if uses_python_video_source(raw_record, interpretation):
+            if cvvdp_bin:
+                raise PreflightError("--cvvdp-bin cannot be used with mixed inputs or SDR raw pairs")
+            binary = None
+        else:
+            binary = resolve_cvvdp_binary(cvvdp_bin)
     except BaseException:
         if links is not None:
             links.cleanup()

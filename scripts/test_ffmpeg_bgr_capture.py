@@ -167,6 +167,14 @@ class CountContracts(unittest.TestCase):
         with patch.object(frame_count, "_decoded_count", return_value=32):
             self.assertEqual(frame_count._resolve_count("probe", "file", None, True), (32, "decoded_count"))
 
+    def test_transport_stream_count_uses_only_the_selected_track(self):
+        # MPEG-TS lists the same track in its program and at the top level.
+        track = {"nb_read_frames": "23"}
+        data = {"programs": [{"streams": [track]}], "streams": [track]}
+        with patch.object(frame_count, "probe_checked", return_value=json.dumps(data)):
+            self.assertEqual(frame_count._resolve_count("probe", "file.ts", None, False),
+                             (23, "decoded_count"))
+
     def test_probe_errors_rejected_even_with_zero_exit(self):
         with patch.object(frame_count.subprocess, "run", return_value=subprocess.CompletedProcess([],0,"32","corrupt slice")):
             with self.assertRaisesRegex(RuntimeError, "corrupt slice"):
@@ -183,6 +191,55 @@ class CountContracts(unittest.TestCase):
                 path.write_bytes(b"xx")
                 self.assertEqual(frame_count.resolve_presentation_frame_count("probe", path, None, "mp4")[0],31)
                 self.assertEqual(count.call_count,2)
+
+    def test_prefix_probe_stops_at_the_limit_and_caches_by_limit(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "unknown.mkv"
+            path.touch()
+            with patch.object(frame_count, "_decoded_count", side_effect=[100, 132]) as probe:
+                for limit, expected in ((100, 100), (100, 100), (200, 132)):
+                    count, _ = frame_count.resolve_presentation_frame_count(
+                        "probe", path, None, "matroska", stream="2", max_frames=limit)
+                    self.assertEqual(count, expected)
+                self.assertEqual(probe.call_count, 2)
+                self.assertEqual([call.args[-2:] for call in probe.call_args_list], [("2", 100), ("2", 200)])
+
+    def test_prefix_probe_counts_presented_frames_after_preroll(self):
+        # The first ten packets are discarded. ffprobe omits a zero frame count.
+        responses = [
+            {"nb_read_packets": "10"},
+            {"nb_read_packets": "20", "nb_read_frames": "7"},
+            {"nb_read_packets": "23", "nb_read_frames": "10"},
+        ]
+        with patch.object(frame_count, "probe_checked", side_effect=[
+            json.dumps({"streams": [info]}) for info in responses
+        ]) as probe:
+            self.assertEqual(frame_count._resolve_count("probe", "file", 47, True, "2", 10),
+                             (10, "decoded_prefix"))
+            self.assertEqual(probe.call_count, 3)
+            for call in probe.call_args_list:
+                binary, args = call.args
+                self.assertEqual(binary, "probe")
+                self.assertEqual(args[args.index("-select_streams") + 1], "2")
+                self.assertIn("-read_intervals", args)
+                self.assertIn("-count_frames", args)
+                self.assertIn("-count_packets", args)
+
+    def test_simplevqa_prefix_uses_the_requested_time_base(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "sample.avi"
+            path.touch()
+            stream = {"index": 0, "nb_frames": "132", "avg_frame_rate": "25/1"}
+            def inspect(limit):
+                responses = [{"streams": [stream]}, {"format": {"duration": "5.28", "format_name": "avi"}}]
+                with patch.object(simple, "_run_ffprobe", side_effect=[
+                    subprocess.CompletedProcess([], 0, json.dumps(obj), "") for obj in responses
+                ]):
+                    return simple.inspect_video(path, ffprobe="probe", max_frames=limit, fps=12)
+            with self.assertRaisesRegex(simple.SetupError, "at least 8 spatial"):
+                inspect(95)
+            self.assertEqual(inspect(96)["duration_seconds"], 8)
+            self.assertEqual(inspect(200)["frame_count"], 132)
 
     def test_simplevqa_uses_presentation_count_for_minimum_length(self):
         with tempfile.TemporaryDirectory() as d:
@@ -231,8 +288,8 @@ def probe_counts(probe, path):
     return int(stream["nb_frames"]),int(stream["nb_read_frames"])
 
 
-def decode_hashes(path, expected_advertised, expected_presented, expected_basis):
-    with patch.dict(sys.modules, {"cv2": CV2}), FFmpegCapture(str(path)) as cap:
+def decode_hashes(path, expected_advertised, expected_presented, expected_basis, **options):
+    with patch.dict(sys.modules, {"cv2": CV2}), FFmpegCapture(str(path), **options) as cap:
         assert cap.isOpened()
         assert cap.getBackendName()=="FFMPEG_PIPE"
         assert cap.advertised_frame_count==expected_advertised
@@ -290,6 +347,8 @@ def real_fixtures(native=None):
                 assert ok and frame.shape == (64, 96, 3)
                 assert frame[0, 0, 0] > 200 and frame[0, 0, 2] < 30  # BGR blue
             assert cap.read() == (False, None)
+        prefix, rate = decode_hashes(multi, 4, 3, "decoded_prefix", max_frames=3)
+        assert len(prefix) == 3 and rate == 2
         # These upstream readers do not expose a stream selector to PixVQA.
         from pixvqa_cvvdp import adapter as cvvdp
         from pixvqa_hdr_chipqa import adapter as chipqa
@@ -342,11 +401,22 @@ def real_fixtures(native=None):
                              "-bf","2","-pix_fmt","yuv420p",str(source)])
         run_command(encoder,["-y","-ss","1.25","-i",str(source),"-t","2.5","-map","0:v:0",
                              "-c","copy","-avoid_negative_ts","disabled","-use_editlist","1",str(edited)])
+        transport = root / "broadcast.ts"
+        run_command(encoder, ["-y", "-i", str(source), "-c", "copy", str(transport)])
+        entire, _ = decode_hashes(transport, None, 60, "decoded_count")
+        prefix, _ = decode_hashes(transport, None, 10, "decoded_prefix", max_frames=10)
+        assert prefix == entire[:10]
+        print("PASS: MPEG-TS full length and first ten presentation frames")
+
         advertised,presented=probe_counts(probe,edited)
         assert advertised>presented, (advertised,presented)
         a,fps=decode_hashes(edited,advertised,presented,"mp4_edit_list_decoded_count")
         b,_=decode_hashes(edited,advertised,presented,"mp4_edit_list_decoded_count")
         assert a==b and fps==12.0
+        prefix, rate = decode_hashes(edited, advertised, 10, "decoded_prefix", max_frames=10, fps=24)
+        assert prefix == a[:10] and rate == 24
+        limited, _ = decode_hashes(edited, advertised, presented, "decoded_count", max_frames=presented + 1)
+        assert limited == a
         # Independent FFmpeg playback oracle (no ignore_editlist, no resampling).
         raw=run_command(decoder,["-xerror","-nostdin","-threads","1","-i",str(edited),
                                  "-map","0:v:0","-an","-sn","-dn","-fps_mode","passthrough",
