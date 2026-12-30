@@ -32,7 +32,7 @@ This build uses software decoding and CPU metrics. Its private FFmpeg
 n8.1.3 libraries, `ffmpeg` and `ffprobe` support local media, including
 H.264, HEVC, AV1 with dav1d and VVC. The tools include a limited set of
 encoders and muxers for scoring. Leave them in the package folder.
-The [CLI reference](docs/CLI_USAGE.md) also covers options for other builds,
+The CLI reference in `docs/CLI_USAGE.md` also covers options for other builds,
 including CUDA and NVDEC. The optional cross-process scheduler
 (`--scheduler-admission`) requires Linux. Windows and macOS run metrics
 without it.
@@ -74,7 +74,7 @@ video-compare --pixvqa ./bin/pixvqa -f 64 -a on --metrics nr original.mp4 encode
 ```
 
 On Windows use `--pixvqa ".\bin\pixvqa.exe"`. The player starts the worker
-mode automatically. See [frame worker instructions](docs/FRAME_WORKER.md)
+mode automatically. See `docs/FRAME_WORKER.md` in the extracted folder
 for additional examples.
 
 ## Move or remove

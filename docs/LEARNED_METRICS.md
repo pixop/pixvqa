@@ -27,7 +27,8 @@ decode video exclusively through a bounded-memory FFmpeg BGR24 pipe;
 OpenCV remains used for pixel resizing/color conversion only. Deterministic
 PyTorch inference uses FP32 by default, including CUDA convolutions.
 No decoder-selection macro or
-development environment variables are required. The installer provisions pinned
+development environment variables are required. The portable CPU package
+uses the FFmpeg tools in its own `bin` folder. The source installer provisions pinned
 FFmpeg n8.1.3 `ffmpeg` and `ffprobe` into the learned `.venv/bin` directory;
 learned decoding resolves those binaries directly (system `PATH` is not used).
 See [Production operations](operations/LEARNED_NR_PRODUCTION.md)
@@ -36,11 +37,13 @@ and [decoder bug-fix report](dev/LEARNED_METRIC_DECODER_BUGFIX_REPORT_2026-11-10
 
 ## Install
 
-For video-compare, use the [frame worker's private installer](FRAME_WORKER.md#use-with-video-compare).
-It uses the CPU PyTorch profile on Windows x64 and Linux x86-64, and the
-native PyTorch profile on Apple Silicon. It omits file decoding dependencies
-and downloads only the model code and assets needed by frame analysis.
-The file CLI has a separate installation procedure.
+If you extracted a portable CPU archive, use the
+[included launcher](FRAME_WORKER.md#use-with-video-compare).
+It installs private Python environments and models under `ai` for both
+the file CLI and video-compare. It uses CPU PyTorch on Windows x64
+and Linux x86-64, and native PyTorch on Apple Silicon.
+
+### Source checkout
 
 On Ubuntu, run the installer from the matching PixVQA checkout. The default
 Linux profile uses CUDA. For a CPU-only installation, choose `cpu` instead.

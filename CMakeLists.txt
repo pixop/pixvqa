@@ -133,7 +133,10 @@ if(PIXVQA_FRAME_WORKER_ONLY OR PIXVQA_PORTABLE_CPU)
   install(FILES examples/fipc_demo.py DESTINATION examples)
   if(PIXVQA_PORTABLE_CPU)
     install(FILES docs/PORTABLE_CPU.md DESTINATION . RENAME README.md)
-    install(FILES docs/FRAME_WORKER.md docs/CLI_USAGE.md docs/QCS.md docs/PU21.md DESTINATION docs)
+    install(FILES docs/FRAME_WORKER.md docs/FRAME_IPC.md docs/CLI_USAGE.md docs/QCS.md docs/PU21.md
+                  docs/LEARNED_METRICS.md docs/METRICS_AND_FORMATS.md docs/REFERENCE_RGB_GAMUT_CLAMP.md
+                  docs/PORTABLE_CPU.md docs/INSTALL.md docs/GETTING_STARTED.md DESTINATION docs)
+    install(FILES docs/dev/METRIC_SCHEDULER.md DESTINATION docs/dev)
     if(launcher)
       target_compile_definitions(pixvqa PRIVATE PIXVQA_AI_INSTALLER="${launcher}")
     endif()

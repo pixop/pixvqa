@@ -1,6 +1,9 @@
 # CLI Usage
 
-Use `./bin/pixvqa` from the repository (or `pixvqa` if it is on your `PATH`). Choose one or more metrics with `--metrics` and supply the video to evaluate with `-t`. Full-reference (FR) metrics also need an undistorted reference with `-r`; no-reference (NR) metrics do not.
+Use `./bin/pixvqa` from the extracted package or an installed checkout
+(`.\bin\pixvqa.exe` on Windows). Choose one or more metrics with
+`--metrics` and supply the video to evaluate with `-t`. Full-reference
+metrics also need an undistorted reference with `-r`.
 
 ## Examples
 
@@ -76,7 +79,11 @@ Use `--window-frames N` (1–3000) to report non-overlapping windows of N evalua
 
 ### Optional Learned Metrics
 
-To use the optional Python-based metrics, run `bash scripts/install_learned_metrics.sh` once. It sets up the Python environments and obtains the model assets automatically when downloads are available. Native metrics do **not** require this step. See [Learned Metrics](LEARNED_METRICS.md).
+In a portable CPU package, run the included `install-ai` launcher once.
+It sets up all four models for both file scoring and video-compare.
+The `sdr` and `pq` groups include CVQA-HDR-NR and need this step.
+Native metrics work immediately. In an Ubuntu source checkout, use
+`bash scripts/install_learned_metrics.sh`. See [Learned Metrics](LEARNED_METRICS.md).
 
 **SDR video is not limited to SimpleVQA.** You can evaluate SDR using native metrics or other compatible learned metrics. SimpleVQA itself accepts only compressed SDR video. All supported metrics use the same `pixvqa` command.
 
@@ -97,6 +104,8 @@ To use the optional Python-based metrics, run `bash scripts/install_learned_metr
 **Resource limits:** CVVDP can use substantial **GPU VRAM**; HDR-ChipQA can use substantial **host RAM**, especially with several jobs in parallel. See [Performance considerations](LEARNED_METRICS.md#performance-considerations).
 
 ### Concurrent learned-metric jobs
+
+The global scheduler requires Linux. Windows and macOS run metrics without it.
 
 For multiple independent PixVQA processes (for example, GNU Parallel jobs), the optional **global admission scheduler** coordinates the learned GPU backends and queues work when its resource reservations or concurrency caps would be exceeded. It is **off by default**. Enable it with the public CLI flag:
 

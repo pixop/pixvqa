@@ -1,11 +1,13 @@
 # PixVQA frame worker
 
 Use this worker to score decoded RGB frames from your application. It runs
-locally over private pipes. For video files, use the full PixVQA CLI.
+locally over private pipes. The portable CPU archive uses the same
+`bin/pixvqa` executable for video files and frame analysis. A custom
+worker-only build accepts only frames.
 
 ## Use with video-compare
 
-Extract the entire worker archive into a writable folder. Keep the files
+Extract the entire archive into a writable folder. Keep the files
 together. Native metrics work immediately, including VMAF and CAMBI for
 SDR and HDR. The optional setup adds
 CVQA-HDR-NR, SimpleVQA, ColorVideoVDP and HDR-ChipQA.

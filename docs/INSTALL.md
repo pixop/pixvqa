@@ -1,6 +1,9 @@
-# Manual Installation (Ubuntu)
+# Building PixVQA
 
-For most users, the [guided installer](GETTING_STARTED.md) is simpler and recommended. This page is for **building PixVQA from source with dependencies already installed**. Supported systems: Ubuntu 22.04/24.04 x86-64 (including WSL2). Native Windows builds are not validated.
+For Windows x64, Apple Silicon or Linux x86-64, see
+[Build the portable CPU package](#build-the-portable-cpu-package).
+The following Make targets and the [guided installer](GETTING_STARTED.md)
+support Ubuntu 22.04/24.04 x86-64, including WSL2.
 
 ## Requirements
 
@@ -89,6 +92,18 @@ the matching sources in `deps/portable-ffmpeg/sources` and the build scripts.
 Keep the source archives available for as long as the binaries are offered.
 The workflow tests the same archive with video-compare and the optional AI
 installer in a separate job.
+
+To run the full CPU regression suite on macOS, install a host FFmpeg with
+test encoders, generate the VVC fixture and point the suite at the extracted
+binary. The fixture script builds VVenC and VVdeC for independent comparison.
+
+```sh
+bash scripts/ci/prepare_vvc_fixture.sh
+export PIXVQA_VVC_FIXTURE="$PWD/reports/qa/vvc-fixture/synthetic.vvc"
+export PIXVQA_VVC_REFERENCE="$PWD/reports/qa/vvc-fixture/reference.yuv"
+export PIXVQA_VVC_SIZE=176x144
+python3 scripts/run_qa.py --profile full --cpu /path/to/extracted/bin/pixvqa
+```
 
 ## Rebuilding an Existing Installation
 

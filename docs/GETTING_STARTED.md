@@ -1,6 +1,8 @@
 # Installation & Builds
 
-PixVQA supports Ubuntu 22.04/24.04 x86-64 (including WSL2). Native Windows builds are not validated.
+For Windows x64, Apple Silicon and Linux x86-64, extract the
+[portable CPU package](PORTABLE_CPU.md) to score files or use video-compare.
+The source installer below supports Ubuntu 22.04/24.04 x86-64 (including WSL2).
 
 ## Guided Installation (Recommended)
 
