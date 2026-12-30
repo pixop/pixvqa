@@ -15,9 +15,10 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "tests"))
+sys.path[:0] = [str(ROOT / "tests"), str(ROOT / "python")]
 from frame_cvqa import Worker
 from frame_sequence import sequence
+from pixvqa_hdr_chipqa.upstream_env import child_runner_script
 
 SYSTEM_PATH = os.environ["SystemRoot"] + "\\System32" if os.name == "nt" else ""
 
@@ -60,13 +61,13 @@ def run_tool(root, name, *args, timeout=90):
     return result.stdout
 
 
-def encode(root, raw, size, hdr=False, codec="ffv1"):
-    output = raw.with_suffix(".mkv" if codec == "ffv1" else ".mp4")
+def encode(root, raw, size, hdr=False):
+    output = raw.with_suffix(".mkv")
     trc, primaries, matrix = ("smpte2084", "bt2020", "bt2020nc") if hdr else ("bt709",) * 3
     tags = ["-color_range", "tv", "-color_trc", trc, "-colorspace", matrix, "-color_primaries", primaries]
     run_tool(root, "ffmpeg", "-v", "error", "-f", "rawvideo", "-s", size, "-pix_fmt",
              "yuv420p10le" if hdr else "yuv420p", "-r", "25", *tags, "-i", raw,
-             "-c:v", codec, *tags, output)
+             "-c:v", "ffv1", *tags, output)
     stream = run_tool(root, "ffprobe", "-v", "error", "-show_streams", "-of", "json", output)
     assert json.loads(stream)["streams"][0]["color_transfer"] == trc, stream
     return output
@@ -138,6 +139,8 @@ def check_native(root):
     assert "decode: software" in run_tool(root, "pixvqa", "--version")
     for tool in ("ffmpeg", "ffprobe"):
         assert "version n8.1.3" in run_tool(root, tool, "-version")
+    for guide in ("CLI_USAGE", "FRAME_WORKER", "LEARNED_METRICS", "METRICS_AND_FORMATS"):
+        assert (root / "docs" / (guide + ".md")).is_file(), guide
     notices = ["netflix-vmaf/LICENSE", "netflix-vmaf/NOTICE", "zimg/COPYING",
                "ffmpeg/COPYING.LGPLv2.1", "ffmpeg/dav1d-COPYING"]
     if os.name == "nt":
@@ -216,12 +219,39 @@ def install(root, env, label):
     return scores
 
 
+def check_chipqa(root, clip, record):
+    """Compare all 612 features with the pinned, unaccelerated upstream extractor."""
+    folder = clip.parent
+    raw, features = folder / "sdr.yuv", folder / "features.z"
+    run_tool(root, "ffmpeg", "-v", "error", "-i", clip, "-pix_fmt", "yuv420p", "-f", "rawvideo", raw)
+    assert raw.stat().st_size == 960 * 540 * 3 // 2 * 60
+
+    python = root / "ai/env" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    env = dict(os.environ, PATH=SYSTEM_PATH, PYTHONNOUSERSITE="1", MPLCONFIGDIR=str(folder / "matplotlib"),
+               PYTHONPATH=str(root / "share/pixvqa/python"),
+               PIXVQA_HDR_CHIPQA_REPO=str(root / "ai/deps/hdr_chipqa"))
+    runner = folder / "reference.py"
+    runner.write_text(child_runner_script(), encoding="utf-8")
+    subprocess.run([python, "-B", "-X", "utf8", runner, "--input_file", raw, "--results_file", features,
+                    "--width", "960", "--height", "540", "--bit_depth", "8", "--color_space", "BT709"],
+                   env=env, check=True, timeout=360)
+    digest = """import hashlib, joblib, sys
+values = joblib.load(sys.argv[1])["features"]
+assert values.shape == (612,)
+print(hashlib.sha256(values.tobytes()).hexdigest())
+"""
+    expected = subprocess.check_output([python, "-I", "-B", "-c", digest, features], env=env, timeout=30)
+    assert record["pipeline"] == "sdr" and record["feature_dim"] == 612, record
+    assert record["feature_sha256"] == expected.decode().strip(), record
+    print("PASS 612 HDR-ChipQA features match upstream", record["feature_sha256"])
+
+
 def check_learned_cli(root):
     """Use only the bundled tools and score a real compressed file per model."""
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp).resolve()
-        # SimpleVQA needs at least eight seconds. Keep the perceptual cases
-        # shorter and use textured inputs for the HDR-ChipQA spatial features.
+        # SimpleVQA needs at least eight seconds. Use lossless compression so
+        # the CPU-specific encoder optimizations cannot change the inputs.
         def clip(name, count, seed):
             path = folder / name
             generator = random.Random(seed)
@@ -229,10 +259,12 @@ def check_learned_cli(root):
                 for _ in range(count):
                     file.write(generator.randbytes(256 * 256))
                     file.write(bytes([128]) * (256 * 128))
-            return encode(root, path, "256x256", codec="mpeg4")
+            return encode(root, path, "256x256")
 
         ref = clip("reference Å.yuv", 6, 42)
         test = clip("distorted Å.yuv", 208, 43)
+        chip = folder / "SDR Å.mp4"
+        shutil.copyfile(ROOT / "samples/dist_hevc.mp4", chip)
         for metric, args in (
             ("cvqa-hdr-nr", ["-n", "52"]),
             ("simplevqa", []),
@@ -243,16 +275,20 @@ def check_learned_cli(root):
             key = "cvqahdr" if metric == "cvqa-hdr-nr" else metric
             output = run_tool(root, "pixvqa", "--metrics", metric, "--device", "cpu",
                               f"--{key}-output-json", report,
-                              "-t", ref if metric == "hdr-chipqa" else test, *args, timeout=360)
+                              "-t", chip if metric == "hdr-chipqa" else test, *args, timeout=360)
             record = json.loads(output)
             stored = json.loads(report.read_bytes())
             field = "jod" if metric == "cvvdp" else "quality_score"
             value = record[field]
             assert stored[field] == value, stored
             if metric == "cvvdp":
+                csv = report.with_suffix(".csv").read_text(encoding="utf-8")
+                assert ref.name in csv and test.name in csv, csv
                 runtime = record["runtime"]
                 assert runtime["cvvdp"]["commit_verified"], runtime
                 assert all(runtime[name]["version_matches_expected"] for name in ("torch", "torchvision")), runtime
+            if metric == "hdr-chipqa":
+                check_chipqa(root, chip, record)
             assert record["metric"] == metric and math.isfinite(value), record
             assert record.get("device", "cpu") == "cpu", record
             print("Offline CLI", metric, value)

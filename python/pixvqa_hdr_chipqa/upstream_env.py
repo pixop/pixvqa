@@ -45,18 +45,16 @@ def make_extract_env(hdr_repo: Path) -> tuple[dict[str, str], str | None, Path |
 def child_runner_script() -> str:
     """Small bootstrap executed inside the feature Python subprocess."""
     return r'''
-import os, runpy, sys, tempfile
+import os, runpy, sys, types
 from pathlib import Path
 # numpy legacy aliases before hdr_chipqa imports
 import pixvqa_hdr_chipqa.numpy_legacy_shim  # noqa: F401
 hdr = Path(os.environ["PIXVQA_HDR_CHIPQA_REPO"]).resolve()
-tmp_pkg = hdr / "ChipQA" / "ChipQA_tmp"
-td = Path(tempfile.mkdtemp(prefix="pixvqa-hdr-chipqa-path-"))
-link = td / "ChipQA"
-link.symlink_to(tmp_pkg, target_is_directory=True)
-for p in (str(td), str(hdr), str(Path(__file__).resolve().parent.parent)):
-    if p not in sys.path:
-        sys.path.insert(0, p)
+# Windows can require special permissions to create symbolic links.
+pkg = types.ModuleType("ChipQA")
+pkg.__path__ = [str(hdr / "ChipQA" / "ChipQA_tmp")]
+sys.modules["ChipQA"] = pkg
+sys.path.insert(0, str(hdr))
 import ChipQA.save_stats as _ss
 if not hasattr(_ss, "extract_subband_feats"):
     _ss.extract_subband_feats = _ss._extract_subband_feats

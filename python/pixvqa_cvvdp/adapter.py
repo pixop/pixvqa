@@ -731,11 +731,11 @@ def execute(prepared: dict, interpretation: str, display: str, nframes: int, dev
     binary = prepared["binary"]
     out.parent.mkdir(parents=True, exist_ok=True)
     csv_path = out.with_suffix(".csv")
-    # The relocatable uv launcher on Unix requires external shell utilities.
-    # Run the packaged entry point directly even with an empty system PATH.
+    # Bypass uv's shell launcher with an empty PATH. Isolated Python ignores
+    # PYTHONUTF8, so request UTF-8 for filenames in the Windows logs and CSV.
     program = [binary]
     if private_runtime() and Path(binary).parent == Path(sys.executable).parent and Path(binary).stem == "cvvdp":
-        program = [sys.executable, "-I", "-B", "-m", "pycvvdp.run_cvvdp"]
+        program = [sys.executable, "-I", "-B", "-X", "utf8", "-m", "pycvvdp.run_cvvdp"]
     cmd = [
         *program, "--test", prepared["test_path"], "--ref", prepared["ref_path"], "--display", display,
         "--device", device, "--metric", "cvvdp", "--temp-padding", "replicate", "--result", str(csv_path),
