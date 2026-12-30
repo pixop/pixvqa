@@ -18,9 +18,10 @@ frame rates. On Windows, replace `./bin/pixvqa` with `.\bin\pixvqa.exe`.
 ./bin/pixvqa --metrics cambi -t encoded.mp4
 ```
 
-For 1080p or 2160p SDR and PQ video, try `--metrics sdr` or
-`--metrics pq` to include VMAF. Automatic model selection uses the
-transfer, resolution and frame rate. The package includes 16 VMAF models.
+For 1080p or 2160p SDR and PQ video, try `--metrics psnr,ssim,vmaf`.
+PixVQA selects one of 16 bundled VMAF models using the transfer,
+resolution and frame rate. The `sdr` and `pq` groups also run CVQA-HDR-NR,
+so use those groups after setting up the optional models.
 For raw YUV, supply the dimensions, format and frame rate explicitly.
 
 ```sh

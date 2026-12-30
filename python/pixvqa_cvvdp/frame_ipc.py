@@ -135,12 +135,8 @@ def load(requested, threads):
     import pycvvdp
     import torch
 
-    # Release installs use an archive and record the revision beside the
-    # interpreter. Direct VCS installations provide it in direct_url.json.
     package = runtime_metadata()["cvvdp"]
-    stamp = Path(sys.prefix) / "COLORVIDEOVDP_COMMIT"
-    revision = package["actual_commit"] or (stamp.read_text().strip() if stamp.is_file() else "")
-    if package["version"] != PINNED_VERSION or revision != PINNED_COMMIT:
+    if package["version"] != PINNED_VERSION or package["actual_commit"] != PINNED_COMMIT:
         raise RuntimeError("ColorVideoVDP version or revision does not match PixVQA")
     set_threads(threads)
     selected = resolve_frame_device(requested, torch)

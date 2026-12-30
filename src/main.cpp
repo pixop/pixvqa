@@ -1,5 +1,5 @@
-#include "cli_platform.hpp"
 #include "backend_log.hpp"
+#include "cli_platform.hpp"
 #include "frame_ipc.hpp"
 #include "learned_config.hpp"
 #include "resources.hpp"
@@ -268,7 +268,10 @@ void usage(const char* argv0) {
       "\n"
       "Compare reference and distorted sequences. Select metrics with --metrics.\n"
       "Groups: sdr, pq, hlg; add resource-intensive metrics explicitly (e.g. pq,cvvdp).\n"
-      "CVVDP and HDR-ChipQA are opt-in; neither is included in sdr/pq/hlg groups.\n"
+      "The sdr and pq groups include CVQA-HDR-NR. CVVDP and HDR-ChipQA are opt-in.\n"
+#ifdef PIXVQA_AI_INSTALLER
+      "Run " PIXVQA_AI_INSTALLER " in the package folder to add the optional AI metrics.\n"
+#endif
       "\n"
       "Input\n"
       "  -r, -t PATH          Reference and distorted inputs (-r optional for NR only).\n"
@@ -307,6 +310,7 @@ void usage(const char* argv0) {
       "  --version            Print version and build capabilities.\n"
       "\n"
       "Examples\n"
+      "  pixvqa --metrics psnr,ssim,xpsnr -r ref.mp4 -t test.mp4\n"
       "  pixvqa --metrics sdr -r ref.mp4 -t test.mp4\n"
       "  pixvqa --metrics pq -r ref.mp4 -t test.mp4 --qcs\n"
       "  pixvqa --metrics hlg -r ref.mp4 -t test.mp4 --qcs\n"
@@ -2118,14 +2122,14 @@ const char* device_token(const Options& opt) {
   return "auto";
 }
 
-bool make_backend_directory(std::string& path, const char* pattern, const char* label) {
+bool make_backend_directory(std::string& path, const char* prefix, const char* label) {
   if (!path.empty()) return true;
 #ifdef _WIN32
   std::error_code ec;
   const auto root = std::filesystem::temp_directory_path(ec);
   std::random_device random;
   for (int attempt = 0; !ec && attempt < 32; ++attempt) {
-    auto dir = root / ("pixvqa-" + std::to_string(random()));
+    const auto dir = root / (prefix + std::to_string(random()));
     if (std::filesystem::create_directory(dir, ec)) {
       path = dir.u8string();
       return true;
@@ -2134,13 +2138,13 @@ bool make_backend_directory(std::string& path, const char* pattern, const char* 
   std::fprintf(stderr, "pixvqa: could not create %s temporary directory\n", label);
   return false;
 #else
-  std::vector<char> buffer(pattern, pattern + std::strlen(pattern) + 1);
-  if (!mkdtemp(buffer.data())) {
+  std::string pattern = std::string("/tmp/") + prefix + "XXXXXX";
+  if (!mkdtemp(pattern.data())) {
     std::fprintf(stderr, "pixvqa: could not create %s temporary directory: %s\n", label,
                  std::strerror(errno));
     return false;
   }
-  path = buffer.data();
+  path = pattern;
   return true;
 #endif
 }
@@ -2148,7 +2152,7 @@ bool make_backend_directory(std::string& path, const char* pattern, const char* 
 bool cvvdp_command(LearnedPlan& plan, std::vector<std::string>& args) {
   const CvvdpOptions& cvvdp = plan.cvvdp;
   if (!cvvdp.output_json_set &&
-      !make_backend_directory(plan.cvvdp_temporary.path, "/tmp/pixvqa-cvvdp-XXXXXX", "CVVDP"))
+      !make_backend_directory(plan.cvvdp_temporary.path, "pixvqa-cvvdp-", "CVVDP"))
     return false;
   const std::string output_json =
       cvvdp.output_json_set ? cvvdp.output_json : plan.cvvdp_temporary.path + "/result.json";
@@ -2187,7 +2191,7 @@ bool cvvdp_command(LearnedPlan& plan, std::vector<std::string>& args) {
 bool cvqahdr_command(LearnedPlan& plan, std::vector<std::string>& args) {
   const CvqaHdrNrOptions& cvqahdr = plan.cvqahdr;
   if (!cvqahdr.output_json_set &&
-      !make_backend_directory(plan.cvqahdr_temporary.path, "/tmp/pixvqa-cvqahdr-nr-XXXXXX",
+      !make_backend_directory(plan.cvqahdr_temporary.path, "pixvqa-cvqahdr-nr-",
                               "CVQA-HDR-NR"))
     return false;
   const std::string output_json =
@@ -2210,7 +2214,7 @@ bool cvqahdr_command(LearnedPlan& plan, std::vector<std::string>& args) {
 bool simplevqa_command(LearnedPlan& plan, std::vector<std::string>& args) {
   const SimplevqaOptions& sv = plan.simplevqa;
   if (!sv.output_json_set &&
-      !make_backend_directory(plan.simplevqa_temporary.path, "/tmp/pixvqa-simplevqa-XXXXXX", "SimpleVQA"))
+      !make_backend_directory(plan.simplevqa_temporary.path, "pixvqa-simplevqa-", "SimpleVQA"))
     return false;
   const std::string output_json =
       sv.output_json_set ? sv.output_json : plan.simplevqa_temporary.path + "/result.json";
@@ -2228,7 +2232,7 @@ bool simplevqa_command(LearnedPlan& plan, std::vector<std::string>& args) {
 bool hdr_chipqa_command(LearnedPlan& plan, std::vector<std::string>& args) {
   const HdrChipqaOptions& hc = plan.hdr_chipqa;
   if (!hc.output_json_set &&
-      !make_backend_directory(plan.hdr_chipqa_temporary.path, "/tmp/pixvqa-hdr-chipqa-XXXXXX",
+      !make_backend_directory(plan.hdr_chipqa_temporary.path, "pixvqa-hdr-chipqa-",
                               "HDR-ChipQA"))
     return false;
   const std::string output_json =
@@ -4446,6 +4450,16 @@ int run_cli(int argc, char** argv) {
     }
     if (!resolve_learned_config(learned_config_path)) return 2;
     apply_learned_config(cvvdp, cvqahdr, simplevqa, hdr_chipqa);
+#ifdef PIXVQA_AI_INSTALLER
+    if (g_learned_config.path.empty() && !cvvdp.options_seen && !cvqahdr.options_seen &&
+        !simplevqa.options_seen && !hdr_chipqa.options_seen && !pix_getenv("LEARNED_CONFIG") &&
+        !pix_getenv("CVVDP_PYTHON") && !locate_beside_executable("run_adapter.py").empty()) {
+      std::fprintf(stderr,
+                   "pixvqa: the selected metrics need AI setup. Run " PIXVQA_AI_INSTALLER
+                   " in the package folder or supply --learned-config.\n");
+      return 2;
+    }
+#endif
     if (cvqahdr.selected && !validate_cvqahdr_options(cvqahdr)) return 2;
     if (simplevqa.selected && !validate_simplevqa_options(simplevqa)) return 2;
     if (hdr_chipqa.selected && !validate_hdr_chipqa_options(hdr_chipqa)) return 2;

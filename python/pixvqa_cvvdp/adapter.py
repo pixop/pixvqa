@@ -142,6 +142,10 @@ def installed_distribution(*names: str) -> dict:
     return {"distribution": None, "version": None, "direct_url": None}
 
 
+def private_runtime() -> bool:
+    return Path(sys.prefix).resolve() == Path(__file__).resolve().parents[4] / "ai/env"
+
+
 def runtime_metadata() -> dict:
     cvvdp = installed_distribution("cvvdp", "ColorVideoVDP")
     torch = installed_distribution("torch")
@@ -149,6 +153,16 @@ def runtime_metadata() -> dict:
     commit = None
     if isinstance(cvvdp["direct_url"], dict):
         commit = cvvdp["direct_url"].get("vcs_info", {}).get("commit_id")
+    # The portable installer verifies an upstream zip rather than a VCS
+    # installation, and uses the CPU (or Apple Silicon) PyTorch wheels.
+    stamp = Path(sys.prefix) / "COLORVIDEOVDP_COMMIT"
+    if not commit and stamp.is_file():
+        commit = stamp.read_text(encoding="ascii").strip()
+    torch_pin, vision_pin = PINNED_TORCH_VERSION, PINNED_TORCHVISION_VERSION
+    if private_runtime():
+        suffix = "" if sys.platform == "darwin" else "+cpu"
+        torch_pin = torch_pin.split("+")[0] + suffix
+        vision_pin = vision_pin.split("+")[0] + suffix
     version_matches = cvvdp["version"] == PINNED_VERSION
     commit_verified = commit == PINNED_COMMIT
     return {
@@ -159,10 +173,10 @@ def runtime_metadata() -> dict:
             "commit_note": None if commit_verified else
             "The installed package did not provide a matching VCS commit in direct_url.json.",
         },
-        "torch": {**torch, "expected_version": PINNED_TORCH_VERSION,
-                  "version_matches_expected": torch["version"] == PINNED_TORCH_VERSION},
-        "torchvision": {**torchvision, "expected_version": PINNED_TORCHVISION_VERSION,
-                        "version_matches_expected": torchvision["version"] == PINNED_TORCHVISION_VERSION},
+        "torch": {**torch, "expected_version": torch_pin,
+                  "version_matches_expected": torch["version"] == torch_pin},
+        "torchvision": {**torchvision, "expected_version": vision_pin,
+                        "version_matches_expected": torchvision["version"] == vision_pin},
     }
 
 
@@ -719,9 +733,8 @@ def execute(prepared: dict, interpretation: str, display: str, nframes: int, dev
     csv_path = out.with_suffix(".csv")
     # The relocatable uv launcher on Unix requires external shell utilities.
     # Run the packaged entry point directly even with an empty system PATH.
-    private = Path(__file__).resolve().parents[4] / "ai/env"
     program = [binary]
-    if Path(sys.prefix).resolve() == private and Path(binary).parent == Path(sys.executable).parent:
+    if private_runtime() and Path(binary).parent == Path(sys.executable).parent and Path(binary).stem == "cvvdp":
         program = [sys.executable, "-I", "-B", "-m", "pycvvdp.run_cvvdp"]
     cmd = [
         *program, "--test", prepared["test_path"], "--ref", prepared["ref_path"], "--display", display,

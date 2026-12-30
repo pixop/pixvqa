@@ -85,6 +85,10 @@ def main(argv=None) -> int:
                 ffprobe=args.ffprobe,
                 timeout=args.timeout,
             )
+        if not args.check and args.output_json and not args.transient_output:
+            output = Path(args.output_json)
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     except SetupError as exc:
         print(f"pixvqa-hdr-chipqa: setup: {exc}", file=sys.stderr)
         return 2

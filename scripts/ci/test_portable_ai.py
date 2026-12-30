@@ -26,12 +26,27 @@ def snapshot():
     return sorted((dist.name, dist.version) for dist in distributions())
 
 
-def check_windows_worker(executable):
-    # Hosted runners already have the Visual C++ redistributable installed.
-    # Check the imported names in the extracted executable before setup.
-    imports = re.findall(rb"(?:(?:MSVCP|VCRUNTIME|CONCRT)14\w*|lib(?:gcc_s|stdc\+\+|winpthread|vmaf|zimg)[\w-]*)\.dll",
-                         executable.read_bytes(), re.I)
-    assert not imports, imports
+def check_windows_runtime(directory):
+    # A hosted runner already has Visual C++ and MSYS2. Inspect real PE
+    # imports and verify every non-system runtime against the build toolchain.
+    runtime = os.environ.get("VMAF_CLI_RUNTIME")
+    compiler = Path(runtime) if runtime else Path(shutil.which("g++")).parent
+    dependencies = set()
+    for binary in directory.iterdir():
+        log = subprocess.check_output([compiler / "objdump.exe", "-p", binary.name], cwd=directory)
+        imports = {s.decode("ascii").lower() for s in re.findall(rb"DLL Name:\s*(\S+)", log)}
+        assert imports, binary
+        dependencies.update(imports)
+        forbidden = ("msvcp14", "vcruntime14", "concrt14", "libgcc_s", "libstdc++", "libvmaf", "libzimg", "msys-")
+        assert not any(name.startswith(forbidden) for name in imports), (binary, imports)
+        if binary.name == "pixvqa.exe":
+            assert "libwinpthread-1.dll" not in imports, imports
+        print("Imports", binary.name, sorted(imports))
+    pthread = directory / "libwinpthread-1.dll"
+    assert pthread.is_file() == (pthread.name in dependencies)
+    if pthread.is_file():
+        assert pthread.read_bytes() == (compiler / pthread.name).read_bytes()
+        print("Verified UCRT64", pthread.name, hashlib.sha256(pthread.read_bytes()).hexdigest())
 
 
 def run_tool(root, name, *args, timeout=90):
@@ -59,6 +74,10 @@ def encode(root, raw, size, hdr=False, codec="ffv1"):
 
 def check_cli(root, ref, dist, hdr, expected):
     compressed = [encode(root, raw, "1920x1080", hdr) for raw in (ref, dist)]
+    binary = root / "bin" / ("pixvqa.exe" if os.name == "nt" else "pixvqa")
+    missing = subprocess.run([binary, "--metrics", "pq" if hdr else "sdr", "-r", compressed[0], "-t", compressed[1]],
+                             env=dict(os.environ, PATH=SYSTEM_PATH), cwd=root.parent, capture_output=True, timeout=15)
+    assert missing.returncode == 2 and b"install-ai." in missing.stderr, missing
     args = ["--metrics", "psnr,ssim,msssim,xpsnr,vmaf,cambi", "--device", "cpu", "--fps", "25", "-v", "0"]
     raw = run_tool(root, "pixvqa", *args, "-r", ref, "-t", dist, "-s", "1920x1080",
                    "-f", "420p:10" if hdr else "420p:8", "--hdr-transfer", "pq" if hdr else "sdr")
@@ -114,7 +133,8 @@ def reference_vmaf(root, model, hdr, ramp):
 
 def check_native(root):
     """Run the extracted worker without Python, MSYS2 or learned models."""
-    assert "--metrics" in run_tool(root, "pixvqa", "--help")
+    help_text = run_tool(root, "pixvqa", "--help")
+    assert "--metrics psnr,ssim,xpsnr" in help_text and "install-ai." in help_text, help_text
     assert "decode: software" in run_tool(root, "pixvqa", "--version")
     for tool in ("ffmpeg", "ffprobe"):
         assert "version n8.1.3" in run_tool(root, tool, "-version")
@@ -219,10 +239,20 @@ def check_learned_cli(root):
             ("cvvdp", ["-r", ref, "-n", "6"]),
             ("hdr-chipqa", []),
         ):
+            report = folder / f"{metric}.json"
+            key = "cvqahdr" if metric == "cvqa-hdr-nr" else metric
             output = run_tool(root, "pixvqa", "--metrics", metric, "--device", "cpu",
+                              f"--{key}-output-json", report,
                               "-t", ref if metric == "hdr-chipqa" else test, *args, timeout=360)
             record = json.loads(output)
-            value = record["jod" if metric == "cvvdp" else "quality_score"]
+            stored = json.loads(report.read_bytes())
+            field = "jod" if metric == "cvvdp" else "quality_score"
+            value = record[field]
+            assert stored[field] == value, stored
+            if metric == "cvvdp":
+                runtime = record["runtime"]
+                assert runtime["cvvdp"]["commit_verified"], runtime
+                assert all(runtime[name]["version_matches_expected"] for name in ("torch", "torchvision")), runtime
             assert record["metric"] == metric and math.isfinite(value), record
             assert record.get("device", "cpu") == "cpu", record
             print("Offline CLI", metric, value)
@@ -317,8 +347,7 @@ def main(build, player=None):
         root = folder.rename(base / "PixVQA Å")
         if not player:
             if os.name == "nt":
-                for binary in (root / "bin").iterdir():
-                    check_windows_worker(binary)
+                check_windows_runtime(root / "bin")
             check_native(root)
             return
         player_tests(root, player, learned=False)
