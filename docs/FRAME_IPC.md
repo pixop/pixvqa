@@ -8,11 +8,11 @@ models. You can reuse one worker for successive jobs.
 ## Try it with Python
 
 Run the [standalone example](../examples/fipc_demo.py) from a checkout
-after [building the worker](#building-and-checking). For an extracted
-archive, see the [package instructions](FRAME_WORKER.md).
+after [building PixVQA](#building-and-checking) with `make cpu`. See the
+[frame worker guide](FRAME_WORKER.md) for setup and model options.
 
 ```sh
-python3 examples/fipc_demo.py ./build/portable/pixvqa
+python3 examples/fipc_demo.py ./build/cpu/pixvqa
 ```
 
 The example generates two pairs of 64 × 64 RGB frames at 25 fps using
@@ -689,57 +689,14 @@ make cpu LIBVMAF_PREFIX=/path/to/libvmaf-74f930d ZIMG_PREFIX=/path/to/zimg-3.0.6
 and 1,000 nits, native PQ, both SDR depths and parity with the file CLI.
 It also tests visible crops, partial results and concurrent CVQA sampling.
 
-A smaller CMake target builds just the worker. On Linux x86-64, GCC and
-Clang builds use the existing SSIM and MS-SSIM kernels when both AVX2 and
-FMA are available. Other CPUs use the scalar kernels. To build only the
-scalar kernels, set `-DPIXVQA_FRAME_SIMD=OFF`. Use a separate install
-prefix to avoid overwriting a full PixVQA installation.
-
-```sh
-cmake -S . -B build/portable -DPIXVQA_FRAME_WORKER_ONLY=ON -DCMAKE_BUILD_TYPE=Release
-cmake --build build/portable --config Release --parallel
-ctest --test-dir build/portable -C Release --output-on-failure --no-tests=error
-cmake --install build/portable --config Release --prefix "$HOME/pixvqa-worker"
-```
-
 The tests use Python 3 and the standard library. The file parity check uses
 gray levels 0, 1/3, 2/3 and 1, all exactly representable in both limited
 10-bit YUV and full RGB48. A separate 1921 × 1081 test changes only the
-last blue component to detect hidden subsampling. The portable build checks
-the installed executable and resource lookup from a different directory
-with a Unicode prefix. The regular installer puts bundled models under
+last blue component to detect hidden subsampling. The installer puts
+bundled models under
 `PREFIX/share/pixvqa/model`. For file-mode VMAF, `--model PATH` overrides
 automatic lookup. The current media directory is never a source of implicit
 models or learned-adapter configuration.
-
-To add VMAF and CAMBI to the portable target, build PixVQA's pinned
-dependencies first. Configure with `-DPIXVQA_VMAF=ON` and, for external dependencies,
-`-DLIBVMAF_PREFIX=/path/to/libvmaf-74f930d` and
-`-DZIMG_PREFIX=/path/to/zimg-3.0.6`. The two static archives and their
-PixVQA stamps must be present. The worker install includes the model
-files under `share/pixvqa/model`. Run the VMAF tests from a build
-configured under `build/<name>` in the checkout so the uninstalled
-worker can locate the source models. Once installed, the worker finds
-them relative to its executable.
-The default portable build retains XPSNR and marks VMAF and CAMBI
-as `unavailable` in the catalog.
-
-### Packaging a standalone worker
-
-Pass `-DPIXVQA_WORKER_VERSION="$(bash scripts/version.sh)"` when configuring
-a release build from Git. On a host without Bash, pass the matching version
-string directly. After CTest passes, run the following command.
-
-```sh
-cmake --build build/portable --config Release --target package
-```
-
-The build directory contains a tarball (ZIP on Windows) and a SHA-256
-checksum. Verify the checksum, extract into a new directory and follow the
-[worker instructions](FRAME_WORKER.md). Each package includes the
-[Python example](../examples/fipc_demo.py) and model adapters. Install [optional environments and model assets](LEARNED_METRICS.md)
-separately. A `no-vmaf` package can run the native metrics other than VMAF
-and CAMBI.
 
 ### Reference checks
 

@@ -50,7 +50,6 @@ class Temporal(unittest.TestCase):
             self.assertEqual(w.read("SKIP")["reason"], "requires-bt2020-hdr")
             self.assertEqual(w.read("DONE")["status"], "unavailable")
 
-    @unittest.skipIf(os.environ.get("PIXVQA_FRAME_WORKER_ONLY") == "ON", "no file CLI")
     def test_xpsnr_vs_file(self):
         # The independent file tests cover FFmpeg's component scores. Compare
         # the service's sample-weighted YUV average and pooled distortion here.

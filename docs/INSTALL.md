@@ -58,8 +58,7 @@ make install VARIANT=swdec PREFIX="$PWD"
 Replace `swdec` with `cpu` or `full` as appropriate. Building alone does not update `bin/pixvqa`. Bundled model JSON files are installed with the program; VMAF chooses an appropriate model automatically when it can.
 
 For Python-backed metrics, see [Learned Metrics](LEARNED_METRICS.md#install)
-for the CPU and CUDA profiles. For a separate, relocatable IPC binary,
-see [Packaging a standalone worker](FRAME_IPC.md#packaging-a-standalone-worker).
+for the CPU and CUDA profiles.
 For file scoring, see [CLI Usage](CLI_USAGE.md).
 
 ## Rebuilding an Existing Installation

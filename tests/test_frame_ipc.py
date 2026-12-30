@@ -230,11 +230,8 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(scores[1]["psnr"], math.inf)
         for metric in ("ssim", "msssim"):
             self.assertAlmostEqual(scores[1][metric], 1, places=8)
-        # Also check the portable worker, which has no file CLI of its own.
         for key, expected in (("psnr", 31.15991135153561), ("ssim", 0.99606347193166), ("msssim", 0.99870544136731)):
             self.assertAlmostEqual(scores[0][key], expected, places=9)
-        if os.environ.get("PIXVQA_FRAME_WORKER_ONLY") == "ON":
-            return
         with tempfile.TemporaryDirectory() as tmp:
             ref, test = Path(tmp)/"ref.yuv", Path(tmp)/"test.yuv"
             ref.write_bytes(yuv420(a, size))
@@ -314,7 +311,6 @@ class WorkerTests(unittest.TestCase):
                                         levels=("2:203:1000:1.2", "0.5:100:600:1"))
                 self.assertEqual(scores, changed)
 
-    @unittest.skipIf(os.environ.get("PIXVQA_FRAME_WORKER_ONLY") == "ON", "portable worker has no file CLI")
     def test_exact_display_light_file_parity(self):
         # 0, 1/3, 2/3 and 1 are representable in both 10-bit limited YUV
         # and RGB48. Use these exact neutrals to isolate the shared scorer.

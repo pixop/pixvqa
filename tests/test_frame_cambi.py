@@ -2,7 +2,6 @@
 from contextlib import ExitStack
 from functools import lru_cache
 import math
-import os
 from pathlib import Path
 import struct
 import subprocess
@@ -118,11 +117,10 @@ class Cambi(unittest.TestCase):
                     traces.append(scores)
             self.assertTrue(all(t == traces[0] for t in traces))
             self.assertEqual(traces[0][0], float(rows(frame, "SCORE", "left")[0]["value"]))
-            if os.environ.get("PIXVQA_FRAME_WORKER_ONLY") != "ON":
-                with tempfile.TemporaryDirectory() as tmp:
-                    expected = standalone(tmp, converted, True, 16)
-                for actual, ref in zip(traces[0], expected):
-                    self.assertAlmostEqual(actual, ref, delta=1e-6)
+            with tempfile.TemporaryDirectory() as tmp:
+                expected = standalone(tmp, converted, True, 16)
+            for actual, ref in zip(traces[0], expected):
+                self.assertAlmostEqual(actual, ref, delta=1e-6)
             results.append(traces[0])
         self.assertNotEqual(*results)
 
@@ -170,11 +168,10 @@ class Cambi(unittest.TestCase):
             trace = rows(r, "SCORE", "left")
             self.assertEqual(r[0]["uint-depth"], "8" if depth == 8 else "10")
             self.assertEqual(next(x for x in r if x["op"] == "PLAN")["effective"], "bt1886")
-            if os.environ.get("PIXVQA_FRAME_WORKER_ONLY") != "ON":
-                with tempfile.TemporaryDirectory() as tmp:
-                    expected = standalone(tmp, ramps, False, depth)
-                for sample, ref in zip(trace, expected):
-                    self.assertAlmostEqual(float(sample["value"]), ref, delta=1e-6)
+            with tempfile.TemporaryDirectory() as tmp:
+                expected = standalone(tmp, ramps, False, depth)
+            for sample, ref in zip(trace, expected):
+                self.assertAlmostEqual(float(sample["value"]), ref, delta=1e-6)
 
 
 if __name__ == "__main__":

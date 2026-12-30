@@ -6,9 +6,6 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(PIXVQA_NATIVE "Enable -march=native" ON)
-option(PIXVQA_FRAME_WORKER_ONLY "Build just the portable frame worker without the POSIX file CLI" OFF)
-
-option(PIXVQA_FRAME_SIMD "Include runtime-dispatched SSIM kernels in the Linux x86-64 worker" ON)
 option(PIXVQA_VMAF "Link pinned static libvmaf and zimg for VMAF and CAMBI (SDR and HDR)" OFF)
 if(PIXVQA_VMAF)
   include(cmake/PinnedVmaf.cmake)
@@ -29,52 +26,12 @@ if(Python3_Interpreter_FOUND)
   foreach(test IN ITEMS frame_ipc frame_ipc_cvqa frame_devices frame_simplevqa frame_perceptual
                         frame_temporal frame_sequence frame_cambi)
     add_test(NAME ${test} COMMAND ${CMAKE_COMMAND} -E env "PIXVQA_BIN=$<TARGET_FILE:pixvqa>"
-             "PIXVQA_FRAME_WORKER_ONLY=$<IF:$<BOOL:${PIXVQA_FRAME_WORKER_ONLY}>,ON,OFF>"
              ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_${test}.py)
   endforeach()
 endif()
 
 set_source_files_properties(src/ssim_simd.cpp PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma")
 set_source_files_properties(src/msssim_avx2.cpp PROPERTIES COMPILE_OPTIONS "-mavx2;-ffp-contract=off;-fno-fast-math")
-
-if(PIXVQA_FRAME_WORKER_ONLY)
-  add_executable(pixvqa src/frame_worker_main.cpp ${FRAME_SOURCES}
-                 src/hdr.cpp src/pu21.cpp src/xpsnr.cpp
-                 src/psnr.cpp src/ssim_ref.cpp src/msssim.cpp src/thread_pool.cpp)
-  target_include_directories(pixvqa PRIVATE include)
-  target_link_libraries(pixvqa PRIVATE Threads::Threads)
-  target_compile_definitions(pixvqa PRIVATE PIXVQA_FRAME_WORKER_ONLY)
-  if(PIXVQA_FRAME_SIMD AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
-     CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$" AND CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang)$")
-    # Keep the executable baseline portable. Only these two files use AVX2.
-    target_sources(pixvqa PRIVATE src/ssim_simd.cpp src/msssim_avx2.cpp)
-    target_compile_definitions(pixvqa PRIVATE PIXVQA_BUILD_KIND="cpu-dispatch")
-  else()
-    target_compile_definitions(pixvqa PRIVATE PIXVQA_SCALAR_ONLY PIXVQA_BUILD_KIND="cpu-scalar")
-  endif()
-  if(PIXVQA_VMAF)
-    pixvqa_enable_vmaf(pixvqa)
-  endif()
-  include(cmake/FramePackage.cmake)
-  install(TARGETS pixvqa RUNTIME DESTINATION bin)
-  install(FILES python/pixvqa_device.py python/pixvqa_frame.py DESTINATION share/pixvqa/python)
-  install(DIRECTORY python/pixvqa_video python/pixvqa_cvqahdr python/pixvqa_simplevqa
-                    python/pixvqa_cvvdp python/pixvqa_hdr_chipqa DESTINATION share/pixvqa/python
-          FILES_MATCHING PATTERN "*.py" PATTERN "__pycache__" EXCLUDE)
-  install(FILES LICENSE THIRD_PARTY_NOTICES.md licenses/PU21_BSD.txt DESTINATION share/licenses/pixvqa)
-  install(FILES config/learned_metrics.example.toml DESTINATION share/pixvqa/config)
-  install(FILES examples/fipc_demo.py DESTINATION examples)
-  install(FILES docs/FRAME_WORKER.md DESTINATION . RENAME README.md)
-  if(Python3_Interpreter_FOUND)
-    add_executable(resource_probe tests/resource_probe.cpp)
-    target_include_directories(resource_probe PRIVATE src)
-    add_test(NAME installed_worker COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_frame_install.py
-             "$<TARGET_FILE:pixvqa>" "$<TARGET_FILE:resource_probe>" "${CMAKE_COMMAND}"
-             "${CMAKE_BINARY_DIR}" "$<CONFIG>" "$<IF:$<BOOL:${PIXVQA_VMAF}>,ON,OFF>")
-  endif()
-  include(CPack)
-  return()
-endif()
 
 # CPU-only library. CUDA and FFmpeg builds use build_cuda.sh and build_decode.sh.
 add_library(pixvqa_core

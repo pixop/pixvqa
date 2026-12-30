@@ -182,7 +182,6 @@ class Sequences(unittest.TestCase):
             self.assertEqual(s[METRIC, "right"]["qcs"], "75")
             self.assertEqual(s["pu21-psnr", "pair"]["samples"], "90")
 
-    @unittest.skipIf(os.environ.get("PIXVQA_FRAME_WORKER_ONLY") == "ON", "portable worker has no file CLI")
     def test_hlg_cli_qcs(self):
         # The four neutral levels are exactly representable in both
         # limited 10-bit YUV and full-range RGB48. Include an outlier,
