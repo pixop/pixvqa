@@ -1,4 +1,5 @@
 #include "backend_log.hpp"
+#include "cli_platform.hpp"
 #include "frame_ipc.hpp"
 #include "learned_config.hpp"
 #include "resources.hpp"
@@ -42,17 +43,26 @@
 #include <cstring>
 #include <exception>
 #include <sstream>
+#include <filesystem>
 #include <fstream>
 #include <cctype>
 #include <limits>
 #include <memory>
-#include <poll.h>
 #include <string>
 #include <utility>
-#include <sys/stat.h>
+#ifdef _WIN32
+#include "windows_process.hpp"
+#include <random>
+#include <thread>
+#else
+#include <poll.h>
+#ifdef __APPLE__
+#include <strings.h>
+#endif
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#endif
 #include <vector>
 
 using namespace pixvqa;
@@ -90,6 +100,7 @@ struct CvvdpOptions {
   std::string display;
   std::string python;
   std::string cvvdp_bin;
+  bool cvvdp_bin_set = false;
   double gpu_mem_gb = 0.0;
   bool gpu_mem_set = false;
   std::string output_json;
@@ -99,7 +110,7 @@ struct CvvdpOptions {
 struct CvqaHdrNrOptions {
   bool selected = false;
   bool options_seen = false;
-  // First raw-YUV option (-s, -f, --fps); NR reads compressed video only.
+  // First raw-YUV option (-s, -f). NR reads compressed video only.
   std::string raw_option;
   std::string python;
   std::string repository;
@@ -107,8 +118,8 @@ struct CvqaHdrNrOptions {
   std::string profile;
   std::string output_json;
   bool output_json_set = false;
-  double sample_interval_sec = 1.0;
-  double chunk_size_sec = 8.0;
+  std::string sample_interval_sec = "1";
+  std::string chunk_size_sec = "8";
 };
 
 struct SimplevqaOptions {
@@ -132,49 +143,16 @@ struct HdrChipqaOptions {
   bool output_json_set = false;
 };
 
-struct TemporaryCvvdpDirectory {
+struct TemporaryBackendDirectory {
   std::string path;
 
-  ~TemporaryCvvdpDirectory() {
+  ~TemporaryBackendDirectory() {
     if (path.empty()) return;
-    const std::string json = path + "/result.json";
-    const std::string csv = path + "/result.csv";
-    unlink(json.c_str());
-    unlink(csv.c_str());
-    rmdir(path.c_str());
-  }
-};
-
-struct TemporaryCvqaHdrDirectory {
-  std::string path;
-
-  ~TemporaryCvqaHdrDirectory() {
-    if (path.empty()) return;
-    const std::string json = path + "/result.json";
-    unlink(json.c_str());
-    rmdir(path.c_str());
-  }
-};
-
-struct TemporarySimplevqaDirectory {
-  std::string path;
-
-  ~TemporarySimplevqaDirectory() {
-    if (path.empty()) return;
-    const std::string json = path + "/result.json";
-    unlink(json.c_str());
-    rmdir(path.c_str());
-  }
-};
-
-struct TemporaryHdrChipqaDirectory {
-  std::string path;
-
-  ~TemporaryHdrChipqaDirectory() {
-    if (path.empty()) return;
-    const std::string json = path + "/result.json";
-    unlink(json.c_str());
-    rmdir(path.c_str());
+    const auto dir = std::filesystem::u8path(path);
+    std::error_code ec;
+    std::filesystem::remove(dir / "result.json", ec);
+    std::filesystem::remove(dir / "result.csv", ec);
+    std::filesystem::remove(dir, ec);
   }
 };
 
@@ -272,7 +250,7 @@ bool known_tf(const std::string& v) {
 
 void print_banner() {
   std::printf("\nPixop VQA\n");
-  std::printf("Version %s %s for Linux 64-bit \n", PIXVQA_PRODUCT_NAME, PIXVQA_VERSION);
+  std::printf("Version %s %s\n", PIXVQA_PRODUCT_NAME, PIXVQA_VERSION);
   std::printf("\n\n");
 }
 
@@ -295,14 +273,17 @@ void usage(const char* argv0) {
       "\n"
       "Compare reference and distorted sequences. Select metrics with --metrics.\n"
       "Groups: sdr, pq, hlg; add resource-intensive metrics explicitly (e.g. pq,cvvdp).\n"
-      "CVVDP and HDR-ChipQA are opt-in; neither is included in sdr/pq/hlg groups.\n"
+      "The sdr and pq groups include CVQA-HDR-NR. CVVDP and HDR-ChipQA are opt-in.\n"
+#ifdef PIXVQA_AI_INSTALLER
+      "Run " PIXVQA_AI_INSTALLER " in the package folder to add the optional AI metrics.\n"
+#endif
       "\n"
       "Input\n"
       "  -r, -t PATH          Reference and distorted inputs (-r optional for NR only).\n"
       "  -s WxH               Frame size for raw YUV.\n"
       "  -f 420p|422p|444p[:8|:10]  Raw YUV format; omitted depth defaults to 10.\n"
       "  --input auto|raw|compressed  Input detection (default auto).\n"
-      "  --fps N|N/D          Frame rate; required by XPSNR if not reliably detected.\n"
+      "  --fps N|N/D          Frame rate for XPSNR, VMAF, raw video and CVQA/SimpleVQA sampling.\n"
       "  -n, --frames N       Process at most N frames.\n"
       "  --window-frames N    Report consecutive N-frame windows (1-3000; default off).\n"
       "  -v 0|1              Summary only (0) or per-frame output (1, default).\n"
@@ -318,7 +299,7 @@ void usage(const char* argv0) {
       "  --qcs                Report temporal quality consistency (docs/QCS.md).\n"
       "\n"
       "Execution and display\n"
-      "  --device auto|cpu|gpu  Per-metric GPU preference; VMAF uses CPU; CAMBI CUDA is opt-in with gpu.\n"
+      "  --device auto|cpu|gpu  VMAF and HDR-ChipQA use CPU. CAMBI CUDA requires gpu.\n"
       "  --decode auto|cpu|gpu  Independent decode selection; gpu requires NVDEC.\n"
       "  --reference-rgb-gamut-clamp  Clamp reference R'G'B' to [0,1] before FR metrics.\n"
       "  --reference-matrix M       Matrix for clamp (required for raw); see --help-advanced.\n"
@@ -334,6 +315,7 @@ void usage(const char* argv0) {
       "  --version            Print version and build capabilities.\n"
       "\n"
       "Examples\n"
+      "  pixvqa --metrics psnr,ssim,xpsnr -r ref.mp4 -t test.mp4\n"
       "  pixvqa --metrics sdr -r ref.mp4 -t test.mp4\n"
       "  pixvqa --metrics pq -r ref.mp4 -t test.mp4 --qcs\n"
       "  pixvqa --metrics hlg -r ref.mp4 -t test.mp4 --qcs\n"
@@ -359,7 +341,7 @@ void print_help_advanced() {
       "  --cvvdp-display NAME  Override CVVDP display model (default: standard_fhd / standard_hdr_pq / standard_hdr_hlg).\n"
       "  --cvvdp-gpu-mem GB   CVVDP CUDA memory budget; also shown in basic help.\n"
       "  --cvvdp-python PATH  Python interpreter for CVVDP.\n"
-      "  --cvvdp-bin PATH     CVVDP entry point/executable override.\n"
+      "  --cvvdp-bin PATH     CVVDP executable for compressed pairs or raw PQ/HLG pairs.\n"
       "  --cvvdp-output-json PATH  Persist CVVDP run record.\n"
       "  --cvqahdr-python PATH  Python interpreter for CompressedVQA-HDR NR.\n"
       "  --cvqahdr-repo PATH  Upstream CompressedVQA-HDR checkout.\n"
@@ -376,7 +358,8 @@ void print_help_advanced() {
       "  --hdr-chipqa-output-json PATH  Persist HDR-ChipQA run record.\n"
       "  --cvqa-nr-sample-interval-sec N  Temporal sampling interval (default 1 second).\n"
       "  --cvqa-nr-chunk-size-sec N  Video seconds per GPU inference chunk (default 8).\n"
-      "  --scheduler-admission  Opt-in global metric resource admission (PIXVQA_SCHEDULER_ADMISSION).\n"
+      "  --scheduler-admission  Linux resource admission for SimpleVQA and CVQA-HDR-NR.\n"
+      "  Use distinct report paths. CVVDP also writes a sibling .csv file.\n"
       "  Options override config defaults; see docs/LEARNED_METRICS.md.\n"
       "\n"
       "Reference RGB gamut clamp (docs/REFERENCE_RGB_GAMUT_CLAMP.md)\n"
@@ -962,11 +945,10 @@ constexpr MetricCaps kMetricCaps[] = {
     {"pu21-psnr", true, MetricExec::Native, true, true, MetricQcs::PerFrame},
     {"pu21-ssim", true, MetricExec::Native, true, true, MetricQcs::PerFrame},
     {"pu21-msssim", true, MetricExec::Native, true, true, MetricQcs::PerFrame},
-    // Raw CVVDP is limited to YUV420p10le PQ/HLG pairs; see prepare_cvvdp_learned_inputs.
     {"cvvdp", true, MetricExec::PythonBackend, true, true, MetricQcs::Unsupported},
-    {"cvqa-hdr-nr", false, MetricExec::PythonBackend, false, false, MetricQcs::SampledFrames},
-    {"simplevqa", false, MetricExec::PythonBackend, false, false, MetricQcs::Unsupported},
-    {"hdr-chipqa", false, MetricExec::PythonBackend, false, false, MetricQcs::Unsupported},
+    {"cvqa-hdr-nr", false, MetricExec::PythonBackend, false, true, MetricQcs::SampledFrames},
+    {"simplevqa", false, MetricExec::PythonBackend, false, true, MetricQcs::Unsupported},
+    {"hdr-chipqa", false, MetricExec::PythonBackend, true, true, MetricQcs::Unsupported},
     {"cambi", false, MetricExec::Native, true, true, MetricQcs::Unsupported},
 };
 
@@ -1072,6 +1054,78 @@ bool native_selected(const Options& opt) {
   return native_fr_selected(opt) || opt.enable_cambi;
 }
 
+bool same_report_path(const std::filesystem::path& a, const std::filesystem::path& b) {
+  std::error_code ec;
+  if (a == b || std::filesystem::equivalent(a, b, ec)) return true;
+
+  // New reports have no file identity yet. Account for case-insensitive
+  // volumes before the first adapter creates either file.
+#ifdef _WIN32
+  return CompareStringOrdinal(a.c_str(), -1, b.c_str(), -1, TRUE) == CSTR_EQUAL;
+#elif defined(__APPLE__)
+  return strcasecmp(a.c_str(), b.c_str()) == 0 &&
+         pathconf(a.parent_path().c_str(), _PC_CASE_SENSITIVE) != 1;
+#else
+  return false;
+#endif
+}
+
+// Check every persistent report before starting a backend. CVVDP also writes a
+// sibling CSV, even when it runs through the Python API.
+bool validate_report_paths(const Options& opt, const CvvdpOptions& cvvdp,
+                           const CvqaHdrNrOptions& cvqahdr, const SimplevqaOptions& simplevqa,
+                           const HdrChipqaOptions& hdr_chipqa) {
+  namespace fs = std::filesystem;
+  if (!cvvdp.output_json_set && !cvqahdr.output_json_set && !simplevqa.output_json_set &&
+      !hdr_chipqa.output_json_set)
+    return true;
+
+  std::vector<std::pair<std::string, fs::path>> paths;
+  auto add = [&](const char* flag, const fs::path& path, bool output) {
+    std::error_code ec;
+    if (path.empty() || (output && (path.filename().empty() || fs::is_directory(path, ec)))) {
+      std::fprintf(stderr, "pixvqa: %s expects a file path\n", flag);
+      return false;
+    }
+
+    const auto absolute = fs::absolute(path, ec);
+    const auto resolved = ec ? path : fs::weakly_canonical(absolute, ec);
+    if (ec) {
+      std::fprintf(stderr, "pixvqa: cannot resolve %s path %s\n", flag, path.u8string().c_str());
+      return false;
+    }
+
+    if (output) {
+      for (const auto& entry : paths) {
+        if (same_report_path(entry.second, resolved)) {
+          std::fprintf(stderr, "pixvqa: %s would overwrite %s at %s\n", flag, entry.first.c_str(),
+                       path.u8string().c_str());
+          return false;
+        }
+      }
+    }
+
+    paths.emplace_back(flag, resolved);
+    return true;
+  };
+
+  if (!opt.ref_path.empty() && !add("-r", fs::u8path(opt.ref_path), false)) return false;
+  if (!add("-t", fs::u8path(opt.test_path), false)) return false;
+
+  if (cvvdp.output_json_set) {
+    auto path = fs::u8path(cvvdp.output_json);
+    if (!add("--cvvdp-output-json", path, true)) return false;
+    if (!add("CVVDP CSV", path.replace_extension(".csv"), true)) return false;
+  }
+
+  return (!cvqahdr.output_json_set ||
+          add("--cvqahdr-output-json", fs::u8path(cvqahdr.output_json), true)) &&
+         (!simplevqa.output_json_set ||
+          add("--simplevqa-output-json", fs::u8path(simplevqa.output_json), true)) &&
+         (!hdr_chipqa.output_json_set ||
+          add("--hdr-chipqa-output-json", fs::u8path(hdr_chipqa.output_json), true));
+}
+
 bool validate_qcs_selection(const Options& opt, const CvvdpOptions& cvvdp,
                             const CvqaHdrNrOptions& cvqahdr) {
   if (!opt.enable_qcs || native_fr_selected(opt) || cvvdp.selected || cvqahdr.selected) return true;
@@ -1120,8 +1174,7 @@ void mark_simplevqa_raw_option(SimplevqaOptions& simplevqa, const std::string& o
   if (simplevqa.raw_option.empty()) simplevqa.raw_option = option;
 }
 
-bool path_ends_with_yuv(const std::string& path) {
-  const char* ext = ".yuv";
+bool ends_with_ci(const std::string& path, const char* ext) {
   const size_t n = std::strlen(ext);
   if (path.size() < n) return false;
   for (size_t i = 0; i < n; ++i) {
@@ -1130,6 +1183,10 @@ bool path_ends_with_yuv(const std::string& path) {
     if (std::tolower(a) != std::tolower(b)) return false;
   }
   return true;
+}
+
+bool has_raw_extension(const std::string& path) {
+  return ends_with_ci(path, ".yuv") || ends_with_ci(path, ".raw");
 }
 
 void inherit_side_geometry(SideSpec& ref, SideSpec& test) {
@@ -1198,7 +1255,7 @@ bool cvvdp_side_specs_needed(const Options& opt, const SideSpec& ref, const Side
   if (ref.has_size || test.has_size || ref.has_fmt || test.has_fmt || opt.fps_set) return true;
   if (ref.input == InputKind::Raw || test.input == InputKind::Raw) return true;
   if (ref.input == InputKind::Compressed || test.input == InputKind::Compressed) return true;
-  return path_ends_with_yuv(opt.ref_path) || path_ends_with_yuv(opt.test_path);
+  return has_raw_extension(opt.ref_path) || has_raw_extension(opt.test_path);
 }
 
 bool assign_cvvdp_value(std::string& field, const char* flag, const std::string& value) {
@@ -1363,27 +1420,21 @@ bool validate_simplevqa_options(SimplevqaOptions& simplevqa) {
   return true;
 }
 
-bool simplevqa_explicit_hdr_cli(const Options& opt) {
-  const auto tf_is_hdr = [](const std::string& t) {
-    return t == "pq" || t == "hlg" || t == "st2084" || t == "stdb67";
-  };
-  if (opt.transfer_set && tf_is_hdr(opt.transfer)) return true;
-  if (opt.ref_transfer_set && tf_is_hdr(opt.ref_transfer)) return true;
-  if (opt.dist_transfer_set && tf_is_hdr(opt.dist_transfer)) return true;
-  auto hdr_tf_hdr = [](const HdrCli& h) {
-    return h.transfer_set && (h.transfer == "pq" || h.transfer == "hlg");
-  };
-  if (hdr_tf_hdr(opt.hdr) || hdr_tf_hdr(opt.ref_hdr) || hdr_tf_hdr(opt.dist_hdr)) return true;
-  return false;
+std::string test_transfer_override(const Options& opt) {
+  if (opt.dist_hdr.transfer_set) return transfer_family_token(opt.dist_hdr.transfer);
+  if (opt.dist_transfer_set) return transfer_family_token(opt.dist_transfer);
+  if (opt.hdr.transfer_set) return transfer_family_token(opt.hdr.transfer);
+  if (opt.transfer_set) return transfer_family_token(opt.transfer);
+  return {};
 }
 
-// Rejects PQ/HLG before any scoring, consistent with PU21 explicit-transfer handling.
 int validate_simplevqa_transfer(const Options& opt, SideSpec& test) {
-  if (simplevqa_explicit_hdr_cli(opt)) {
-    std::fprintf(stderr,
-                 "pixvqa: simplevqa is SDR-only; explicit PQ or HLG transfer "
-                 "(--hdr-transfer, --tf, or per-input --ref-hdr-transfer / --dist-hdr-transfer) is "
-                 "not supported\n");
+  // CVVDP can infer a family for its own display without changing the
+  // transfer of the test video that SimpleVQA decodes independently.
+  const std::string transfer = test_transfer_override(opt);
+  if (!transfer.empty() && transfer != "sdr") {
+    std::fprintf(stderr, "pixvqa: simplevqa is SDR-only. Test transfer %s is unsupported\n",
+                 transfer.c_str());
     return 2;
   }
 #ifdef PIXVQA_HAS_FFMPEG
@@ -1543,26 +1594,13 @@ bool validate_hdr_chipqa_options(HdrChipqaOptions& hdr_chipqa) {
   return true;
 }
 
-bool hdr_chipqa_transfer_is_hlg(const std::string& tf) {
-  return tf == "hlg" || tf == "stdb67" || tf == "arib-std-b67";
-}
-
-std::string hdr_chipqa_resolved_transfer(const Options& opt) {
-  if (opt.hdr.transfer_set || opt.hdr.transfer_inferred) return opt.hdr.transfer;
-  if (opt.transfer_set) return opt.transfer;
-  if (opt.metric_group == "pq" || opt.metric_group == "hlg" || opt.metric_group == "sdr")
-    return opt.metric_group;
-  return {};
-}
-
-bool hdr_chipqa_raw_is_hlg(const Options& opt) {
-  return hdr_chipqa_transfer_is_hlg(hdr_chipqa_resolved_transfer(opt));
-}
-
-bool hdr_chipqa_raw_is_pq(const Options& opt) {
-  const std::string& tf = hdr_chipqa_resolved_transfer(opt);
-  if (tf == "pq" || tf == "smpte2084" || tf == "bt2020") return true;
-  return false;
+std::string hdr_chipqa_resolved_transfer(const Options& opt, bool raw) {
+  const std::string transfer = test_transfer_override(opt);
+  if (!transfer.empty()) return transfer;
+  // Only headerless YUV needs a transfer inferred from the other input.
+  // For compressed video, let HDR-ChipQA check the test stream's own tags.
+  if (raw && opt.hdr.transfer_inferred) return transfer_family_token(opt.hdr.transfer);
+  return transfer_family_token(opt.metric_group);
 }
 
 bool validate_hdr_chipqa_geometry(const Options& opt, const SideSpec& test) {
@@ -1576,13 +1614,9 @@ bool validate_hdr_chipqa_geometry(const Options& opt, const SideSpec& test) {
                  "pixvqa: hdr-chipqa raw test requires -f 420p:8 or -f 420p:10\n");
     return false;
   }
-  const bool pq = hdr_chipqa_raw_is_pq(opt);
-  const bool hlg = hdr_chipqa_raw_is_hlg(opt);
-  if (pq && hlg) {
-    std::fprintf(stderr,
-                 "pixvqa: hdr-chipqa raw test cannot combine PQ and HLG transfer flags\n");
-    return false;
-  }
+  const std::string transfer = hdr_chipqa_resolved_transfer(opt, true);
+  const bool pq = transfer == "pq";
+  const bool hlg = transfer == "hlg";
   if (pq || hlg) {
     if (test.format.bit_depth != 10) {
       std::fprintf(stderr,
@@ -1738,19 +1772,8 @@ bool resolve_learned_config(const std::string& cli_path) {
   if (!learned_config::load_learned_config(path, g_learned_config)) return false;
   std::fprintf(stderr, "pixvqa: info: learned-metric config %s\n", path.c_str());
   const LearnedConfig& c = g_learned_config;
-  if (!c.adapter_path.empty()) {
-    const char* existing = std::getenv("PYTHONPATH");
-    const std::string value = existing && existing[0]
-                                  ? std::string(existing) + ":" + c.adapter_path
-                                  : c.adapter_path;
-    setenv("PYTHONPATH", value.c_str(), 1);
-  }
-  if (!c.extra_path.empty()) {
-    const char* existing = std::getenv("PATH");
-    const std::string value =
-        existing && existing[0] ? c.extra_path + ":" + existing : c.extra_path;
-    setenv("PATH", value.c_str(), 1);
-  }
+  cli::extend_search_path("PYTHONPATH", c.adapter_path, false);
+  cli::extend_search_path("PATH", c.extra_path, true);
   return true;
 }
 
@@ -1769,7 +1792,7 @@ std::string backend_python(const std::string& configured_by_option, const char* 
 void apply_learned_config(CvvdpOptions& cvvdp, CvqaHdrNrOptions& cvqahdr, SimplevqaOptions& simplevqa,
                           HdrChipqaOptions& hdr_chipqa) {
   const LearnedConfig& c = g_learned_config;
-  if (cvvdp.cvvdp_bin.empty()) cvvdp.cvvdp_bin = c.cvvdp_executable;
+  if (!cvvdp.cvvdp_bin_set) cvvdp.cvvdp_bin = c.cvvdp_executable;
   if (cvqahdr.repository.empty()) cvqahdr.repository = c.nr_repository;
   if (cvqahdr.checkpoint.empty()) cvqahdr.checkpoint = c.nr_checkpoint;
   if (cvqahdr.profile.empty()) cvqahdr.profile = c.nr_profile;
@@ -1780,6 +1803,7 @@ void apply_learned_config(CvvdpOptions& cvvdp, CvqaHdrNrOptions& cvqahdr, Simple
   if (hdr_chipqa.repository.empty()) hdr_chipqa.repository = c.hdr_chipqa_repository;
 }
 
+#ifndef _WIN32
 void write_all(int fd, const char* data, size_t size) {
   while (size > 0) {
     const ssize_t n = write(fd, data, size);
@@ -1792,6 +1816,8 @@ void write_all(int fd, const char* data, size_t size) {
   }
 }
 
+#endif
+
 struct BackendProcess {
   bool started = false;
   bool exited = false;
@@ -1802,9 +1828,63 @@ struct BackendProcess {
 // stdout is captured for the caller; stderr is forwarded as it arrives. Both pipes
 // are drained together so a backend filling one cannot block on the other.
 BackendProcess run_backend_process(const char* label, std::vector<std::string> args) {
+#ifdef PIXVQA_PORTABLE_CPU
+  // Isolate only the package's private interpreter. User-specified Python
+  // installations keep the regular module search path and -m entry points.
+  const auto root = resources::executable_directory().parent_path();
+  const auto python = std::filesystem::u8path(args.front()).lexically_normal();
+  if (python.parent_path().parent_path() == root / "ai" / "env" && args[1] == "-m") {
+    args[0] = python.u8string();
+    args[1] = (root / "share" / "pixvqa" / "run_adapter.py").u8string();
+    args.insert(args.begin() + 1, {"-I", "-B", "-X", "utf8"});
+  }
+#endif
   BackendProcess proc;
   std::fflush(stdout);
   std::fflush(stderr);
+#ifdef _WIN32
+  win::Handle out, err, write_out, write_err;
+  SECURITY_ATTRIBUTES security{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
+  if (!CreatePipe(&out.value, &write_out.value, &security, 0) ||
+      !CreatePipe(&err.value, &write_err.value, &security, 0) ||
+      !SetHandleInformation(out.value, HANDLE_FLAG_INHERIT, 0) ||
+      !SetHandleInformation(err.value, HANDLE_FLAG_INHERIT, 0)) {
+    std::fprintf(stderr, "pixvqa: could not create %s pipe (Windows error %lu)\n", label, GetLastError());
+    return proc;
+  }
+
+  win::Child child;
+  if (!child.start(args, GetStdHandle(STD_INPUT_HANDLE), write_out.value, write_err.value)) {
+    std::fprintf(stderr, "pixvqa: could not execute %s interpreter '%s' (Windows error %lu)\n",
+                 label, args.front().c_str(), GetLastError());
+    return proc;
+  }
+  proc.started = true;
+  write_out.reset();
+  write_err.reset();
+
+  std::thread relay([&] {
+    backend_log::Relay log(label);
+    auto emit = [](const std::string& line) { std::fwrite(line.data(), 1, line.size(), stderr); };
+    char buffer[4096];
+    DWORD n = 0;
+    while (ReadFile(err.value, buffer, sizeof(buffer), &n, nullptr) && n)
+      log.consume(buffer, n, emit);
+    log.finish(emit);
+  });
+  char buffer[4096];
+  DWORD n = 0;
+  while (ReadFile(out.value, buffer, sizeof(buffer), &n, nullptr) && n)
+    proc.out.append(buffer, n);
+  relay.join();
+
+  DWORD code = 0;
+  if (WaitForSingleObject(child.process.value, INFINITE) == WAIT_OBJECT_0 &&
+      GetExitCodeProcess(child.process.value, &code)) {
+    proc.exited = true;
+    proc.exit_code = static_cast<int>(code);
+  }
+#else
   int out_pipe[2];
   int err_pipe[2];
   if (pipe(out_pipe) != 0) {
@@ -1879,6 +1959,7 @@ BackendProcess run_backend_process(const char* label, std::vector<std::string> a
     proc.exited = true;
     proc.exit_code = WEXITSTATUS(status);
   }
+#endif
   return proc;
 }
 
@@ -2036,14 +2117,16 @@ struct LearnedPlan {
   CvqaHdrNrOptions cvqahdr;
   SimplevqaOptions simplevqa;
   HdrChipqaOptions hdr_chipqa;
+  std::string sampling_fps;
+  bool hdr_chipqa_raw = false;
   bool cvvdp_raw_ref = false;
   bool cvvdp_raw_test = false;
   int raw_width = 0;
   int raw_height = 0;
-  TemporaryCvvdpDirectory cvvdp_temporary;
-  TemporaryCvqaHdrDirectory cvqahdr_temporary;
-  TemporarySimplevqaDirectory simplevqa_temporary;
-  TemporaryHdrChipqaDirectory hdr_chipqa_temporary;
+  TemporaryBackendDirectory cvvdp_temporary;
+  TemporaryBackendDirectory cvqahdr_temporary;
+  TemporaryBackendDirectory simplevqa_temporary;
+  TemporaryBackendDirectory hdr_chipqa_temporary;
   BackendOutcome cvvdp_result;
   BackendOutcome cvqahdr_result;
   BackendOutcome simplevqa_result;
@@ -2063,6 +2146,11 @@ bool prepare_cvvdp_learned_inputs(LearnedPlan& plan, SideSpec& ref, SideSpec& te
   const bool ref_raw = !ref.compressed;
   const bool test_raw = !test.compressed;
   if (!ref_raw && !test_raw) {
+    if (!plan.sampling_fps.empty()) {
+      std::fprintf(stderr,
+                   "pixvqa: info: cvvdp uses the stream rate for compressed pairs "
+                   "regardless of --fps\n");
+    }
     plan.cvvdp_raw_ref = false;
     plan.cvvdp_raw_test = false;
     return true;
@@ -2071,6 +2159,16 @@ bool prepare_cvvdp_learned_inputs(LearnedPlan& plan, SideSpec& ref, SideSpec& te
       plan.cvvdp.interpretation != "hlg") {
     std::fprintf(stderr, "pixvqa: cvvdp raw YUV requires SDR, PQ, or HLG interpretation\n");
     return false;
+  }
+  // Mixed inputs and SDR raw pairs need the in-process Python video source.
+  if (ref_raw != test_raw || plan.cvvdp.interpretation == "sdr") {
+    if (plan.cvvdp.cvvdp_bin_set) {
+      std::fprintf(stderr,
+                   "pixvqa: --cvvdp-bin cannot be used with mixed inputs or SDR raw pairs "
+                   "(cvvdp uses its Python API)\n");
+      return false;
+    }
+    plan.cvvdp.cvvdp_bin.clear();
   }
   if (!adopt_cvvdp_fps(plan.opt, ref, test)) return false;
   if (ref_raw && !validate_cvvdp_raw_side(ref, "reference")) return false;
@@ -2098,22 +2196,37 @@ const char* device_token(const Options& opt) {
   return "auto";
 }
 
-bool make_backend_directory(std::string& path, const char* pattern, const char* label) {
+bool make_backend_directory(std::string& path, const char* prefix, const char* label) {
   if (!path.empty()) return true;
-  std::vector<char> buffer(pattern, pattern + std::strlen(pattern) + 1);
-  if (!mkdtemp(buffer.data())) {
+#ifdef _WIN32
+  std::error_code ec;
+  const auto root = std::filesystem::temp_directory_path(ec);
+  std::random_device random;
+  for (int attempt = 0; !ec && attempt < 32; ++attempt) {
+    const auto dir = root / (prefix + std::to_string(random()));
+    if (std::filesystem::create_directory(dir, ec)) {
+      path = dir.u8string();
+      return true;
+    }
+  }
+  std::fprintf(stderr, "pixvqa: could not create %s temporary directory\n", label);
+  return false;
+#else
+  std::string pattern = std::string("/tmp/") + prefix + "XXXXXX";
+  if (!mkdtemp(pattern.data())) {
     std::fprintf(stderr, "pixvqa: could not create %s temporary directory: %s\n", label,
                  std::strerror(errno));
     return false;
   }
-  path = buffer.data();
+  path = pattern;
   return true;
+#endif
 }
 
 bool cvvdp_command(LearnedPlan& plan, std::vector<std::string>& args) {
   const CvvdpOptions& cvvdp = plan.cvvdp;
   if (!cvvdp.output_json_set &&
-      !make_backend_directory(plan.cvvdp_temporary.path, "/tmp/pixvqa-cvvdp-XXXXXX", "CVVDP"))
+      !make_backend_directory(plan.cvvdp_temporary.path, "pixvqa-cvvdp-", "CVVDP"))
     return false;
   const std::string output_json =
       cvvdp.output_json_set ? cvvdp.output_json : plan.cvvdp_temporary.path + "/result.json";
@@ -2149,28 +2262,34 @@ bool cvvdp_command(LearnedPlan& plan, std::vector<std::string>& args) {
   return true;
 }
 
-bool cvqahdr_command(LearnedPlan& plan, std::vector<std::string>& args) {
-  const CvqaHdrNrOptions& cvqahdr = plan.cvqahdr;
-  if (!cvqahdr.output_json_set &&
-      !make_backend_directory(plan.cvqahdr_temporary.path, "/tmp/pixvqa-cvqahdr-nr-XXXXXX",
-                              "CVQA-HDR-NR"))
-    return false;
-  const std::string output_json =
-      cvqahdr.output_json_set ? cvqahdr.output_json : plan.cvqahdr_temporary.path + "/result.json";
-  // Pass optional adapter settings through the child's environment so the
-  // existing Python CLI entrypoint and both preflight/run paths stay compatible.
-  args = {"env",
-          "PIXVQA_CVQA_NR_SAMPLE_INTERVAL_SEC=" + std::to_string(cvqahdr.sample_interval_sec),
-          "PIXVQA_CVQA_NR_CHUNK_SIZE_SEC=" + std::to_string(cvqahdr.chunk_size_sec),
-          backend_python(cvqahdr.python, "PIXVQA_CVQAHDR_PYTHON", g_learned_config.nr_python),
-          "-m", "pixvqa_cvqahdr",
-          "--test", plan.opt.test_path, "--repo", cvqahdr.repository, "--checkpoint",
-          cvqahdr.checkpoint, "--profile", cvqahdr.profile, "--device", device_token(plan.opt),
-          "--output-json", output_json};
+void append_video_options(const LearnedPlan& plan, std::vector<std::string>& args,
+                          bool samples_by_time) {
   if (plan.opt.max_frames > 0) {
     args.emplace_back("--max-frames");
     args.push_back(std::to_string(plan.opt.max_frames));
   }
+  if (samples_by_time && !plan.sampling_fps.empty()) {
+    args.emplace_back("--fps");
+    args.push_back(plan.sampling_fps);
+  }
+}
+
+bool cvqahdr_command(LearnedPlan& plan, std::vector<std::string>& args) {
+  const CvqaHdrNrOptions& cvqahdr = plan.cvqahdr;
+  if (!cvqahdr.output_json_set &&
+      !make_backend_directory(plan.cvqahdr_temporary.path, "pixvqa-cvqahdr-nr-",
+                              "CVQA-HDR-NR"))
+    return false;
+  const std::string output_json =
+      cvqahdr.output_json_set ? cvqahdr.output_json : plan.cvqahdr_temporary.path + "/result.json";
+  cli::set_environment("PIXVQA_CVQA_NR_SAMPLE_INTERVAL_SEC", cvqahdr.sample_interval_sec.c_str());
+  cli::set_environment("PIXVQA_CVQA_NR_CHUNK_SIZE_SEC", cvqahdr.chunk_size_sec.c_str());
+  args = {backend_python(cvqahdr.python, "PIXVQA_CVQAHDR_PYTHON", g_learned_config.nr_python),
+          "-m", "pixvqa_cvqahdr",
+          "--test", plan.opt.test_path, "--repo", cvqahdr.repository, "--checkpoint",
+          cvqahdr.checkpoint, "--profile", cvqahdr.profile, "--device", device_token(plan.opt),
+          "--output-json", output_json};
+  append_video_options(plan, args, true);
   if (!cvqahdr.output_json_set) args.emplace_back("--transient-output");
   return true;
 }
@@ -2178,7 +2297,7 @@ bool cvqahdr_command(LearnedPlan& plan, std::vector<std::string>& args) {
 bool simplevqa_command(LearnedPlan& plan, std::vector<std::string>& args) {
   const SimplevqaOptions& sv = plan.simplevqa;
   if (!sv.output_json_set &&
-      !make_backend_directory(plan.simplevqa_temporary.path, "/tmp/pixvqa-simplevqa-XXXXXX", "SimpleVQA"))
+      !make_backend_directory(plan.simplevqa_temporary.path, "pixvqa-simplevqa-", "SimpleVQA"))
     return false;
   const std::string output_json =
       sv.output_json_set ? sv.output_json : plan.simplevqa_temporary.path + "/result.json";
@@ -2189,6 +2308,7 @@ bool simplevqa_command(LearnedPlan& plan, std::vector<std::string>& args) {
           "--test",         plan.opt.test_path,
           "--device",       device_token(plan.opt),
           "--output-json",  output_json};
+  append_video_options(plan, args, true);
   if (!sv.output_json_set) args.emplace_back("--transient-output");
   return true;
 }
@@ -2196,12 +2316,12 @@ bool simplevqa_command(LearnedPlan& plan, std::vector<std::string>& args) {
 bool hdr_chipqa_command(LearnedPlan& plan, std::vector<std::string>& args) {
   const HdrChipqaOptions& hc = plan.hdr_chipqa;
   if (!hc.output_json_set &&
-      !make_backend_directory(plan.hdr_chipqa_temporary.path, "/tmp/pixvqa-hdr-chipqa-XXXXXX",
+      !make_backend_directory(plan.hdr_chipqa_temporary.path, "pixvqa-hdr-chipqa-",
                               "HDR-ChipQA"))
     return false;
   const std::string output_json =
       hc.output_json_set ? hc.output_json : plan.hdr_chipqa_temporary.path + "/result.json";
-  const std::string transfer = hdr_chipqa_resolved_transfer(plan.opt);
+  const std::string transfer = hdr_chipqa_resolved_transfer(plan.opt, plan.hdr_chipqa_raw);
   const std::string feature_python =
       backend_python(hc.feature_python, "PIXVQA_HDR_CHIPQA_FEATURE_PYTHON",
                      g_learned_config.hdr_chipqa_feature_python);
@@ -2210,8 +2330,7 @@ bool hdr_chipqa_command(LearnedPlan& plan, std::vector<std::string>& args) {
   // adapter with it does not configure resolve_python() within the adapter.
   args = {feature_python, "-m", "pixvqa_hdr_chipqa", "--feature-python", feature_python,
           "--repo", hc.repository, "--test", plan.opt.test_path, "--output-json", output_json};
-  const bool raw_test = path_ends_with_yuv(plan.opt.test_path);
-  if (raw_test) {
+  if (plan.hdr_chipqa_raw) {
     args.push_back("--width");
     args.push_back(std::to_string(plan.opt.format.width));
     args.push_back("--height");
@@ -2231,12 +2350,13 @@ bool hdr_chipqa_command(LearnedPlan& plan, std::vector<std::string>& args) {
     args.emplace_back("--inference-python");
     args.push_back(hc.inference_python);
   }
+  append_video_options(plan, args, false);
   if (!hc.output_json_set) args.emplace_back("--transient-output");
   return true;
 }
 
 void apply_scheduler_admission_env(const Options& opt) {
-  if (opt.scheduler_admission) setenv("PIXVQA_SCHEDULER_ADMISSION", "1", 1);
+  if (opt.scheduler_admission) cli::set_environment("PIXVQA_SCHEDULER_ADMISSION", "1");
 }
 
 bool learned_build_command(LearnedPlan& plan, LearnedBackendKind which, std::vector<std::string>& args) {
@@ -2304,7 +2424,6 @@ int preflight_one(LearnedPlan& plan, LearnedBackendKind which) {
 }
 
 int preflight_learned(LearnedPlan& plan) {
-  apply_scheduler_admission_env(plan.opt);
   if (plan.cvvdp.selected && preflight_one(plan, LearnedBackendKind::Cvvdp) != 0) return 2;
   if (plan.cvqahdr.selected && preflight_one(plan, LearnedBackendKind::CvqaHdr) != 0) return 2;
   if (plan.simplevqa.selected && preflight_one(plan, LearnedBackendKind::Simplevqa) != 0) return 2;
@@ -2619,7 +2738,10 @@ bool prepare_learned_with_native(LearnedPlan& plan, SideSpec& ref, SideSpec& tes
                  "pixvqa: simplevqa supports compressed video only; the test input is raw YUV\n");
     return false;
   }
-  if (plan.hdr_chipqa.selected && !validate_hdr_chipqa_geometry(plan.opt, test)) return false;
+  if (plan.hdr_chipqa.selected) {
+    if (!validate_hdr_chipqa_geometry(plan.opt, test)) return false;
+    plan.hdr_chipqa_raw = !test.compressed;
+  }
   return true;
 }
 
@@ -2660,17 +2782,6 @@ bool gpu_decoder_built() {
 constexpr int kSoftwareDecoderThreads = 8;
 
 #ifndef PIXVQA_HAS_FFMPEG
-bool ends_with_ci(const std::string& path, const char* ext) {
-  const size_t n = std::strlen(ext);
-  if (path.size() < n) return false;
-  for (size_t i = 0; i < n; ++i) {
-    const unsigned char a = static_cast<unsigned char>(path[path.size() - n + i]);
-    const unsigned char b = static_cast<unsigned char>(ext[i]);
-    if (std::tolower(a) != std::tolower(b)) return false;
-  }
-  return true;
-}
-
 bool annexb_hevc_prefix(const unsigned char* b, std::streamsize n) {
   int off = -1;
   if (n >= 4 && b[0] == 0 && b[1] == 0 && b[2] == 0 && b[3] == 1) off = 4;
@@ -2698,9 +2809,8 @@ bool annexb_hevc_prefix(const unsigned char* b, std::streamsize n) {
 
 bool file_looks_compressed(const std::string& path, DeviceChoice request) {
   // FIFOs are raw YUV. Opening one here would consume it or block the writer.
-  struct stat st;
-  if (stat(path.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) return false;
-  std::ifstream in(path, std::ios::binary);
+  if (!cli::regular_file(path)) return false;
+  std::ifstream in(std::filesystem::u8path(path), std::ios::binary);
   if (!in) return false;
   unsigned char b[16] = {};
   in.read(reinterpret_cast<char*>(b), sizeof b);
@@ -3616,22 +3726,23 @@ bool same_rate(const SideSpec& a, const SideSpec& b) {
 
 int classify_side(const Options& opt, SideSpec& side, const char* role) {
   (void)opt;
-  struct stat st {};
-  if (stat(side.path.c_str(), &st) != 0) {
+  std::error_code ec;
+  const auto status = std::filesystem::status(std::filesystem::u8path(side.path), ec);
+  if (ec) {
     std::fprintf(stderr, "pixvqa: cannot open %s file '%s': %s\n",
-                 role, side.path.c_str(), std::strerror(errno));
+                 role, side.path.c_str(), ec.message().c_str());
     return 2;
   }
   // FIFOs are valid raw inputs; opening them here could block or consume data.
-  if (S_ISREG(st.st_mode)) {
-    FILE* file = std::fopen(side.path.c_str(), "rb");
+  if (std::filesystem::is_regular_file(status)) {
+    FILE* file = cli::open_input(side.path);
     if (!file) {
       std::fprintf(stderr, "pixvqa: cannot open %s file '%s': %s\n",
                    role, side.path.c_str(), std::strerror(errno));
       return 2;
     }
     std::fclose(file);
-  } else if (!S_ISFIFO(st.st_mode)) {
+  } else if (!std::filesystem::is_fifo(status)) {
     std::fprintf(stderr, "pixvqa: %s input '%s' must be a regular file or FIFO\n",
                  role, side.path.c_str());
     return 2;
@@ -3893,6 +4004,8 @@ int run_cli(int argc, char** argv) {
   std::string native_only_option;
   std::string learned_config_path;
   bool device_flag_seen = false;
+  bool cambi_eotf_seen = false;
+  std::string sampling_fps;
 
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
@@ -3970,6 +4083,11 @@ int run_cli(int argc, char** argv) {
     } else if (a == "--cvvdp-bin") {
       cvvdp.options_seen = true;
       if (!assign_cvvdp_value(cvvdp.cvvdp_bin, "--cvvdp-bin", need("--cvvdp-bin"))) return 2;
+      if (cvvdp.cvvdp_bin.empty()) {
+        std::fprintf(stderr, "pixvqa: --cvvdp-bin expects a path\n");
+        return 2;
+      }
+      cvvdp.cvvdp_bin_set = true;
     } else if (a == "--cvvdp-gpu-mem") {
       cvvdp.options_seen = true;
       const std::string v = need("--cvvdp-gpu-mem");
@@ -3998,8 +4116,10 @@ int run_cli(int argc, char** argv) {
         std::fprintf(stderr, "pixvqa: %s requires a finite positive number of seconds\n", a.c_str());
         return 2;
       }
-      if (a == "--cvqa-nr-sample-interval-sec") cvqahdr.sample_interval_sec = number;
-      else cvqahdr.chunk_size_sec = number;
+      if (a == "--cvqa-nr-sample-interval-sec")
+        cvqahdr.sample_interval_sec = value;
+      else
+        cvqahdr.chunk_size_sec = value;
     } else if (a == "--cvqahdr-python") {
       cvqahdr.options_seen = true;
       if (!assign_cvqahdr_value(cvqahdr.python, "--cvqahdr-python", need("--cvqahdr-python")))
@@ -4110,8 +4230,9 @@ int run_cli(int argc, char** argv) {
         return 2;
       }
       opt.fps_set = true;
-      mark_cvqahdr_raw_option(cvqahdr, a);
-      mark_simplevqa_raw_option(simplevqa, a);
+      // Preserve the explicit sampling rate. A later native probe may set
+      // opt.fps_set from the reference, which must not retime the test video.
+      sampling_fps = v;
     } else if (a == "--threads") {
       const auto v = need("--threads");
       if (v == "auto") {
@@ -4139,6 +4260,7 @@ int run_cli(int argc, char** argv) {
         std::fprintf(stderr, "pixvqa: --cambi-eotf expects auto, sdr or pq (bt1886 aliases sdr)\n");
         return 2;
       }
+      cambi_eotf_seen = true;
       opt.cambi_eotf_set = value != "auto";
       opt.cambi_eotf = value == "pq" ? CambiEotf::Pq : CambiEotf::Bt1886;
     } else if (a == "--window-frames") {
@@ -4287,6 +4409,14 @@ int run_cli(int argc, char** argv) {
     }
   }
 
+  // FFmpeg can misidentify headerless .raw video as an image sequence.
+  // Match the learned file adapters' raw YUV extensions in auto mode.
+  if (cvvdp.selected && ref_side.input == InputKind::Auto && has_raw_extension(ref_side.path))
+    ref_side.input = InputKind::Raw;
+  if ((cvvdp.selected || hdr_chipqa.selected) && test_side.input == InputKind::Auto &&
+      has_raw_extension(test_side.path))
+    test_side.input = InputKind::Raw;
+
   opt.ref_path = ref_side.path;
   opt.test_path = test_side.path;
   opt.ref_input = ref_side.input;
@@ -4347,107 +4477,6 @@ int run_cli(int argc, char** argv) {
                  "pixvqa: --learned-config requires a learned metric in --metrics\n");
     return 2;
   }
-  if (opt.window_frames && opt.cambi_window_frames) {
-    std::fprintf(stderr, "pixvqa: use only one of --window-frames and --cambi-window-frames\n");
-    return 2;
-  }
-  if (learned) {
-    const std::vector<const MetricCaps*> caps =
-        selected_metric_caps(opt, cvvdp, cvqahdr, simplevqa, hdr_chipqa);
-    if (!native && !native_only_option.empty()) {
-      const int learned_only_count =
-          (cvvdp.selected ? 1 : 0) + (cvqahdr.selected ? 1 : 0) + (simplevqa.selected ? 1 : 0) +
-          (hdr_chipqa.selected ? 1 : 0);
-      if (learned_only_count == 1) {
-        const char* which = cvvdp.selected         ? "cvvdp"
-                            : cvqahdr.selected     ? "cvqa-hdr-nr"
-                            : simplevqa.selected   ? "simplevqa"
-                            : hdr_chipqa.selected  ? "hdr-chipqa"
-                                                   : "learned";
-        std::fprintf(stderr,
-                     "pixvqa: %s is incompatible with %s alone; it applies only to native metrics\n",
-                     native_only_option.c_str(), which);
-        return 2;
-      }
-    }
-    if (cvqahdr.selected && !native && !cvqahdr.raw_option.empty()) {
-      std::fprintf(stderr,
-                   "pixvqa: info: cvqa-hdr-nr reads compressed video directly; "
-                   "ignoring supplied raw-video options (-s, -f, --fps)\n");
-    }
-    if (simplevqa.selected && !native && !simplevqa.raw_option.empty()) {
-      std::fprintf(stderr,
-                   "pixvqa: info: simplevqa reads compressed video directly; "
-                   "ignoring supplied raw-video options (-s, -f, --fps)\n");
-    }
-    if (opt.qcs_range_set && !opt.enable_qcs) {
-      std::fprintf(stderr, "pixvqa: --qcs-range requires --qcs\n");
-      return 2;
-    }
-    if (!validate_qcs_selection(opt, cvvdp, cvqahdr)) return 2;
-    if (opt.test_path.empty()) {
-      std::fprintf(stderr, "pixvqa: -t <distorted> is required\n");
-      return 2;
-    }
-    const std::string full_reference = join_metric_names(caps, true);
-    if (!full_reference.empty() && opt.ref_path.empty()) {
-      std::fprintf(stderr, "pixvqa: -r <reference> is required by full-reference metrics: %s\n",
-                   full_reference.c_str());
-      return 2;
-    }
-    if (full_reference.empty() && !opt.ref_path.empty()) {
-      std::fprintf(stderr,
-                   "pixvqa: info: no-reference learned metric(s) selected; ignoring -r %s\n",
-                   opt.ref_path.c_str());
-      opt.ref_path.clear();
-      ref_side = SideSpec();
-    }
-    if (cvqahdr.selected && !native && path_ends_with_yuv(opt.test_path)) {
-      std::fprintf(stderr,
-                   "pixvqa: cvqa-hdr-nr supports compressed video only; raw YUV is unsupported\n");
-      return 2;
-    }
-    if (simplevqa.selected && !native && path_ends_with_yuv(opt.test_path)) {
-      std::fprintf(stderr,
-                   "pixvqa: simplevqa supports compressed video only; raw YUV is unsupported\n");
-      return 2;
-    }
-    if (!resolve_learned_config(learned_config_path)) return 2;
-    apply_learned_config(cvvdp, cvqahdr, simplevqa, hdr_chipqa);
-    if (cvqahdr.selected && !validate_cvqahdr_options(cvqahdr)) return 2;
-    if (simplevqa.selected && !validate_simplevqa_options(simplevqa)) return 2;
-    if (hdr_chipqa.selected && !validate_hdr_chipqa_options(hdr_chipqa)) return 2;
-    if (!native) {
-      if (cvvdp.selected && !finalize_cvvdp_config(opt, ref_side, test_side, cvvdp)) return 2;
-      auto plan = std::make_unique<LearnedPlan>();
-      plan->cvvdp = cvvdp;
-      plan->cvqahdr = cvqahdr;
-      plan->simplevqa = simplevqa;
-      plan->hdr_chipqa = hdr_chipqa;
-      plan->opt = opt;
-      if (cvvdp.selected) {
-        if (!prepare_cvvdp_learned_inputs(*plan, ref_side, test_side)) return 2;
-      }
-      if (simplevqa.selected) {
-        if (classify_side(opt, test_side, "test") != 0) return 2;
-        if (validate_simplevqa_transfer(opt, test_side) != 0) return 2;
-      }
-      if (hdr_chipqa.selected) {
-        if (classify_side(opt, test_side, "test") != 0) return 2;
-        if (!validate_hdr_chipqa_geometry(opt, test_side)) return 2;
-        if (test_side.has_fmt) plan->opt.format = test_side.format;
-      }
-      if (learned_count == 1 && !opt.enable_qcs && !opt.window_frames) {
-        return run_learned_standalone(*plan);
-      }
-      return run_learned_report(*plan);
-    }
-    g_learned = std::make_unique<LearnedPlan>();
-    g_learned->cvvdp = cvvdp;
-    g_learned->cvqahdr = cvqahdr;
-    g_learned->simplevqa = simplevqa;
-    g_learned->hdr_chipqa = hdr_chipqa;
-  }
   if (opt.transfer_set && opt.hdr.transfer_set) {
     std::fprintf(stderr, "pixvqa: --tf and --hdr-transfer both set\n");
     return 2;
@@ -4465,6 +4494,146 @@ int run_cli(int argc, char** argv) {
     return 2;
   }
 
+  if (!opt.enable_cambi && cambi_eotf_seen) {
+    std::fprintf(stderr, "pixvqa: --cambi-eotf requires --metrics cambi\n");
+    return 2;
+  }
+  if (!opt.enable_cambi && opt.cambi_window_frames) {
+    std::fprintf(stderr, "pixvqa: --cambi-window-frames requires --metrics cambi\n");
+    return 2;
+  }
+  if (opt.scheduler_admission && !cvqahdr.selected && !simplevqa.selected) {
+    std::fprintf(
+        stderr,
+        "pixvqa: warning: --scheduler-admission applies only to cvqa-hdr-nr and simplevqa\n");
+  }
+  if (opt.window_frames && opt.cambi_window_frames) {
+    std::fprintf(stderr, "pixvqa: use only one of --window-frames and --cambi-window-frames\n");
+    return 2;
+  }
+  if (learned) {
+    const std::vector<const MetricCaps*> caps =
+        selected_metric_caps(opt, cvvdp, cvqahdr, simplevqa, hdr_chipqa);
+    if (!native && !native_only_option.empty()) {
+      const char* which = learned_count == 1 ? caps.front()->name : "learned metrics";
+      std::fprintf(stderr,
+                   "pixvqa: %s is incompatible with %s alone; it applies only to native metrics\n",
+                   native_only_option.c_str(), which);
+      return 2;
+    }
+    if (cvqahdr.selected && (opt.transfer_set || opt.hdr.transfer_set || opt.dist_transfer_set ||
+                             opt.dist_hdr.transfer_set)) {
+      std::fprintf(stderr,
+                   "pixvqa: info: cvqa-hdr-nr uses the encoded video and stream tags. "
+                   "Transfer overrides do not change its score\n");
+    }
+    if (hdr_chipqa.selected && opt.metric_device == DeviceChoice::Gpu) {
+      if (!native && learned_count == 1) {
+        std::fprintf(stderr, "pixvqa: hdr-chipqa is CPU-only. Use --device cpu or auto\n");
+        return 2;
+      }
+      std::fprintf(stderr, "pixvqa: warning: HDR-ChipQA runs on CPU even with --device gpu\n");
+    }
+    if (cvqahdr.selected && !native && !cvqahdr.raw_option.empty()) {
+      std::fprintf(stderr,
+                   "pixvqa: info: cvqa-hdr-nr reads compressed video directly; "
+                   "ignoring supplied raw-video options (-s, -f)\n");
+    }
+    if (simplevqa.selected && !native && !simplevqa.raw_option.empty()) {
+      std::fprintf(stderr,
+                   "pixvqa: info: simplevqa reads compressed video directly; "
+                   "ignoring supplied raw-video options (-s, -f)\n");
+    }
+    if (opt.qcs_range_set && !opt.enable_qcs) {
+      std::fprintf(stderr, "pixvqa: --qcs-range requires --qcs\n");
+      return 2;
+    }
+    if (!validate_qcs_selection(opt, cvvdp, cvqahdr)) return 2;
+    if (opt.test_path.empty()) {
+      std::fprintf(stderr, "pixvqa: -t <distorted> is required\n");
+      return 2;
+    }
+    if (!validate_report_paths(opt, cvvdp, cvqahdr, simplevqa, hdr_chipqa)) return 2;
+    const std::string full_reference = join_metric_names(caps, true);
+    if (!full_reference.empty() && opt.ref_path.empty()) {
+      std::fprintf(stderr, "pixvqa: -r <reference> is required by full-reference metrics: %s\n",
+                   full_reference.c_str());
+      return 2;
+    }
+    if (full_reference.empty() && !opt.ref_path.empty()) {
+      std::fprintf(stderr,
+                   "pixvqa: info: no-reference learned metric(s) selected; ignoring -r %s\n",
+                   opt.ref_path.c_str());
+      opt.ref_path.clear();
+      ref_side = SideSpec();
+    }
+    if (cvqahdr.selected && !native && has_raw_extension(opt.test_path)) {
+      std::fprintf(stderr,
+                   "pixvqa: cvqa-hdr-nr supports compressed video only; raw YUV is unsupported\n");
+      return 2;
+    }
+    if (simplevqa.selected && !native && has_raw_extension(opt.test_path)) {
+      std::fprintf(stderr,
+                   "pixvqa: simplevqa supports compressed video only; raw YUV is unsupported\n");
+      return 2;
+    }
+    if (!resolve_learned_config(learned_config_path)) return 2;
+    apply_learned_config(cvvdp, cvqahdr, simplevqa, hdr_chipqa);
+#ifdef PIXVQA_AI_INSTALLER
+    if (g_learned_config.path.empty() && !cvvdp.options_seen && !cvqahdr.options_seen &&
+        !simplevqa.options_seen && !hdr_chipqa.options_seen && !pix_getenv("LEARNED_CONFIG") &&
+        !pix_getenv("CVVDP_PYTHON") && !locate_beside_executable("run_adapter.py").empty()) {
+      std::fprintf(stderr,
+                   "pixvqa: the selected metrics need AI setup. Run " PIXVQA_AI_INSTALLER
+                   " in the package folder or supply --learned-config.\n");
+      return 2;
+    }
+#endif
+    if (cvqahdr.selected && !validate_cvqahdr_options(cvqahdr)) return 2;
+    if (simplevqa.selected && !validate_simplevqa_options(simplevqa)) return 2;
+    if (hdr_chipqa.selected && !validate_hdr_chipqa_options(hdr_chipqa)) return 2;
+
+    apply_scheduler_admission_env(opt);
+
+    if (!native) {
+      if (cvvdp.selected && !finalize_cvvdp_config(opt, ref_side, test_side, cvvdp)) return 2;
+      auto plan = std::make_unique<LearnedPlan>();
+      plan->cvvdp = cvvdp;
+      plan->cvqahdr = cvqahdr;
+      plan->simplevqa = simplevqa;
+      plan->hdr_chipqa = hdr_chipqa;
+      plan->opt = opt;
+      plan->sampling_fps = sampling_fps;
+      if (cvvdp.selected) {
+        if (!prepare_cvvdp_learned_inputs(*plan, ref_side, test_side)) return 2;
+      }
+      if (simplevqa.selected) {
+        if (classify_side(opt, test_side, "test") != 0) return 2;
+        if (validate_simplevqa_transfer(opt, test_side) != 0) return 2;
+      }
+      if (hdr_chipqa.selected) {
+        if (classify_side(opt, test_side, "test") != 0) return 2;
+        if (!validate_hdr_chipqa_geometry(opt, test_side)) return 2;
+        if (test_side.compressed && opt.fps_set && learned_count == 1) {
+          std::fprintf(stderr,
+                       "pixvqa: info: hdr-chipqa processes frames in order. "
+                       "--fps does not affect the score\n");
+        }
+        plan->hdr_chipqa_raw = !test_side.compressed;
+        if (test_side.has_fmt) plan->opt.format = test_side.format;
+      }
+      if (learned_count == 1 && !opt.enable_qcs && !opt.window_frames) {
+        return run_learned_standalone(*plan);
+      }
+      return run_learned_report(*plan);
+    }
+    g_learned = std::make_unique<LearnedPlan>();
+    g_learned->sampling_fps = sampling_fps;
+    g_learned->cvvdp = cvvdp;
+    g_learned->cvqahdr = cvqahdr;
+    g_learned->simplevqa = simplevqa;
+    g_learned->hdr_chipqa = hdr_chipqa;
+  }
   const char* cuda_info = pix_getenv("CUDA_INFO");
   if (cuda_info && cuda_info[0] == '1' && cuda_info[1] == '\0') {
 #ifdef PIXVQA_HAS_CUDA
@@ -4574,12 +4743,6 @@ int run_cli(int argc, char** argv) {
       }
     }
 #endif
-  } else if (opt.cambi_eotf_set) {
-    std::fprintf(stderr, "pixvqa: --cambi-eotf requires --metrics cambi\n");
-    return 2;
-  } else if (opt.cambi_window_frames != 0) {
-    std::fprintf(stderr, "pixvqa: --cambi-window-frames requires --metrics cambi\n");
-    return 2;
   }
   if (resolve_execution(opt) != 0) return 2;
   if (opt.enable_cambi && opt.metric_device == DeviceChoice::Gpu && !opt.cambi_gpu) {
@@ -4614,7 +4777,7 @@ int run_cli(int argc, char** argv) {
     try {
       const std::string resolved = vmaf_resolve_model_path(opt.vmaf_model_path);
       {
-        std::ifstream probe(resolved);
+        std::ifstream probe(std::filesystem::u8path(resolved));
         if (!probe) {
           std::fprintf(stderr, "pixvqa: VMAF model file not found or not readable: %s\n",
                        resolved.c_str());
@@ -5343,7 +5506,9 @@ int run_cli(int argc, char** argv) {
     if (prof) {
       std::fprintf(stderr, "[PIXVQA_PROFILE] io=%.1fms compute=%.1fms\n", io_s * 1e3, compute_s * 1e3);
     }
+#ifndef PIXVQA_SCALAR_ONLY
     pixvqa_dump_ssim_profile();
+#endif
 #ifdef PIXVQA_HAS_CUDA
     if (opt.use_cuda) cuda_dump_profile();
 #endif
@@ -5361,7 +5526,18 @@ int run_cli(int argc, char** argv) {
 
 }  // namespace
 
+#ifdef _WIN32
+int wmain(int argc, wchar_t** wide) {
+  // FFmpeg and the CLI use UTF-8, independently of the active console code page.
+  std::vector<std::string> arguments;
+  for (int i = 0; i < argc; ++i) arguments.push_back(std::filesystem::path(wide[i]).u8string());
+  std::vector<char*> pointers;
+  for (auto& arg : arguments) pointers.push_back(arg.data());
+  pointers.push_back(nullptr);
+  char** argv = pointers.data();
+#else
 int main(int argc, char** argv) {
+#endif
   if (argc >= 2 && std::strcmp(argv[1], "--frame-ipc-worker") == 0) {
     if (argc != 2) {
       std::fprintf(stderr, "pixvqa: FIPC/3 negotiates metrics over stdin, expected --frame-ipc-worker alone\n");

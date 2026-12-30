@@ -1,3 +1,4 @@
+#include "cli_platform.hpp"
 #include "pixvqa/decode.hpp"
 
 #include <cstdarg>
@@ -6,7 +7,6 @@
 #include <cstring>
 #include <cstdlib>
 #include <string>
-#include <sys/stat.h>
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -285,8 +285,7 @@ bool av1_software_available() {
 
 bool probe_video_input(const std::string& path, std::string* codec_name) {
   if (codec_name) codec_name->clear();
-  struct stat st;
-  if (stat(path.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) return false;
+  if (!cli::regular_file(path)) return false;
   AVFormatContext* fmt = nullptr;
   const int saved = av_log_get_level();
   av_log_set_level(AV_LOG_QUIET);
@@ -465,8 +464,7 @@ bool probe_one_picture(const std::string& path, CompressedInfo& out, std::string
 bool detect_compressed_info(const std::string& path, CompressedInfo& out, std::string& err) {
   out = CompressedInfo{};
   err.clear();
-  struct stat st;
-  if (stat(path.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) {
+  if (!cli::regular_file(path)) {
     err = "compressed metadata detection requires a regular file";
     return false;
   }
@@ -523,8 +521,7 @@ bool detect_compressed_info(const std::string& path, CompressedInfo& out, std::s
 bool probe_stream_hdr(const std::string& path, HdrSide& out, std::string& err) {
   out = HdrSide{};
   err.clear();
-  struct stat st;
-  if (stat(path.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) {
+  if (!cli::regular_file(path)) {
     err = "stream metadata probing requires a regular file";
     return false;
   }

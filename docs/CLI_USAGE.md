@@ -1,6 +1,9 @@
 # CLI Usage
 
-Use `./bin/pixvqa` from the repository (or `pixvqa` if it is on your `PATH`). Choose one or more metrics with `--metrics` and supply the video to evaluate with `-t`. Full-reference (FR) metrics also need an undistorted reference with `-r`; no-reference (NR) metrics do not.
+Use `./bin/pixvqa` from the extracted package or an installed checkout
+(`.\bin\pixvqa.exe` on Windows). Choose one or more metrics with
+`--metrics` and supply the video to evaluate with `-t`. Full-reference
+metrics also need an undistorted reference with `-r`.
 
 ## Examples
 
@@ -76,7 +79,11 @@ Use `--window-frames N` (1–3000) to report non-overlapping windows of N evalua
 
 ### Optional Learned Metrics
 
-To use the optional Python-based metrics, run `bash scripts/install_learned_metrics.sh` once. It sets up the Python environments and obtains the model assets automatically when downloads are available. Native metrics do **not** require this step. See [Learned Metrics](LEARNED_METRICS.md).
+In a portable CPU package, run the included `install-ai` launcher once.
+It sets up all four models for both file scoring and video-compare.
+The `sdr` and `pq` groups include CVQA-HDR-NR and need this step.
+Native metrics work immediately. In an Ubuntu source checkout, use
+`bash scripts/install_learned_metrics.sh`. See [Learned Metrics](LEARNED_METRICS.md).
 
 **SDR video is not limited to SimpleVQA.** You can evaluate SDR using native metrics or other compatible learned metrics. SimpleVQA itself accepts only compressed SDR video. All supported metrics use the same `pixvqa` command.
 
@@ -90,13 +97,28 @@ To use the optional Python-based metrics, run `bash scripts/install_learned_metr
 # Full-reference ColorVideoVDP (opt-in, GPU-intensive):
 ./bin/pixvqa --metrics cvvdp --hdr-transfer pq -r reference.mp4 -t distorted.mp4
 
-# HDR-ChipQA (opt-in, host-memory-intensive):
-./bin/pixvqa --metrics hdr-chipqa -t distorted.mp4
+# HDR-ChipQA on compressed SDR or raw PQ
+./bin/pixvqa --metrics hdr-chipqa -t distorted-sdr.mp4
+./bin/pixvqa --metrics hdr-chipqa -t distorted-pq.yuv -s 1920x1080 -f 420p:10 --fps 30 --hdr-transfer pq
 ```
 
 **Resource limits:** CVVDP can use substantial **GPU VRAM**; HDR-ChipQA can use substantial **host RAM**, especially with several jobs in parallel. See [Performance considerations](LEARNED_METRICS.md#performance-considerations).
 
+### Frame limits and sampling
+
+`-n N` or `--frames N` limits the input to the first N frames in presentation order. The limit counts video frames, including a partial final interval, even when a model samples only some of them. In a mixed run, the learned metrics also stop at the number of frames processed by the native metrics.
+
+- SimpleVQA needs at least eight complete one-second intervals at the rounded frame rate. At 12 fps, `-n 100` scores the first 100 frames. At 25 fps, use at least `-n 200`.
+- CVQA-HDR-NR needs at least two complete sampling intervals. It takes the midpoint of each complete interval.
+- HDR-ChipQA needs at least five frames. It accepts both `.raw` and `.yuv` for planar 4:2:0 input. Use `--dist-hdr-transfer` to specify the test transfer when it differs from the shared setting.
+
+Use `--fps N` or `--fps N/D` to override the sampling rate for CVQA-HDR-NR and SimpleVQA. It changes sample timing without dropping or duplicating frames. CVVDP reads the stream rate for compressed pairs. Its `--cvvdp-bin` override applies to compressed pairs and raw PQ or HLG pairs. Mixed inputs and SDR raw pairs require the CVVDP Python API.
+
+Give each `--*-output-json` option a distinct file path. CVVDP also writes a CSV with the same base name. PixVQA checks for collisions with other reports and video inputs before scoring.
+
 ### Concurrent learned-metric jobs
+
+The global scheduler covers CVQA-HDR-NR and SimpleVQA, whether run individually or together. It requires Linux. Windows and macOS run metrics without it.
 
 For multiple independent PixVQA processes (for example, GNU Parallel jobs), the optional **global admission scheduler** coordinates the learned GPU backends and queues work when its resource reservations or concurrency caps would be exceeded. It is **off by default**. Enable it with the public CLI flag:
 
@@ -133,7 +155,7 @@ Groups interpret samples; they do not convert video pixel values. With `--qcs`, 
 | `cvvdp` | 10-bit 4:2:0 with declared format/rate | Yes, including mixed pairs | Yes |
 | `cvqa-hdr-nr` | No | SDR or HDR10 only | Yes |
 | `simplevqa` | No | Compressed SDR only (PQ/HLG rejected) | Yes |
-| `hdr-chipqa` | YUV420 8/10-bit (`-s`, `-f`, `--fps` for raw PQ/HLG) | Yes (SDR, PQ; HLG experimental) | Yes |
+| `hdr-chipqa` | YUV420 8/10-bit (10-bit and `--fps` for PQ/HLG) | SDR and experimental HLG. Use raw YUV for PQ. | Yes |
 
 Full-reference metrics compare matching frames in presentation order, stopping at the **shorter** input with a warning. Decode/I/O errors, truncated raw frames, and incompatible geometry remain errors. An NR-only invocation ignores `-r`.
 
@@ -154,12 +176,12 @@ Common options are listed below. For less frequently used backend, HDR, and comp
 | `-r PATH`, `-t PATH` | Reference (full-reference metrics) and required distorted video. |
 | `--input auto\|raw\|compressed` | Input-type override for subsequent inputs; default `auto`. |
 | `-s WxH`, `-f 420p\|422p\|444p[:8\|:10]` | Raw-video size and planar format; omitted bit depth means 10. |
-| `--fps N\|N/D` | Override frame rate; required when the input cannot supply a reliable constant rate for XPSNR/VMAF auto-selection. |
+| `--fps N\|N/D` | Override frame rate for XPSNR, VMAF auto-selection, raw video and [learned sampling](#frame-limits-and-sampling). |
 | `-n N`, `--frames N` | Maximum evaluated frames across selected metrics; default: common available duration. |
 | `-v 0..9` | Verbosity; `0` summary and requested windows, `1` per-frame plus summary (default `1`). |
 | `--threads auto\|N` | Native-metric worker threads; default `auto`. |
 | `--decode auto\|cpu\|gpu` | Native decoder; default `auto`. GPU requires NVDEC. |
-| `--device auto\|cpu\|gpu` | Metric device preference; default `auto`; VMAF uses CPU libvmaf; CAMBI defaults to CPU and supports explicit CUDA. |
+| `--device auto\|cpu\|gpu` | Metric device preference. VMAF and HDR-ChipQA run on CPU. HDR-ChipQA alone rejects `gpu`. In a mixed run, it warns and stays on CPU. CAMBI supports explicit CUDA. |
 | `--cambi-eotf auto\|sdr\|pq` | CAMBI transfer; default `auto` (metadata, otherwise SDR). |
 | `--window-frames N` | Non-overlapping reporting windows of 1–3000 frames. Omitted: each metric’s usual output. |
 | `--model PATH\|auto` | VMAF model; default `auto`. Explicit model overrides selection. |

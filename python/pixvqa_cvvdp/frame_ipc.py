@@ -5,6 +5,7 @@ import math
 import os
 from pathlib import Path
 import sys
+import threading
 
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -134,12 +135,8 @@ def load(requested, threads):
     import pycvvdp
     import torch
 
-    # Release installs use an archive and record the revision beside the
-    # interpreter. Direct VCS installations provide it in direct_url.json.
     package = runtime_metadata()["cvvdp"]
-    stamp = Path(sys.prefix) / "COLORVIDEOVDP_COMMIT"
-    revision = package["actual_commit"] or (stamp.read_text().strip() if stamp.is_file() else "")
-    if package["version"] != PINNED_VERSION or revision != PINNED_COMMIT:
+    if package["version"] != PINNED_VERSION or package["actual_commit"] != PINNED_COMMIT:
         raise RuntimeError("ColorVideoVDP version or revision does not match PixVQA")
     set_threads(threads)
     selected = resolve_frame_device(requested, torch)
@@ -167,6 +164,11 @@ def load(requested, threads):
 
 def serve(args, source, reply):
     try:
+        # Even a disabled progress bar allocates a multiprocessing semaphore
+        # on the image path. This private adapter only needs a thread lock.
+        from tqdm import tqdm
+        tqdm.set_lock(threading.RLock())
+
         device, fallback = load(args.device, args.threads)
         import pycvvdp
     except Exception as exc:

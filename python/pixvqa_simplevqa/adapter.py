@@ -426,7 +426,10 @@ def _format_duration_seconds(format_block: dict) -> float | None:
     return None
 
 
-def inspect_video(path: Path, ffprobe: str | None = None) -> dict:
+def inspect_video(path: Path, ffprobe: str | None = None, *,
+                  max_frames: int = -1, fps: float | None = None) -> dict:
+    if max_frames != -1 and max_frames <= 0:
+        raise SetupError("--max-frames expects a positive integer or -1")
     ffprobe = _resolved_ffprobe(ffprobe)
     path = path.expanduser().resolve()
     if not path.is_file():
@@ -484,8 +487,10 @@ def inspect_video(path: Path, ffprobe: str | None = None) -> dict:
         raise SetupError("ffprobe format record is not a JSON object")
     duration_s = _format_duration_seconds(fmt)
 
+    fps_override = fps is not None
     try:
-        fps = _parse_fps(stream)
+        if fps is None:
+            fps = _parse_fps(stream)
     except (KeyError, IndexError, ValueError, ZeroDivisionError, TypeError) as exc:
         raise SetupError("video metadata has no valid video stream/frame rate") from exc
 
@@ -496,15 +501,20 @@ def inspect_video(path: Path, ffprobe: str | None = None) -> dict:
 
     advertised_frame_count = nb_parsed
     frame_count_basis = "container" if nb_parsed is not None else "duration_estimate"
-    if is_mov_container(fmt.get("format_name")):
+    if max_frames > 0 or fps_override or is_mov_container(fmt.get("format_name")):
         if type(stream.get("index")) is not int:
             raise SetupError("ffprobe did not identify the selected video track")
         try:
             nb_parsed, frame_count_basis = resolve_presentation_frame_count(
                 ffprobe, path, nb_parsed, fmt.get("format_name"), stream=str(stream["index"]),
+                max_frames=max_frames,
             )
         except (OSError, ValueError, RuntimeError) as exc:
             raise SetupError(f"could not establish SimpleVQA presentation-frame count: {exc}") from exc
+
+    if max_frames > 0 or fps_override:
+        # The container duration describes the full clip at its original rate.
+        duration_s = nb_parsed / fps
 
     # Reject sub-second or invalid clips when duration is known.
     if duration_s is not None:
@@ -557,9 +567,20 @@ def inspect_video(path: Path, ffprobe: str | None = None) -> dict:
     }
 
 
+def verified_install(repo: Path) -> bool:
+    from pixvqa_sources import SIMPLEVQA, verified_export
+    from . import PINNED_COMMIT, SLOWFAST_NAME
+
+    try:
+        return verified_export(repo, PINNED_COMMIT, SIMPLEVQA,
+                               {"ckpts/UGC_BVQA_model.pth", f"ckpts/{SLOWFAST_NAME}"})
+    except (OSError, ValueError) as exc:
+        raise SetupError(str(exc)) from exc
+
+
 def validate(repo: Path, checkpoint: Path, video: Path, *,
              check_imports: bool = True, probe_video: bool = True,
-             ffprobe: str | None = None) -> dict:
+             ffprobe: str | None = None, max_frames: int = -1, fps: float | None = None) -> dict:
     repo, checkpoint, video = (p.expanduser().resolve() for p in (repo, checkpoint, video))
     if not repo.is_dir():
         raise SetupError(f"upstream SimpleVQA checkout not found: {repo}")
@@ -568,11 +589,19 @@ def validate(repo: Path, checkpoint: Path, video: Path, *,
             raise SetupError(f"upstream SimpleVQA missing {name}")
     if not checkpoint.is_file() or checkpoint.stat().st_size == 0:
         raise SetupError(f"SimpleVQA trained checkpoint missing/empty: {checkpoint}")
+    if verified_install(repo):
+        from . import PINNED_CHECKPOINT_SHA256, SLOWFAST_NAME, SLOWFAST_SHA256
+
+        backbone = checkpoint.parent / SLOWFAST_NAME
+        if digest(checkpoint) != PINNED_CHECKPOINT_SHA256:
+            raise SetupError("SimpleVQA checkpoint hash mismatch")
+        if not backbone.is_file() or digest(backbone) != SLOWFAST_SHA256:
+            raise SetupError("SimpleVQA SlowFast backbone missing or incorrect")
     if check_imports:
         missing = [name for name in REQUIRED_IMPORTS if importlib.util.find_spec(name) is None]
         if missing:
             raise SetupError("missing required Python modules: " + ", ".join(missing))
-    meta = inspect_video(video, ffprobe=ffprobe) if probe_video else {}
+    meta = inspect_video(video, ffprobe=ffprobe, max_frames=max_frames, fps=fps) if probe_video else {}
     tr = meta.get("transfer")
     if isinstance(tr, str) and tr.strip().lower() in _HDR_TRANSFER_REJECT:
         raise SetupError("SimpleVQA reference backend supports SDR only; PQ/HLG rejected")
@@ -719,15 +748,13 @@ def frame_demo(repo: Path):
     """Stage only the two verified source files. No user checkout on sys.path."""
     from .worker_process import load_staged
 
-    hashes = {
-        "test_demo.py": "ed09d19ba224094900cad9a09dedba27c0a7c847c01f4f9d4271465a91b4ff4b",
-        "model/UGC_BVQA_model.py": "dc13a07c3c55a5e57cc0b524fda9b548f2b24ca8462ee1a7dce94d405ae5b486",
-    }
+    from pixvqa_sources import SIMPLEVQA
+
     with tempfile.TemporaryDirectory(prefix="pixvqa_simplevqa_frame_") as tmp:
         root = Path(tmp)
         (root / "model").mkdir()
         (root / "model/__init__.py").touch()
-        for name, expected in hashes.items():
+        for name, expected in SIMPLEVQA.items():
             source = (repo / name).read_bytes().replace(b"\r\n", b"\n")
             if hashlib.sha256(source).hexdigest() != expected:
                 raise FrameAssetError("invalid-simplevqa-source", f"unverified SimpleVQA source {name}")
@@ -735,6 +762,16 @@ def frame_demo(repo: Path):
         staged = root / "test_demo.py"
         staged.write_text(cuda_single_decode_overlay_test_demo(staged), encoding="utf-8")
         return load_staged(root)
+
+
+def local_slowfast(builder, backbone):
+    """Use the verified weights, without querying PyTorch Hub."""
+    import torch
+
+    net = builder(pretrained=False)
+    weights = torch.load(backbone, map_location="cpu", weights_only=True)
+    net.load_state_dict(weights["model_state"], strict=True)
+    return net
 
 
 def frame_models(repo: Path, checkpoint: Path):
@@ -746,7 +783,9 @@ def frame_models(repo: Path, checkpoint: Path):
     os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
     import torch
 
-    backbone = Path(torch.hub.get_dir()) / "checkpoints" / SLOWFAST_NAME
+    backbone = checkpoint.parent / SLOWFAST_NAME
+    if not backbone.is_file():
+        backbone = Path(torch.hub.get_dir()) / "checkpoints" / SLOWFAST_NAME
     if not backbone.is_file():
         raise FrameAssetError("missing-backbone", f"SlowFast cache missing at {backbone}")
     if digest(backbone) != SLOWFAST_SHA256:
@@ -756,15 +795,12 @@ def frame_models(repo: Path, checkpoint: Path):
     demo._pixvqa_deterministic_inference()
     builder = demo.slowfast_r50
 
-    def local_slowfast(*, pretrained):
+    def build_motion(*, pretrained):
         if not pretrained:
             raise SetupError("SimpleVQA requires a pretrained SlowFast backbone")
-        net = builder(pretrained=False)
-        weights = torch.load(backbone, map_location="cpu", weights_only=True)
-        net.load_state_dict(weights["model_state"], strict=True)
-        return net
+        return local_slowfast(builder, backbone)
 
-    demo.slowfast_r50 = local_slowfast
+    demo.slowfast_r50 = build_motion
     motion = demo.slowfast().eval()
     regressor = demo.UGC_BVQA_model.resnet50(pretrained=False)
     state = torch.load(checkpoint, map_location="cpu", weights_only=True)
@@ -795,14 +831,14 @@ def parse_score(text: str, expected_video: Path) -> float:
 def run(repo: Path, checkpoint: Path, video: Path, *,
         device: str = "cpu", ffprobe: str | None = None,
         timeout: int = 3600, use_worker: bool = False,
-        use_shared_gpu_worker: bool = False) -> dict:
+        use_shared_gpu_worker: bool = False, max_frames: int = -1, fps: float | None = None) -> dict:
     if device not in ("cpu", "cuda"):
         raise SetupError("device must be cpu or cuda")
     if timeout <= 0:
         raise SetupError("timeout must be positive")
     if use_worker and use_shared_gpu_worker:
         raise SetupError("use_worker and use_shared_gpu_worker are mutually exclusive")
-    info = validate(repo, checkpoint, video, ffprobe=ffprobe)
+    info = validate(repo, checkpoint, video, ffprobe=ffprobe, max_frames=max_frames, fps=fps)
     repo, checkpoint, video = Path(info["repo"]), Path(info["checkpoint"]), Path(info["video"])
     video_in = str(video)
     if use_shared_gpu_worker:
@@ -844,39 +880,56 @@ def run(repo: Path, checkpoint: Path, video: Path, *,
             "slowfast_pretrained_source": "upstream PyTorchVideo pretrained cache/download",
             "runtime_stack": info.get("runtime_stack") or runtime_stack_versions(),
         }
-    # Check dependencies before launching the heavyweight upstream demo.
-    # The demo internally loads slowfast_r50(pretrained=True); that call may
-    # trigger PyTorchVideo/hub download and substantial model allocations — not
-    # initiated by this wrapper. Never suppress
-    # failures or silently accept a randomly initialized backbone.
+    exported = verified_install(repo)
     with tempfile.TemporaryDirectory(prefix="pixvqa_simplevqa_") as tmp:
         root = Path(tmp)
         upstream_demo = repo / "test_demo.py"
         if device == "cpu":
-            try:
-                (root / "test_demo.py").write_text(
-                    cpu_overlay_test_demo(upstream_demo), encoding="utf-8"
-                )
-            except OSError as exc:
-                raise SetupError(f"could not stage CPU overlay test_demo.py: {exc}") from exc
+            demo = cpu_overlay_test_demo(upstream_demo)
             upstream_test_demo = "cpu-overlay"
         else:
-            try:
-                (root / "test_demo.py").write_text(
-                    cuda_single_decode_overlay_test_demo(upstream_demo), encoding="utf-8"
-                )
-            except OSError as exc:
-                raise SetupError(f"could not stage CUDA overlay test_demo.py: {exc}") from exc
+            demo = cuda_single_decode_overlay_test_demo(upstream_demo)
             upstream_test_demo = "cuda-streaming-motion-overlay"
+        if max_frames > 0 or fps is not None:
+            # Configure every capture in this staged demo, including the no-arg
+            # constructor followed by open(). No process-wide OpenCV changes.
+            if demo.count(_SIMPLEVQA_CAPTURE_HELPER) != 1:
+                raise SetupError("SimpleVQA capture initialization changed")
+            demo = demo.replace(
+                _SIMPLEVQA_CAPTURE_HELPER,
+                _SIMPLEVQA_CAPTURE_HELPER + "from functools import partial\n"
+                f"_pixvqa_video_capture = partial(_pixvqa_video_capture, max_frames={max_frames!r}, fps={fps!r})\n",
+            )
+        # For files without a container count, preflight can only estimate
+        # duration. Reuse the spatial decoder's exact count without another pass.
+        if info["input"]["frame_count"] is None:
+            length = "    video_length = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))"
+            if length not in demo:
+                raise SetupError("SimpleVQA frame count initialization changed")
+            demo = demo.replace(length, length + '\n    print("pixvqa-frames", video_length)', 1)
         try:
-            (root / "model").symlink_to(repo / "model", target_is_directory=True)
+            if exported:
+                from . import SLOWFAST_NAME
+
+                # Avoid symlink privileges on Windows and avoid copying either
+                # large checkpoint. Only stage the pinned Python source.
+                (root / "model").mkdir()
+                (root / "model/__init__.py").touch()
+                model = "model/UGC_BVQA_model.py"
+                (root / model).write_bytes((repo / model).read_bytes())
+                demo = demo.replace("'ckpts/UGC_BVQA_model.pth'", repr(str(checkpoint)))
+                slowfast = "slowfast_r50(pretrained=True)"
+                if slowfast not in demo:
+                    raise SetupError("SimpleVQA SlowFast initialization changed")
+                demo = "from pixvqa_simplevqa.adapter import local_slowfast\n" + demo.replace(
+                    slowfast, f"local_slowfast(slowfast_r50, {str(checkpoint.parent / SLOWFAST_NAME)!r})")
+            else:
+                (root / "model").symlink_to(repo / "model", target_is_directory=True)
+                (root / "ckpts").mkdir()
+                (root / "ckpts" / "UGC_BVQA_model.pth").symlink_to(checkpoint)
+            (root / "test_demo.py").write_text(demo, encoding="utf-8")
         except OSError as exc:
-            raise SetupError(f"could not stage upstream model symlink: {exc}") from exc
-        (root / "ckpts").mkdir()
-        try:
-            (root / "ckpts" / "UGC_BVQA_model.pth").symlink_to(checkpoint)
-        except OSError as exc:
-            raise SetupError(f"could not stage checkpoint symlink: {exc}") from exc
+            raise SetupError(f"could not stage SimpleVQA demo: {exc}") from exc
         out = root / "result.txt"
         argv = [sys.executable, str(root / "test_demo.py"),
                 "--method_name", "single-scale", "--dist", video_in,
@@ -908,6 +961,12 @@ def run(repo: Path, checkpoint: Path, video: Path, *,
                 err = f"(stderr empty; stdout tail) {out_snip}"
             raise InferenceError(
                 f"SimpleVQA upstream failed (exit {proc.returncode}): {err or 'no error output'}")
+        if info["input"]["frame_count"] is None:
+            match = re.search(r"^pixvqa-frames ([1-9][0-9]*)$", proc.stdout, re.MULTILINE)
+            if not match:
+                raise InferenceError("SimpleVQA did not report the decoded frame count")
+            info["input"]["frame_count"] = int(match[1])
+            info["input"]["frame_count_basis"] = "decoded_count"
         if not out.is_file():
             raise InferenceError("SimpleVQA upstream produced no result file")
         try:
@@ -919,16 +978,21 @@ def run(repo: Path, checkpoint: Path, video: Path, *,
         "checkpoint_sha256": digest(checkpoint),
         "upstream_repo": str(repo), "upstream_commit": git_revision(repo),
         "upstream_test_demo": upstream_test_demo,
+        "frames_evaluated": info["input"]["frame_count"],
         "video": str(video), "video_metadata": info["input"],
         "backend": "upstream-test_demo",
         "decoder": "ffmpeg-bgr24",
         "temporal_semantics": "pooled-video",
-        "slowfast_pretrained_source": "upstream PyTorchVideo pretrained cache/download",
+        "slowfast_pretrained_source": "verified local weights" if exported else "upstream PyTorchVideo pretrained cache/download",
         "runtime_stack": info.get("runtime_stack") or runtime_stack_versions(),
     }
 
 
 def git_revision(repo: Path) -> str | None:
+    if verified_install(repo):
+        from . import PINNED_COMMIT
+
+        return PINNED_COMMIT
     proc = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"],
                           capture_output=True, text=True)
     return proc.stdout.strip() if proc.returncode == 0 else None

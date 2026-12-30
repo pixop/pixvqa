@@ -25,8 +25,8 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--repo", required=True, type=Path, help="Upstream deps/hdr_chipqa checkout")
     ap.add_argument("--test", required=True, type=Path, help="SDR compressed or PQ/SDR raw YUV test")
-    ap.add_argument("--width", type=int, default=0, help="Raw YUV width (required for .yuv)")
-    ap.add_argument("--height", type=int, default=0, help="Raw YUV height (required for .yuv)")
+    ap.add_argument("--width", type=int, default=0, help="Raw YUV width (required for .yuv or .raw)")
+    ap.add_argument("--height", type=int, default=0, help="Raw YUV height (required for .yuv or .raw)")
     ap.add_argument("--bit-depth", type=int, default=0, help="Raw YUV bit depth (8=SDR, 10=PQ HDR)")
     ap.add_argument(
         "--transfer",
@@ -45,9 +45,6 @@ def main(argv=None) -> int:
     ap.add_argument("--transient-output", action="store_true")
     ap.add_argument("--protocol", choices=("json", "lines"), default="json")
     args = ap.parse_args(argv)
-    if args.max_frames not in (-1, 0):
-        print("pixvqa-hdr-chipqa: --max-frames is not enforced (full-clip pooled features)",
-              file=sys.stderr)
     transfer = args.transfer or None
     fps_num = args.fps_num if args.fps_num > 0 else None
     fps_den = args.fps_den if args.fps_den > 0 else None
@@ -68,6 +65,7 @@ def main(argv=None) -> int:
                 feature_python=args.feature_python or None,
                 inference_python=args.inference_python or None,
                 ffprobe=args.ffprobe,
+                max_frames=args.max_frames,
             )
             result["status"] = "assets_present"
         else:
@@ -83,8 +81,13 @@ def main(argv=None) -> int:
                 feature_python=args.feature_python or None,
                 inference_python=args.inference_python or None,
                 ffprobe=args.ffprobe,
+                max_frames=args.max_frames,
                 timeout=args.timeout,
             )
+        if not args.check and args.output_json and not args.transient_output:
+            output = Path(args.output_json)
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     except SetupError as exc:
         print(f"pixvqa-hdr-chipqa: setup: {exc}", file=sys.stderr)
         return 2

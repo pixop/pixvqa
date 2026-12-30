@@ -59,7 +59,17 @@ Beyond average quality scores, PixVQA integrates [**Quality Consistency Score (Q
 
 ## Install
 
-Supported: Ubuntu 22.04/24.04 x86-64 (including WSL2). Native Windows builds are not validated.
+**Windows x64, Apple Silicon and Linux x86-64** can use the
+[portable CPU package](docs/PORTABLE_CPU.md). Extract the archive and run
+`bin/pixvqa --help` or point video-compare at the same executable.
+The package includes FFmpeg, VMAF and CAMBI. Run the included `install-ai`
+launcher to add all four optional models in a private Python installation.
+
+On macOS, Gatekeeper may ask you to approve PixVQA and several FFmpeg
+libraries separately. See [First launch on macOS](docs/PORTABLE_CPU.md#first-launch-on-macos).
+
+**Building from source** on Ubuntu 22.04/24.04 x86-64, including WSL2,
+also gives you the option of NVIDIA acceleration.
 
 ```bash
 git clone https://github.com/pixop/pixvqa.git

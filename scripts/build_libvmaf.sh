@@ -77,7 +77,8 @@ meson setup "$BUILD" "$SRC/libvmaf" \
   -Denable_float=false \
   -Ddefault_library=static
 
-meson compile -C "$BUILD" -j"$(nproc)"
+jobs="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)"
+meson compile -C "$BUILD" -j"$jobs"
 meson install -C "$BUILD"
 
 # Prefer the pkg-config file installed by THIS pinned build. Meson commonly
@@ -95,7 +96,8 @@ if [[ -z "$LIB_A" ]]; then
 fi
 export PKG_CONFIG_PATH="$PC_DIR${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 resolved_pc="$(pkg-config --variable=pcfiledir libvmaf)"
-if [[ "$resolved_pc" != "$PC_DIR" ]]; then
+# Native pkg-config and MSYS2 Bash can spell the same directory differently.
+if [[ ! "$resolved_pc" -ef "$PC_DIR" ]]; then
   echo "build_libvmaf: incorrect pkg-config resolution: $resolved_pc (expected $PC_DIR)" >&2
   exit 1
 fi

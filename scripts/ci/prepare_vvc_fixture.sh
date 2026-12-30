@@ -27,7 +27,7 @@ build_tool() {
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_INSTALL_PREFIX="$prefix" \
         "$@"
-    cmake --build "$src/$name/build" -j"$(nproc)"
+    cmake --build "$src/$name/build" -j"$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)"
     cmake --install "$src/$name/build"
     if [[ ! -x "$prefix/bin/$name" ]]; then
         found="$(find "$src/$name" -type f -name "$name" -perm -111 | head -n 1)"

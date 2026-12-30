@@ -1,0 +1,96 @@
+name: Draft release
+
+on:
+  push:
+    tags: ['v[0-9]*']
+
+permissions:
+  contents: read
+
+jobs:
+  tag:
+    if: github.event.created
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      commit: ${{ steps.check.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check release tag
+        id: check
+        run: |
+          if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$ ]]; then
+            echo "::error::Expected a version tag such as v0.3.0 or v0.3.0-rc1"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::The tagged commit is not on main"
+            exit 1
+          fi
+          echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  packages:
+    needs: tag
+    uses: ./.github/workflows/portable-ai.yml
+    with:
+      version: ${{ needs.tag.outputs.version }}
+
+  draft:
+    needs: [tag, packages]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: pixvqa-cpu-*
+          merge-multiple: true
+          path: dist
+      - uses: actions/download-artifact@v8
+        with:
+          name: pixvqa-codec-sources
+          path: codec-sources
+      - name: Package matching FFmpeg and dav1d sources
+        working-directory: codec-sources
+        run: |
+          file="pixvqa-codec-sources-${GITHUB_REF_NAME#v}.tar.gz"
+          tar czf "../dist/$file" scripts/build_portable_ffmpeg.sh scripts/git_retry.sh \
+            deps/portable-ffmpeg/sources/ffmpeg-*.tar.gz deps/portable-ffmpeg/sources/dav1d-*.tar.gz
+          cd ../dist
+          sha256sum "$file" > "$file.sha256"
+      - name: Create draft with verified packages
+        working-directory: dist
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          COMMIT: ${{ needs.tag.outputs.commit }}
+          VERSION: ${{ needs.tag.outputs.version }}
+        run: |
+          set -euo pipefail
+          assets=(pixvqa-codec-sources-"$VERSION".tar.gz{,.sha256})
+          for platform in linux-x86_64.tar.gz macos-arm64.tar.gz windows-x86_64.zip; do
+            file="pixvqa-cpu-$VERSION-$platform"
+            sha256sum --check --strict "$file.sha256"
+            assets+=("$file" "$file.sha256")
+          done
+
+          if [[ "$(gh api "repos/$GH_REPO/commits/$GITHUB_REF" --jq .sha)" != "$COMMIT" ]]; then
+            echo "::error::The tag changed during the build"
+            exit 1
+          fi
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "::error::A release already exists for $GITHUB_REF_NAME. Leaving it unchanged."
+            exit 1
+          fi
+
+          prerelease=false
+          if [[ "$VERSION" == *-* ]]; then prerelease=true; fi
+          gh release create "$GITHUB_REF_NAME" "${assets[@]}" \
+            --draft --verify-tag --prerelease="$prerelease" --generate-notes \
+            --title "PixVQA $GITHUB_REF_NAME" \
+            --notes "The [CPU packages](https://github.com/$GH_REPO/blob/$GITHUB_REF_NAME/docs/PORTABLE_CPU.md) support standalone file scoring and video-compare. They include FFmpeg, SDR and HDR VMAF, CAMBI and an optional AI installer."

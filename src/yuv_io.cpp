@@ -1,3 +1,4 @@
+#include "cli_platform.hpp"
 #include "pixvqa/yuv_io.hpp"
 
 #include <algorithm>
@@ -6,8 +7,13 @@
 #include <cstring>
 #include <stdexcept>
 #include <string_view>
+#ifdef _WIN32
+#include <io.h>
+#include <windows.h>
+#else
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
 
 namespace pixvqa {
 
@@ -50,16 +56,20 @@ bool YuvReader::open(const std::string& path, const VideoFormat& fmt) {
   if (fmt_.chroma == ChromaFormat::YUV422 && fmt_.width % 2 != 0) {
     throw std::runtime_error("4:2:2 requires even width");
   }
-  fp_ = std::fopen(path.c_str(), "rb");
+  fp_ = cli::open_input(path);
   if (!fp_) {
     throw std::runtime_error("failed to open " + path + ": " + std::strerror(errno));
   }
   setvbuf(fp_, nullptr, _IOFBF, 1 << 20);
 
+#ifdef _WIN32
+  is_fifo_ = GetFileType(reinterpret_cast<HANDLE>(_get_osfhandle(_fileno(fp_)))) == FILE_TYPE_PIPE;
+#else
   struct stat st {};
   if (fstat(fileno(fp_), &st) == 0) {
     is_fifo_ = S_ISFIFO(st.st_mode) != 0;
   }
+#endif
   scratch_.resize(fmt_.frame_bytes());
   return true;
 }

@@ -1,3 +1,4 @@
+#include "cli_platform.hpp"
 #include "pixvqa/cambi.hpp"
 #include "pixvqa/cambi_report.hpp"
 #include "pixvqa/cpu_dispatch.hpp"
@@ -142,6 +143,7 @@ int main() {
     const PlaneScore msssim = compute_msssim_frame(a, a, fmt, 1023.0, 1);
     expect_near("msssim_identical", msssim.y, 1.0, 1e-12);
     expect_near("msssim_identical_avg", msssim.avg, 1.0, 1e-12);
+#ifndef PIXVQA_SCALAR_ONLY
     if (cpu_has_avx2()) {
       PlaneBuffer xa = checker(64, 64, 5, 80, 400);
       PlaneBuffer xb = checker(64, 64, 7, 90, 500);
@@ -149,6 +151,7 @@ int main() {
       const double avx2 = msssim_plane_avx2(xa.view(), xb.view(), 1023.0, 1, nullptr);
       expect_near("msssim_scalar_vs_avx2", avx2, scalar, 1e-9);
     }
+#endif
     bool too_small = false;
     try {
       auto tiny = fill(8, 8, 10);
@@ -1104,15 +1107,15 @@ int main() {
 
   {
     const char* old = std::getenv("PIXVQA_CAMBI_PROFILE");
-    if (setenv("PIXVQA_CAMBI_PROFILE", "1", 1) == 0) {
+    const std::string saved = old ? old : "";
+    if (pixvqa::cli::set_environment("PIXVQA_CAMBI_PROFILE", "1") == 0) {
       if (!cambi_profile_enabled()) {
         std::fprintf(stderr, "FAIL cambi_profile_enabled with PIXVQA_CAMBI_PROFILE=1\n");
         ++g_fail;
       } else {
         std::printf("OK   cambi_profile_enabled\n");
       }
-      if (old) setenv("PIXVQA_CAMBI_PROFILE", old, 1);
-      else unsetenv("PIXVQA_CAMBI_PROFILE");
+      pixvqa::cli::set_environment("PIXVQA_CAMBI_PROFILE", old ? saved.c_str() : nullptr);
     }
   }
 

@@ -254,15 +254,15 @@ def resolve_pipeline_mode(
     ffprobe: str | None = None,
 ) -> dict:
     path = path.expanduser().resolve()
-    is_raw = path.suffix.lower() in (".yuv", ".raw")
+    is_raw = path.suffix.lower() in (".yuv", ".raw") or all((width, height, bit_depth))
     token = classify_transfer_token(transfer)
+    if transfer and token in ("unsupported_hdr", "unknown"):
+        raise SetupError(f"hdr-chipqa rejects unsupported or unrecognized transfer {transfer!r}")
     if is_raw:
         if width is None or height is None or bit_depth is None:
             raise SetupError("raw YUV requires width, height, and bit depth")
         if bit_depth not in (8, 10):
             raise SetupError("hdr-chipqa raw YUV supports 8-bit (SDR) or 10-bit (PQ/HLG HDR)")
-        if token in ("unsupported_hdr", "unknown") and transfer:
-            raise SetupError(f"hdr-chipqa rejects unsupported or unrecognized transfer {transfer!r}")
         if token == "hlg":
             if bit_depth != 10:
                 raise SetupError("HLG raw input requires 10-bit YUV420")
@@ -334,7 +334,8 @@ def resolve_pipeline_mode(
     raise SetupError(f"hdr-chipqa could not classify compressed transfer {vmeta.get('transfer')!r}")
 
 
-def decode_sdr_to_yuv(video: Path, dest: Path, ffprobe: str | None = None) -> tuple[int, int]:
+def decode_sdr_to_yuv(video: Path, dest: Path, ffprobe: str | None = None, *,
+                      max_frames: int = -1) -> tuple[int, int]:
     video = video.expanduser().resolve()
     meta = inspect_compressed(video, ffprobe=ffprobe)
     w, h = meta.get("width"), meta.get("height")
@@ -347,6 +348,8 @@ def decode_sdr_to_yuv(video: Path, dest: Path, ffprobe: str | None = None) -> tu
         "error",
         "-i",
         str(video),
+        "-fps_mode", "passthrough",
+        *(["-frames:v", str(max_frames)] if max_frames > 0 else []),
         "-pix_fmt",
         "yuv420p",
         "-f",
@@ -366,7 +369,8 @@ def decode_sdr_to_yuv(video: Path, dest: Path, ffprobe: str | None = None) -> tu
     return int(w), int(h)
 
 
-def decode_hlg_to_yuv10(video: Path, dest: Path, ffprobe: str | None = None) -> tuple[int, int]:
+def decode_hlg_to_yuv10(video: Path, dest: Path, ffprobe: str | None = None, *,
+                        max_frames: int = -1) -> tuple[int, int]:
     video = video.expanduser().resolve()
     meta = inspect_compressed(video, ffprobe=ffprobe)
     detected = transfer_norm_to_mode(meta["transfer_norm"])
@@ -383,6 +387,8 @@ def decode_hlg_to_yuv10(video: Path, dest: Path, ffprobe: str | None = None) -> 
         "error",
         "-i",
         str(video),
+        "-fps_mode", "passthrough",
+        *(["-frames:v", str(max_frames)] if max_frames > 0 else []),
         "-pix_fmt",
         "yuv420p10le",
         "-f",
@@ -474,16 +480,17 @@ def _inline_extract_script(
     repo: Path,
     argv: list[str],
     parent_pythonpath: str,
+    frame_limit: int | None = None,
 ) -> str:
     return f"""
-import os, runpy, sys, tempfile
+import os, runpy, sys, types
 from pathlib import Path
 import pixvqa_hdr_chipqa.numpy_legacy_shim  # noqa: F401
 hdr = Path({str(repo)!r})
-tmp_pkg = hdr / "ChipQA" / "ChipQA_tmp"
-td = Path(tempfile.mkdtemp(prefix="pixvqa-hdr-chipqa-path-"))
-(td / "ChipQA").symlink_to(tmp_pkg, target_is_directory=True)
-for p in (str(td), str(hdr), {parent_pythonpath!r}):
+pkg = types.ModuleType("ChipQA")
+pkg.__path__ = [str(hdr / "ChipQA" / "ChipQA_tmp")]
+sys.modules["ChipQA"] = pkg
+for p in (str(hdr), {parent_pythonpath!r}):
     if p not in sys.path:
         sys.path.insert(0, p)
 import ChipQA.save_stats as _ss
@@ -493,7 +500,17 @@ import pixvqa_hdr_chipqa.feature_accel_shim as _fa
 _fa.install()
 os.chdir(hdr)
 sys.argv = [{", ".join(repr(x) for x in argv)}]
-runpy.run_path(str(hdr / "hdr_chipqa.py"), run_name="__main__")
+script = str(hdr / "hdr_chipqa.py")
+limit = {frame_limit!r}
+if limit is None:
+    runpy.run_path(script, run_name="__main__")
+else:
+    # Upstream main derives the count from the entire raw file. Call its
+    # extractor with the requested prefix without copying the input.
+    module = runpy.run_path(script)
+    args = module["args"]
+    module["hdrchipqa_fromvid"](args.input_file, args.results_file, args.width, args.height,
+                                limit, args.bit_depth, args.color_space)
 """
 
 
@@ -508,6 +525,7 @@ def extract_features(
     color_space: str,
     feature_python: str | None = None,
     timeout: int = 3600,
+    frame_limit: int | None = None,
 ) -> None:
     repo = repo.expanduser().resolve()
     yuv = yuv.expanduser().resolve()
@@ -530,7 +548,7 @@ def extract_features(
     ]
     env = os.environ.copy()
     env["PYTHONPATH"] = parent + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
-    cmd = [py, "-c", _inline_extract_script(repo, argv, parent)]
+    cmd = [py, "-c", _inline_extract_script(repo, argv, parent, frame_limit)]
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
     except subprocess.TimeoutExpired as exc:
@@ -571,7 +589,10 @@ def validate(
     inference_python: str | None = None,
     ffprobe: str | None = None,
     check_input: bool = True,
+    max_frames: int = -1,
 ) -> dict:
+    if max_frames != -1 and max_frames < 5:
+        raise SetupError("hdr-chipqa needs at least 5 frames for temporal buffer warmup")
     meta = validate_repo(repo)
     feat_py = resolve_python(feature_python, "PIXVQA_HDR_CHIPQA_FEATURE_PYTHON")
     inf_py = resolve_python(inference_python, "PIXVQA_HDR_CHIPQA_INFERENCE_PYTHON", required=False)
@@ -625,6 +646,7 @@ def run(
     inference_python: str | None = None,
     ffprobe: str | None = None,
     timeout: int = 3600,
+    max_frames: int = -1,
 ) -> dict:
     info = validate(
         repo,
@@ -638,6 +660,7 @@ def run(
         feature_python=feature_python,
         inference_python=inference_python,
         ffprobe=ffprobe,
+        max_frames=max_frames,
     )
     repo = Path(info["repo"])
     pipe = info["input"]
@@ -653,14 +676,19 @@ def run(
         if pipe.get("compressed"):
             if mode == "hlg":
                 decoded = Path(tmp) / "decoded_hlg.yuv"
-                w, h = decode_hlg_to_yuv10(Path(pipe["path"]), decoded, ffprobe=ffprobe)
+                w, h = decode_hlg_to_yuv10(Path(pipe["path"]), decoded, ffprobe=ffprobe, max_frames=max_frames)
             else:
                 decoded = Path(tmp) / "decoded_sdr.yuv"
-                w, h = decode_sdr_to_yuv(Path(pipe["path"]), decoded, ffprobe=ffprobe)
+                w, h = decode_sdr_to_yuv(Path(pipe["path"]), decoded, ffprobe=ffprobe, max_frames=max_frames)
             work_yuv = decoded
             cleanup_yuv = decoded
         elif w is None or h is None:
             raise SetupError("raw YUV requires width and height")
+        available = work_yuv.stat().st_size // frame_bytes_yuv420(w, h, bd)
+        frames = min(available, max_frames) if max_frames > 0 else available
+        if frames < 5:
+            raise SetupError("hdr-chipqa needs at least 5 frames for temporal buffer warmup")
+
         features_z = Path(tmp) / "features.z"
         features_npy = Path(tmp) / "features.npy"
         extract_features(
@@ -673,6 +701,7 @@ def run(
             color_space=color_space,
             feature_python=feat_py,
             timeout=timeout,
+            frame_limit=frames if frames < available else None,
         )
         features_to_npy(features_z, features_npy, feat_py)
         score, infer_meta = predict_from_npy(features_npy, repo, inference_python)
@@ -693,6 +722,7 @@ def run(
         "metric": "hdr-chipqa",
         "pipeline": mode,
         "quality_score": score,
+        "frames_evaluated": frames,
         "video": str(video.expanduser().resolve()),
         "video_metadata": pipe,
         "upstream_repo": str(repo),

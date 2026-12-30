@@ -80,7 +80,7 @@ def assert_native_hdr_inferred(stdout: str) -> None:
 
 
 def assert_input_summary_legacy_defaults(stdout: str) -> None:
-    if "legacy --cs/--tf defaults" not in stdout:
+    if "sample-domain --cs/--tf defaults" not in stdout:
         fail("input-summary-legacy-defaults", stdout[-500:])
 
 

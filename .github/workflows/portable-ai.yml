@@ -1,0 +1,235 @@
+name: Portable CPU distribution
+
+on:
+  push:
+    branches: [feature/portable-ai-setup, feature/cli-metric-options]
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: CPU CLI (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            platform: linux-x86_64
+          - os: macos-15
+            platform: macos-arm64
+          - os: windows-2022
+            platform: windows-x86_64
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: ${{ matrix.os == 'windows-2022' && 'msys2 {0}' || 'bash' }}
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        id: python
+        with:
+          python-version: "3.12"
+      - name: Check learned dependency profiles and paths
+        shell: bash
+        run: |
+          python scripts/test_learned_env_pins.py
+          python scripts/test_learned_config_path_migration.py
+      - name: Set up the Windows UCRT64 toolchain
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          release: false
+          path-type: inherit
+          update: true
+          install: >-
+            git make diffutils autoconf-wrapper automake-wrapper libtool vim perl
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-nasm
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-meson
+            mingw-w64-ucrt-x86_64-ninja
+      - name: Cache pinned static libraries
+        id: native
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            deps/libvmaf-74f930d
+            deps/zimg-3.0.6
+          key: worker-${{ matrix.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build_libvmaf.sh', 'scripts/build_zimg.sh') }}
+      - name: Restore FFmpeg and dav1d
+        id: ffmpeg
+        uses: actions/cache/restore@v6
+        with:
+          path: deps/portable-ffmpeg
+          key: ffmpeg-${{ matrix.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build_portable_ffmpeg.sh') }}
+      - name: Install Linux build tools
+        if: runner.os == 'Linux' && (steps.native.outputs.cache-hit != 'true' || steps.ffmpeg.outputs.cache-hit != 'true')
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y autoconf automake libtool meson ninja-build nasm pkg-config xxd patchelf
+      - name: Install macOS build tools
+        if: runner.os == 'macOS' && (steps.native.outputs.cache-hit != 'true' || steps.ffmpeg.outputs.cache-hit != 'true')
+        run: |
+          brew install autoconf automake libtool meson ninja nasm pkgconf
+          echo "$(brew --prefix libtool)/libexec/gnubin" >> "$GITHUB_PATH"
+      - name: Build HDR libvmaf and zimg
+        if: steps.native.outputs.cache-hit != 'true'
+        run: bash scripts/build_libvmaf.sh
+      - uses: actions/cache/save@v6
+        if: steps.native.outputs.cache-hit != 'true'
+        with:
+          path: |
+            deps/libvmaf-74f930d
+            deps/zimg-3.0.6
+          key: ${{ steps.native.outputs.cache-primary-key }}
+      - name: Build and verify shared FFmpeg with dav1d
+        if: steps.ffmpeg.outputs.cache-hit != 'true'
+        run: bash scripts/build_portable_ffmpeg.sh
+      - uses: actions/cache/save@v6
+        if: steps.ffmpeg.outputs.cache-hit != 'true'
+        with:
+          path: deps/portable-ffmpeg
+          key: ${{ steps.ffmpeg.outputs.cache-primary-key }}
+      - name: Save corresponding FFmpeg and dav1d sources
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v7
+        with:
+          name: pixvqa-codec-sources
+          path: |
+            deps/portable-ffmpeg/sources/*.tar.gz
+            scripts/build_portable_ffmpeg.sh
+            scripts/git_retry.sh
+          if-no-files-found: error
+      - name: Build and test the CLI and frame worker
+        env:
+          PIXVQA_VERSION_OVERRIDE: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            export CMAKE_GENERATOR=Ninja CXX=g++
+            # Only the upstream reference CLI needs the MSYS2 runtime DLLs.
+            echo "VMAF_CLI_RUNTIME=$(cygpath -w "$MINGW_PREFIX/bin")" >> "$GITHUB_ENV"
+          fi
+          cmake -S . -B build/portable -DPIXVQA_PORTABLE_CPU=ON \
+            -DPIXVQA_PACKAGE_VERSION="$(bash scripts/version.sh)" \
+            -DCMAKE_BUILD_TYPE=Release -DPython3_EXECUTABLE="${{ steps.python.outputs.python-path }}"
+          cmake --build build/portable --config Release --parallel
+          ctest --test-dir build/portable -C Release --output-on-failure --no-tests=error
+          cmake --build build/portable --config Release --target package
+      - name: Verify the extracted CLI and worker without Python or system FFmpeg
+        shell: bash
+        run: python -X utf8 -u scripts/ci/test_portable_ai.py build/portable
+      - name: Test the optional Linux scheduler
+        if: runner.os == 'Linux'
+        run: PIXVQA_BIN="$PWD/build/portable/pixvqa" python3 -B scripts/test_metric_scheduler.py
+      - name: Save the CPU archive and checksum
+        uses: actions/upload-artifact@v7
+        with:
+          name: pixvqa-cpu-${{ matrix.platform }}
+          path: build/portable/pixvqa-cpu-*-${{ matrix.platform }}.*
+          if-no-files-found: error
+
+  integration:
+    name: Install AI and test video-compare (${{ matrix.os }})
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Keep the distribution on the older glibc baseline. The player
+          # uses Ubuntu 26.04's SDL3 packages and its own FFmpeg build.
+          - os: ubuntu-26.04
+            platform: linux-x86_64
+          - os: macos-15
+            platform: macos-arm64
+          - os: windows-2022
+            platform: windows-x86_64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: pixvqa-cpu-${{ matrix.platform }}
+          path: build/portable
+      - uses: actions/checkout@v6
+        with:
+          repository: pixop/video-compare
+          ref: abaf1f74b99201c1f4ba3d043f9c817fb301841b
+          path: player
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Check the player and worker protocol
+        shell: bash
+        run: python player/tests/check_pixvqa_contract.py "$PWD"
+      - name: Install Linux player dependencies
+        if: runner.os == 'Linux'
+        uses: ./player/.github/actions/setup-linux
+      - name: Build Linux player
+        if: runner.os == 'Linux'
+        run: make -C player -j"$(nproc)" DEBUG_FLAGS= USE_PKG_CONFIG=1 tests/integration_video_compare all
+      - name: Build macOS player
+        if: runner.os == 'macOS'
+        run: |
+          brew install ffmpeg sdl3 sdl3_ttf pkg-config
+          make -C player -j"$(sysctl -n hw.ncpu)" DEBUG_FLAGS= tests/integration_video_compare all
+      - name: Set up Windows player toolchain
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          release: false
+          path-type: inherit
+          update: true
+          install: >-
+            make wget unzip tar p7zip
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-make
+      - name: Build Windows player with its pinned FFmpeg and SDL3
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        working-directory: player
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for dep in ffmpeg sdl3 sdl3_ttf; do
+            ./scripts/download_and_extract_windows_deps.sh "$dep"
+          done
+          mingw32-make -j"$(nproc)" DEBUG_FLAGS= USE_PINNED_WINDOWS_DEPS=1 tests/integration_video_compare.exe all
+          cp /ucrt64/bin/{libgcc_s_seh-1,libstdc++-6,libwinpthread-1}.dll .
+          cp ./*.dll tests/
+          cygpath -aw ffmpeg-*/bin >> "$GITHUB_PATH"
+      - name: Test playback, time AI installation and verify offline CLI and player scores
+        shell: bash
+        run: |
+          app=player/tests/integration_video_compare
+          if [[ "$RUNNER_OS" == Windows ]]; then app+=.exe; fi
+          python -X utf8 -u scripts/ci/test_portable_ai.py build/portable "$app"
+      - name: Save CLI and player reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: playback-${{ matrix.os }}
+          path: |
+            build/player-*/*/*.json
+            build/player-*/*/*.csv
+            build/player-*/**/player.log
+            build/player-*/*.json
+            reports/qa/*smoke.json
+          if-no-files-found: ignore

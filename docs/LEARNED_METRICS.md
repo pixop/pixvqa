@@ -7,7 +7,7 @@ PixVQA supports four optional Python-based video quality metrics. They are **not
 | `cvvdp` (ColorVideoVDP) | Full-reference, perceptual JOD | SDR, PQ and HLG; compressed and supported raw 10-bit YUV420 |
 | `cvqa-hdr-nr` (CompressedVQA-HDR NR) | No-reference | Compressed SDR and HDR10 |
 | `simplevqa` (SimpleVQA) | No-reference | Compressed SDR only |
-| `hdr-chipqa` (HDR-ChipQA) | No-reference, one score per video | SDR and PQ; experimental HLG; compressed or supported raw YUV420 |
+| `hdr-chipqa` (HDR-ChipQA) | No-reference, one score per video | SDR and experimental HLG in compressed or raw YUV420 files. PQ requires raw 10-bit YUV420 or decoded frames. |
 
 All four models also accept comparison frames through the
 [frame worker](FRAME_IPC.md#metric-behavior). See the individual
@@ -27,7 +27,8 @@ decode video exclusively through a bounded-memory FFmpeg BGR24 pipe;
 OpenCV remains used for pixel resizing/color conversion only. Deterministic
 PyTorch inference uses FP32 by default, including CUDA convolutions.
 No decoder-selection macro or
-development environment variables are required. The installer provisions pinned
+development environment variables are required. The portable CPU package
+uses the FFmpeg tools in its own `bin` folder. The source installer provisions pinned
 FFmpeg n8.1.3 `ffmpeg` and `ffprobe` into the learned `.venv/bin` directory;
 learned decoding resolves those binaries directly (system `PATH` is not used).
 See [Production operations](operations/LEARNED_NR_PRODUCTION.md)
@@ -35,6 +36,14 @@ and [decoder bug-fix report](dev/LEARNED_METRIC_DECODER_BUGFIX_REPORT_2026-11-10
 
 
 ## Install
+
+If you extracted a portable CPU archive, use the
+[included launcher](FRAME_WORKER.md#use-with-video-compare).
+It installs private Python environments and models under `ai` for both
+the file CLI and video-compare. It uses CPU PyTorch on Windows x64
+and Linux x86-64, and native PyTorch on Apple Silicon.
+
+### Source checkout
 
 On Ubuntu, run the installer from the matching PixVQA checkout. The default
 Linux profile uses CUDA. For a CPU-only installation, choose `cpu` instead.

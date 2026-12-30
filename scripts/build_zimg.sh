@@ -171,7 +171,8 @@ mkdir -p "$PREFIX"
 (
   cd "$SRC"
   ./configure --prefix="$PREFIX" --enable-static --disable-shared
-  make -j"$(nproc)"
+  jobs="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)"
+  make -j"$jobs"
   make install
 )
 

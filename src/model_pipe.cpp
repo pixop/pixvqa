@@ -6,11 +6,7 @@
 #include <cerrno>
 #include <stdexcept>
 #ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <filesystem>
-#include <windows.h>
+#include "windows_process.hpp"
 #else
 #include <fcntl.h>
 #include <signal.h>
@@ -32,26 +28,7 @@ void check(bool ok) {
 }
 
 #ifdef _WIN32
-struct Handle {
-  HANDLE value = nullptr;
-  ~Handle() { if (value) CloseHandle(value); }
-};
-
-std::wstring quote(const std::string& argument) {
-  std::wstring result = L"\"";
-  size_t slashes = 0;
-  for (auto c : std::filesystem::u8path(argument).wstring()) {
-    if (c == L'\\') {
-      ++slashes;
-      continue;
-    }
-    result.append(c == L'"' ? 2 * slashes + 1 : slashes, L'\\');
-    result += c;
-    slashes = 0;
-  }
-  result.append(2 * slashes, L'\\');
-  return result + L"\"";
-}
+using win::Handle;
 #else
 struct Pipe {
   int fd[2] = {-1, -1};
@@ -73,15 +50,11 @@ struct Actions {
 
 struct ModelPipe::Process {
 #ifdef _WIN32
-  Handle input, output, job, child;
+  Handle input, output;
+  win::Child child;
 
   void start(std::vector<std::string>& args) {
     args.push_back(std::to_string(GetCurrentProcessId()));
-    std::wstring command;
-    for (const auto& arg : args) {
-      if (!command.empty()) command += L' ';
-      command += quote(arg);
-    }
     SECURITY_ATTRIBUTES security{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
     Handle reader, writer;
     check(CreatePipe(&reader.value, &input.value, &security, 0) &&
@@ -91,33 +64,14 @@ struct ModelPipe::Process {
     // The coordinator owns the player pipes exclusively.
     for (auto id : {STD_INPUT_HANDLE, STD_OUTPUT_HANDLE})
       check(SetHandleInformation(GetStdHandle(id), HANDLE_FLAG_INHERIT, 0));
-    job.value = CreateJobObjectW(nullptr, nullptr);
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
-    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    check(job.value && SetInformationJobObject(job.value, JobObjectExtendedLimitInformation, &limits, sizeof(limits)));
-    STARTUPINFOW startup{};
-    startup.cb = sizeof(startup);
-    startup.dwFlags = STARTF_USESTDHANDLES;
-    startup.hStdInput = reader.value;
-    startup.hStdOutput = writer.value;
-    startup.hStdError = GetStdHandle(STD_ERROR_HANDLE);
-    PROCESS_INFORMATION process{};
-    check(CreateProcessW(std::filesystem::u8path(args[0]).c_str(), command.data(), nullptr, nullptr, TRUE,
-                         CREATE_SUSPENDED | CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process));
-    child.value = process.hProcess;
-    Handle thread{process.hThread};
-    if (!AssignProcessToJobObject(job.value, child.value) || ResumeThread(thread.value) == DWORD(-1)) {
-      TerminateProcess(child.value, 1);
-      check(false);
-    }
+    check(child.start(args, reader.value, writer.value, GetStdHandle(STD_ERROR_HANDLE)));
   }
 
   void terminate() {
-    if (child.value) {
-      TerminateJobObject(job.value, 1);
-      WaitForSingleObject(child.value, 1000);
-      CloseHandle(child.value);
-      child.value = nullptr;
+    if (child.process.value) {
+      TerminateJobObject(child.job.value, 1);
+      WaitForSingleObject(child.process.value, 1000);
+      child.process.reset();
     }
   }
 

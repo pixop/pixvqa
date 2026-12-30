@@ -12,21 +12,27 @@ namespace pixvqa {
 namespace {
 
 std::string normalized_shared_transfer(const MetricTransferCli& cli) {
-  if (cli.hdr_transfer_set) return cli.hdr_transfer;
-  if (cli.transfer_set) return cli.transfer;
-  if (cli.ref_hdr_transfer_set && cli.dist_hdr_transfer_set &&
-      transfer_family_token(cli.ref_hdr_transfer) != transfer_family_token(cli.dist_hdr_transfer)) {
+  std::string shared;
+  if (cli.hdr_transfer_set)
+    shared = cli.hdr_transfer;
+  else if (cli.transfer_set)
+    shared = cli.transfer;
+
+  std::string ref = shared;
+  if (cli.ref_hdr_transfer_set)
+    ref = cli.ref_hdr_transfer;
+  else if (cli.ref_transfer_set)
+    ref = cli.ref_transfer;
+
+  std::string dist = shared;
+  if (cli.dist_hdr_transfer_set)
+    dist = cli.dist_hdr_transfer;
+  else if (cli.dist_transfer_set)
+    dist = cli.dist_transfer;
+
+  if (!ref.empty() && !dist.empty() && transfer_family_token(ref) != transfer_family_token(dist))
     return "__conflict__";
-  }
-  if (cli.ref_hdr_transfer_set) return cli.ref_hdr_transfer;
-  if (cli.dist_hdr_transfer_set) return cli.dist_hdr_transfer;
-  if (cli.ref_transfer_set && cli.dist_transfer_set &&
-      transfer_family_token(cli.ref_transfer) != transfer_family_token(cli.dist_transfer)) {
-    return "__conflict__";
-  }
-  if (cli.ref_transfer_set) return cli.ref_transfer;
-  if (cli.dist_transfer_set) return cli.dist_transfer;
-  return {};
+  return ref.empty() ? dist : ref;
 }
 
 std::string metric_group_transfer_family(const MetricTransferCli& cli) {

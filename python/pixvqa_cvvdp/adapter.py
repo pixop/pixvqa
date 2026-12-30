@@ -142,6 +142,10 @@ def installed_distribution(*names: str) -> dict:
     return {"distribution": None, "version": None, "direct_url": None}
 
 
+def private_runtime() -> bool:
+    return Path(sys.prefix).resolve() == Path(__file__).resolve().parents[4] / "ai/env"
+
+
 def runtime_metadata() -> dict:
     cvvdp = installed_distribution("cvvdp", "ColorVideoVDP")
     torch = installed_distribution("torch")
@@ -149,6 +153,16 @@ def runtime_metadata() -> dict:
     commit = None
     if isinstance(cvvdp["direct_url"], dict):
         commit = cvvdp["direct_url"].get("vcs_info", {}).get("commit_id")
+    # The portable installer verifies an upstream zip rather than a VCS
+    # installation, and uses the CPU (or Apple Silicon) PyTorch wheels.
+    stamp = Path(sys.prefix) / "COLORVIDEOVDP_COMMIT"
+    if not commit and stamp.is_file():
+        commit = stamp.read_text(encoding="ascii").strip()
+    torch_pin, vision_pin = PINNED_TORCH_VERSION, PINNED_TORCHVISION_VERSION
+    if private_runtime():
+        suffix = "" if sys.platform == "darwin" else "+cpu"
+        torch_pin = torch_pin.split("+")[0] + suffix
+        vision_pin = vision_pin.split("+")[0] + suffix
     version_matches = cvvdp["version"] == PINNED_VERSION
     commit_verified = commit == PINNED_COMMIT
     return {
@@ -159,10 +173,10 @@ def runtime_metadata() -> dict:
             "commit_note": None if commit_verified else
             "The installed package did not provide a matching VCS commit in direct_url.json.",
         },
-        "torch": {**torch, "expected_version": PINNED_TORCH_VERSION,
-                  "version_matches_expected": torch["version"] == PINNED_TORCH_VERSION},
-        "torchvision": {**torchvision, "expected_version": PINNED_TORCHVISION_VERSION,
-                        "version_matches_expected": torchvision["version"] == PINNED_TORCHVISION_VERSION},
+        "torch": {**torch, "expected_version": torch_pin,
+                  "version_matches_expected": torch["version"] == torch_pin},
+        "torchvision": {**torchvision, "expected_version": vision_pin,
+                        "version_matches_expected": torchvision["version"] == vision_pin},
     }
 
 
@@ -680,7 +694,12 @@ def prepare_inputs(ref, test, interpretation, display, nframes, cvvdp_bin, raw_w
                 counts.append(int(count))
         effective_frames = min(([nframes] if nframes > 0 else []) + counts) if (counts or nframes > 0) else -1
         display_model = check_display(interpretation, display)
-        binary = resolve_cvvdp_binary(cvvdp_bin)
+        if uses_python_video_source(raw_record, interpretation):
+            if cvvdp_bin:
+                raise PreflightError("--cvvdp-bin cannot be used with mixed inputs or SDR raw pairs")
+            binary = None
+        else:
+            binary = resolve_cvvdp_binary(cvvdp_bin)
     except BaseException:
         if links is not None:
             links.cleanup()
@@ -717,8 +736,13 @@ def execute(prepared: dict, interpretation: str, display: str, nframes: int, dev
     binary = prepared["binary"]
     out.parent.mkdir(parents=True, exist_ok=True)
     csv_path = out.with_suffix(".csv")
+    # Bypass uv's shell launcher with an empty PATH. Isolated Python ignores
+    # PYTHONUTF8, so request UTF-8 for filenames in the Windows logs and CSV.
+    program = [binary]
+    if private_runtime() and Path(binary).parent == Path(sys.executable).parent and Path(binary).stem == "cvvdp":
+        program = [sys.executable, "-I", "-B", "-X", "utf8", "-m", "pycvvdp.run_cvvdp"]
     cmd = [
-        binary, "--test", prepared["test_path"], "--ref", prepared["ref_path"], "--display", display,
+        *program, "--test", prepared["test_path"], "--ref", prepared["ref_path"], "--display", display,
         "--device", device, "--metric", "cvvdp", "--temp-padding", "replicate", "--result", str(csv_path),
     ]
     if prepared.get("gpu_mem_gb") is not None:

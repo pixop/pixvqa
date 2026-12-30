@@ -128,15 +128,22 @@ def inspect_assets(repository: str, checkpoint: str, profile: str, *, pinned=Fal
     for name, path in (("checkpoint", checkpoint), ("profile", profile)):
         if not os.path.isfile(path):
             raise AssetError("missing-" + name, f"{name} not found: {path}")
-    upstream = verify_upstream(repository)
-    if pinned:
+    from pixvqa_sources import CVQA, verified_export
+
+    exported = verified_export(Path(repository), PINNED_COMMIT, CVQA, {"NR_HDR_VQA.pth", "NR_HDR_VQA.npy"})
+    if exported:
+        upstream = {"repository": repository, "expected_commit": PINNED_COMMIT, "actual_commit": PINNED_COMMIT,
+                    "commit_verified": True, "working_tree_clean": True}
+    else:
+        upstream = verify_upstream(repository)
+    if pinned and not exported:
         if not upstream["commit_verified"]:
             raise AssetError("upstream-mismatch", f"expected CompressedVQA-HDR {PINNED_COMMIT}")
         # The weights themselves can be untracked in the upstream checkout.
         if subprocess.run(["git", "-C", repository, "diff", "--quiet", "HEAD", "--", "NR"]).returncode:
             raise AssetError("upstream-mismatch", "local modifications to the upstream NR code")
     hashes = {"checkpoint": sha256(checkpoint), "profile": sha256(profile)}
-    if pinned:
+    if pinned or exported:
         for name, expected in (("checkpoint", PINNED_CHECKPOINT_SHA256), ("profile", PINNED_PROFILE_SHA256)):
             if hashes[name] != expected:
                 raise AssetError(name + "-mismatch", f"{name} SHA-256 does not match the PixVQA pin")
@@ -237,11 +244,16 @@ def reject_unsupported_cl(path: str) -> None:
         raise PreflightError("bt2020c is unsupported by CVQA-HDR-NR (no validated CL conversion)")
 
 
-def preflight_video(path: str, max_frames: int = -1) -> dict:
+def preflight_video(path: str, max_frames: int = -1, fps: float | None = None) -> dict:
+    if max_frames == 0 or max_frames < -1:
+        raise PreflightError("--max-frames expects a positive integer or -1")
     reject_unsupported_cl(path)
     import cv2
     from pixvqa_video.ffmpeg_bgr import FFmpegCapture
-    capture = FFmpegCapture(path)
+    try:
+        capture = FFmpegCapture(path, max_frames=max_frames, fps=fps)
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise PreflightError(f"could not open {path}: {exc}") from exc
     try:
         if not capture.isOpened():
             raise PreflightError(f"OpenCV could not open {path}")
@@ -251,12 +263,11 @@ def preflight_video(path: str, max_frames: int = -1) -> dict:
         frame_count_basis = capture.frame_count_basis
     finally:
         capture.release()
-    if max_frames == 0 or max_frames < -1:
-        raise PreflightError("--max-frames expects a positive integer or -1")
-    effective_frames = min(frame_count, max_frames) if max_frames > 0 else frame_count
     interval_sec, chunk_sec = runtime_sampling_options()
-    plan = sampling_plan(effective_frames, fps, interval_sec)
-    plan["source_frame_count"] = frame_count
+    plan = sampling_plan(frame_count, fps, interval_sec)
+    # A bounded probe need not scan the rest of the stream to learn its length.
+    plan["source_frame_count"] = (advertised_frame_count if frame_count_basis == "container" else
+                                  None if frame_count_basis == "decoded_prefix" else frame_count)
     plan["container_frame_count"] = advertised_frame_count
     plan["frame_count_basis"] = frame_count_basis
     plan["chunk_size_sec_requested"] = chunk_sec
@@ -265,12 +276,12 @@ def preflight_video(path: str, max_frames: int = -1) -> dict:
     return plan
 
 
-def count_decoded_frames(path: str, limit: int) -> int:
+def count_decoded_frames(path: str, limit: int, *, max_frames: int = -1, fps: float | None = None) -> int:
     """Count frames the way VQA_NR.video_processing reads them: up to limit successful reads."""
     import cv2
 
     from pixvqa_video.ffmpeg_bgr import FFmpegCapture
-    capture = FFmpegCapture(path)
+    capture = FFmpegCapture(path, max_frames=max_frames, fps=fps)
     decoded = 0
     try:
         for _ in range(limit):
@@ -400,7 +411,7 @@ class FrameTransform:
         return self.transform(Image.fromarray(resized))
 
 
-def preprocess_custom_interval(test: str, sampling: dict, torch):
+def preprocess_custom_interval(test: str, sampling: dict, torch, *, max_frames: int = -1):
     """Use upstream-equivalent transforms with the requested nondefault schedule.
 
     The official preprocessing function has a fixed ~1 Hz sampler. This path
@@ -408,7 +419,7 @@ def preprocess_custom_interval(test: str, sampling: dict, torch):
     """
     import cv2
     from pixvqa_video.ffmpeg_bgr import FFmpegCapture
-    capture = FFmpegCapture(test)
+    capture = FFmpegCapture(test, max_frames=max_frames, fps=sampling["opencv_fps"])
     if not capture.isOpened():
         raise AdapterError(f"FFmpeg could not open {test}")
     transform = FrameTransform()
@@ -539,7 +550,7 @@ def forward_chunked(model, video, device, torch, chunk_size: int, profile: bool 
 
 
 def preflight(test: str, repository: str, checkpoint: str, profile: str, device: str,
-              report_auto_fallback: bool = False, max_frames: int = -1) -> dict:
+              report_auto_fallback: bool = False, max_frames: int = -1, fps: float | None = None) -> dict:
     if device not in DEVICE_CHOICES:
         raise PreflightError(f"unsupported device {device!r}; use auto, cpu, or cuda")
     if not os.path.isfile(test):
@@ -560,7 +571,7 @@ def preflight(test: str, repository: str, checkpoint: str, profile: str, device:
     notice = auto_notice(device, effective)
     if notice and report_auto_fallback:
         print(f"pixvqa-cvqa-hdr-nr: warning: {notice}", file=sys.stderr)
-    sampling = preflight_video(test, max_frames=max_frames)
+    sampling = preflight_video(test, max_frames=max_frames, fps=fps)
     calibration = load_calibration(profile)
     NR_model, VQA_NR = import_official(repository)
     return {
@@ -595,10 +606,10 @@ def _attach_mos_calibration(record: dict, test: str) -> None:
 
 
 def run(test: str, repository: str, checkpoint: str, profile: str, device: str, output_json: str,
-        verify_decoded_frames: bool = False, max_frames: int = -1) -> dict:
+        verify_decoded_frames: bool = False, max_frames: int = -1, fps: float | None = None) -> dict:
     deterministic = configure_deterministic_inference()
     context = preflight(test, repository, checkpoint, profile, device,
-                        max_frames=max_frames)
+                        max_frames=max_frames, fps=fps)
     upstream = context["upstream"]
     sampling = context["sampling"]
     calibration = context["calibration"]
@@ -632,7 +643,7 @@ def run(test: str, repository: str, checkpoint: str, profile: str, device: str, 
         # Preserve the pinned upstream midpoint selection and image transforms
         # without mutating cv2.VideoCapture process-wide. The default 1 Hz
         # schedule uses the exact same integer FPS and midpoint indices.
-        video, video_name = preprocess_custom_interval(test, sampling, torch)
+        video, video_name = preprocess_custom_interval(test, sampling, torch, max_frames=max_frames)
         if int(video.shape[0]) != sampling["sampled_frames"]:
             raise AdapterError(
                 f"official NR preprocessing returned {int(video.shape[0])} frames; "
@@ -656,7 +667,7 @@ def run(test: str, repository: str, checkpoint: str, profile: str, device: str, 
         gpu_samples = sampler.stop() if sampler is not None else None
     decoded = None
     if verify_decoded_frames:
-        decoded = count_decoded_frames(test, sampling["opencv_frame_count"])
+        decoded = count_decoded_frames(test, sampling["opencv_frame_count"], max_frames=max_frames, fps=fps)
     temporal = temporal_record(sampling, raw_values, calibrated, str(calibration.dtype),
                                pooled_parity, decoded)
     devices = device_record(device, effective, torch)

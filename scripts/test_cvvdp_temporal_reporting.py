@@ -41,7 +41,9 @@ with tempfile.TemporaryDirectory() as tmp:
             csv.write_text(csv_data)
         return proc
 
-    with patch.dict(sys.modules, {"torch": None}), patch.object(adapter.subprocess, "run", side_effect=official_result):
+    # platform.platform() also calls subprocess.run on macOS.
+    with patch.dict(sys.modules, {"torch": None}), patch.object(adapter, "subprocess", wraps=subprocess) as child_api:
+        child_api.run.side_effect = official_result
         record = adapter.execute_command(prepared, ["fake-cvvdp"], csv, out, "pq", D, 2, "cpu", features)
         checked(record, out, "missing-features")
         temporal.features_path(features, "test.mkv").write_text("{}")

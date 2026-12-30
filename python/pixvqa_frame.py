@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import nullcontext
 import os
+from pathlib import Path
 import re
 import sys
 import threading
@@ -103,7 +105,27 @@ def read_rgb(source, width, height):
     return data
 
 
+def private_dlls():
+    """Make the private C++ runtime available to native Python extensions."""
+    if os.name == "nt":
+        ai = Path(__file__).resolve().parents[3] / "ai"
+        if Path(sys.prefix).resolve() in (ai / "env", ai / "regression"):
+            return os.add_dll_directory(str(ai / "env/Scripts"))
+    return nullcontext()
+
+
+def configure_private_runtime():
+    # Keep model and font caches private after setup too, including when
+    # a desktop client launches the worker with its own environment.
+    runtime = Path(sys.prefix).resolve()
+    if runtime == Path(__file__).resolve().parents[3] / "ai/env":
+        cache = runtime.parent / "cache"
+        os.environ.update(MPLCONFIGDIR=str(cache / "matplotlib"), HF_HOME=str(cache / "huggingface"),
+                          TORCH_HOME=str(cache / "torch"), MPLBACKEND="Agg", HF_HUB_OFFLINE="1")
+
+
 def run(serve, description, *, profile=False, assets=("repository", "checkpoint")):
+    configure_private_runtime()
     parser = argparse.ArgumentParser(description=description)
     for key in (*assets, "device"):
         parser.add_argument("--" + key, required=True)
@@ -121,7 +143,7 @@ def run(serve, description, *, profile=False, assets=("repository", "checkpoint"
         threading.Thread(target=watch_parent, daemon=True).start()
 
     # Third-party prints, including native stdout, cannot corrupt the pipe.
-    with os.fdopen(os.dup(1), "wb") as out:
+    with private_dlls(), os.fdopen(os.dup(1), "wb") as out:
         os.dup2(2, 1)
         def reply(op, **fields):
             line = "FIPC/3 " + op + "".join(f" {key}={value}" for key, value in fields.items())

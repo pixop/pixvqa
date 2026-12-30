@@ -26,6 +26,8 @@ def measure(worker, pairs, width, height, metrics=("psnr", "xpsnr"), sides="both
             raise RuntimeError(line.decode("ascii").strip())
         return op, dict(item.split("=", 1) for item in fields)
 
+    summaries = {}
+
     def results_until(stop):
         while True:
             op, result = receive()
@@ -37,6 +39,7 @@ def measure(worker, pairs, width, height, metrics=("psnr", "xpsnr"), sides="both
             if op == "SCORE":
                 print(f"{name} frame {result['index']} = {result['value']}")
             elif op == "SUMMARY":
+                summaries[name] = float(result["value"])
                 print(f"{name} pooled = {result['value']}  QCS = {result['qcs']}")
             else:
                 raise RuntimeError((op, result))
@@ -117,6 +120,7 @@ def measure(worker, pairs, width, height, metrics=("psnr", "xpsnr"), sides="both
         send("QUIT")
         if process.wait(timeout=5):
             raise RuntimeError("Worker failed on exit")
+        return summaries
     finally:
         if process.poll() is None:
             process.kill()

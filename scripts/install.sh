@@ -25,7 +25,7 @@ done
 # Ship the optional frame adapters without installing Torch or model assets.
 py="$PREFIX/share/pixvqa/python"
 install -d "$py"
-install -m 644 "$ROOT/python/pixvqa_device.py" "$ROOT/python/pixvqa_frame.py" "$py/"
+install -m 644 "$ROOT/python/pixvqa_device.py" "$ROOT/python/pixvqa_frame.py" "$ROOT/python/pixvqa_sources.py" "$py/"
 for package in pixvqa_video pixvqa_cvqahdr pixvqa_simplevqa pixvqa_cvvdp pixvqa_hdr_chipqa; do
   install -d "$py/$package"
   install -m 644 "$ROOT/python/$package/"*.py "$py/$package/"

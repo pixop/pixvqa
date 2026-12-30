@@ -150,7 +150,8 @@ def main() -> int:
         try_case(ffmpeg, td, "hevc_mov", "yuv420p10le", "420p:10",
                  ["-c:v", "libx265", "-pix_fmt", "yuv420p10le", "-x265-params", "lossless=1:bframes=0", "-tag:v", "hvc1"], "mov")
         try_case(ffmpeg, td, "hevc_avi", "yuv420p10le", "420p:10",
-                 ["-c:v", "libx265", "-pix_fmt", "yuv420p10le", "-x265-params", "lossless=1:bframes=0"], "avi")
+                 ["-c:v", "libx265", "-pix_fmt", "yuv420p10le", "-x265-params", "lossless=1:bframes=0",
+                  "-tag:v", "HEVC"], "avi")
         try_case(ffmpeg, td, "ffv1_mkv", "yuv422p10le", "422p:10",
                  ["-c:v", "ffv1", "-pix_fmt", "yuv422p10le", "-level", "3"], "mkv")
         try_case(ffmpeg, td, "ffv1_444", "yuv444p", "444p:8",

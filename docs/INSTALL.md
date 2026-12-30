@@ -1,6 +1,9 @@
-# Manual Installation (Ubuntu)
+# Building PixVQA
 
-For most users, the [guided installer](GETTING_STARTED.md) is simpler and recommended. This page is for **building PixVQA from source with dependencies already installed**. Supported systems: Ubuntu 22.04/24.04 x86-64 (including WSL2). Native Windows builds are not validated.
+For Windows x64, Apple Silicon or Linux x86-64, see
+[Build the portable CPU package](#build-the-portable-cpu-package).
+The following Make targets and the [guided installer](GETTING_STARTED.md)
+support Ubuntu 22.04/24.04 x86-64, including WSL2.
 
 ## Requirements
 
@@ -60,6 +63,56 @@ Replace `swdec` with `cpu` or `full` as appropriate. Building alone does not upd
 For Python-backed metrics, see [Learned Metrics](LEARNED_METRICS.md#install)
 for the CPU and CUDA profiles.
 For file scoring, see [CLI Usage](CLI_USAGE.md).
+
+## Build the portable CPU package
+
+To use an existing archive, see [Portable CPU](PORTABLE_CPU.md), including
+[First launch on macOS](PORTABLE_CPU.md#first-launch-on-macos). To build
+the CLI and video-compare worker as a single executable, use a clean checkout
+and the toolchain for your platform in the
+[packaging workflow](../.github/workflows/portable-ai.yml).
+On Windows, run these steps in the MSYS2 UCRT64 shell with
+`CMAKE_GENERATOR=Ninja` and `CXX=g++`. On macOS, add Homebrew libtool's
+`libexec/gnubin` to PATH. Linux also requires `patchelf`.
+
+```sh
+bash scripts/build_libvmaf.sh
+bash scripts/build_portable_ffmpeg.sh
+cmake -S . -B build/cpu-package -DPIXVQA_PORTABLE_CPU=ON \
+  -DPIXVQA_PACKAGE_VERSION="$(bash scripts/version.sh)" -DCMAKE_BUILD_TYPE=Release
+cmake --build build/cpu-package --parallel
+ctest --test-dir build/cpu-package --output-on-failure --no-tests=error
+cmake --build build/cpu-package --target package
+python3 scripts/ci/test_portable_ai.py build/cpu-package
+```
+
+The last step exercises the extracted native package with an isolated PATH.
+Publish the archive and SHA-256 file from `build/cpu-package` together with
+the matching sources in `deps/portable-ffmpeg/sources` and the build scripts.
+Keep the source archives available for as long as the binaries are offered.
+The workflow tests the same archive with video-compare and the optional AI
+installer in a separate job.
+
+To run the full CPU regression suite on macOS, install a host FFmpeg with
+test encoders, generate the VVC fixture and point the suite at the extracted
+binary. The fixture script builds VVenC and VVdeC for independent comparison.
+
+```sh
+bash scripts/ci/prepare_vvc_fixture.sh
+export PIXVQA_VVC_FIXTURE="$PWD/reports/qa/vvc-fixture/synthetic.vvc"
+export PIXVQA_VVC_REFERENCE="$PWD/reports/qa/vvc-fixture/reference.yuv"
+export PIXVQA_VVC_SIZE=176x144
+python3 scripts/run_qa.py --profile full --cpu /path/to/extracted/bin/pixvqa
+```
+
+### Draft releases
+
+Push a new version tag such as `v0.3.0` or `v0.3.0-rc1` on a commit in
+`main`. The [release workflow](../.github/workflows/release.yml) runs the
+CPU package and video-compare checks on all three platforms. It attaches
+the tested archives, matching codec sources and SHA-256 files to a draft.
+A suffix such as `-rc1` marks a prerelease. Review the generated notes and
+publish manually.
 
 ## Rebuilding an Existing Installation
 
