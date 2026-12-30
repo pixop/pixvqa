@@ -693,19 +693,6 @@ make cpu LIBVMAF_PREFIX=/path/to/libvmaf-74f930d ZIMG_PREFIX=/path/to/zimg-3.0.6
 and 1,000 nits, native PQ, both SDR depths and parity with the file CLI.
 It also tests visible crops, partial results and concurrent CVQA sampling.
 
-A smaller CMake target builds just the worker. On Linux x86-64, GCC and
-Clang builds use the existing SSIM and MS-SSIM kernels when both AVX2 and
-FMA are available. Other CPUs use the scalar kernels. To build only the
-scalar kernels, set `-DPIXVQA_FRAME_SIMD=OFF`. Use a separate install
-prefix to avoid overwriting a full PixVQA installation.
-
-```sh
-cmake -S . -B build/portable -DPIXVQA_FRAME_WORKER_ONLY=ON -DCMAKE_BUILD_TYPE=Release
-cmake --build build/portable --config Release --parallel
-ctest --test-dir build/portable -C Release --output-on-failure --no-tests=error
-cmake --install build/portable --config Release --prefix "$HOME/pixvqa-worker"
-```
-
 The tests use Python 3 and the standard library. The file parity check uses
 gray levels 0, 1/3, 2/3 and 1, all exactly representable in both limited
 10-bit YUV and full RGB48. A separate 1921 × 1081 test changes only the
@@ -719,37 +706,6 @@ models or learned-adapter configuration.
 The [portable CPU packages](PORTABLE_CPU.md) include the full file CLI,
 FFmpeg, VMAF and CAMBI on Linux, macOS and Windows.
 See [build instructions](INSTALL.md#build-the-portable-cpu-package).
-To include VMAF and CAMBI in a worker-only build,
-run `bash scripts/build_libvmaf.sh` first. It also builds zimg. On macOS,
-put Homebrew libtool's `libexec/gnubin` on PATH. On Windows, use an MSYS2
-UCRT64 shell with GCC and configure CMake with `-G Ninja`.
-Add `-DPIXVQA_VMAF=ON` to the configure command above and, for external dependencies,
-`-DLIBVMAF_PREFIX=/path/to/libvmaf-74f930d` and
-`-DZIMG_PREFIX=/path/to/zimg-3.0.6`. The two static archives and their
-PixVQA stamps must be present. The worker install includes the model
-files under `share/pixvqa/model`. Run the VMAF tests from a build
-configured under `build/<name>` in the checkout so the uninstalled
-worker can locate the source models. Once installed, the worker finds
-them relative to its executable.
-The minimal CMake build without `-DPIXVQA_VMAF=ON` retains XPSNR and
-marks VMAF and CAMBI as `unavailable` in the catalog.
-
-### Packaging a standalone worker
-
-Pass `-DPIXVQA_WORKER_VERSION="$(bash scripts/version.sh)"` when configuring
-a release build from Git. On a host without Bash, pass the matching version
-string directly. After CTest passes, run the following command.
-
-```sh
-cmake --build build/portable --config Release --target package
-```
-
-The build directory contains a tarball (ZIP on Windows) and a SHA-256
-checksum. Verify the checksum, extract into a new directory and follow the
-[worker instructions](FRAME_WORKER.md). Each package includes the
-[Python example](../examples/fipc_demo.py) and model adapters. Use the
-[packaged launcher](FRAME_WORKER.md#use-with-video-compare) for optional
-models. A `no-vmaf` package can run the native metrics other than VMAF and CAMBI.
 
 ### Reference checks
 

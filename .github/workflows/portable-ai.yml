@@ -4,6 +4,11 @@ on:
   push:
     branches: [feature/portable-ai-setup, feature/cli-metric-options]
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -28,6 +33,11 @@ jobs:
         id: python
         with:
           python-version: "3.12"
+      - name: Check learned dependency profiles and paths
+        shell: bash
+        run: |
+          python scripts/test_learned_env_pins.py
+          python scripts/test_learned_config_path_migration.py
       - name: Set up the Windows UCRT64 toolchain
         if: runner.os == 'Windows'
         uses: msys2/setup-msys2@v2
@@ -96,6 +106,8 @@ jobs:
             scripts/git_retry.sh
           if-no-files-found: error
       - name: Build and test the CLI and frame worker
+        env:
+          PIXVQA_VERSION_OVERRIDE: ${{ inputs.version }}
         run: |
           set -euo pipefail
           if [[ "$RUNNER_OS" == Windows ]]; then
@@ -104,7 +116,7 @@ jobs:
             echo "VMAF_CLI_RUNTIME=$(cygpath -w "$MINGW_PREFIX/bin")" >> "$GITHUB_ENV"
           fi
           cmake -S . -B build/portable -DPIXVQA_PORTABLE_CPU=ON \
-            -DPIXVQA_WORKER_VERSION="$(bash scripts/version.sh)" \
+            -DPIXVQA_PACKAGE_VERSION="$(bash scripts/version.sh)" \
             -DCMAKE_BUILD_TYPE=Release -DPython3_EXECUTABLE="${{ steps.python.outputs.python-path }}"
           cmake --build build/portable --config Release --parallel
           ctest --test-dir build/portable -C Release --output-on-failure --no-tests=error

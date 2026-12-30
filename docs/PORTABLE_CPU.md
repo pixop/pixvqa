@@ -176,4 +176,5 @@ folder to uninstall.
 
 Licenses, build flags and the FFmpeg build script are under
 `share/licenses/pixvqa`. The matching FFmpeg and dav1d source archives
-are the `pixvqa-codec-sources` artifact of the same GitHub Actions run.
+are in the `pixvqa-codec-sources` bundle on the release or in the same
+GitHub Actions run.

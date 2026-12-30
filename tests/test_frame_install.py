@@ -12,7 +12,7 @@ from frame_sequence import sequence
 from test_frame_simplevqa import mock_simple
 
 
-def main(worker, probe, cmake, build, config, vmaf):
+def main(worker, probe, cmake, build, config):
     with tempfile.TemporaryDirectory() as tmp:
         base = Path(tmp)
         prefix = base / "PixVQA Å 日本"
@@ -29,7 +29,7 @@ def main(worker, probe, cmake, build, config, vmaf):
         for module in ("cvqahdr", "simplevqa", "cvvdp", "hdr_chipqa"):
             assert (share / f"python/pixvqa_{module}/frame_ipc.py").is_file()
         assert not list(prefix.rglob("*.pth"))
-        assert len(list((share / "model").rglob("*.json"))) == (16 if vmaf == "ON" else 0)
+        assert len(list((share / "model").rglob("*.json"))) == 16
         shutil.copy2(probe, target / probe.name)
         cwd = base / "elsewhere"
         for root, contents in ((prefix / "share/pixvqa", "installed"), (cwd, "unexpected")):
@@ -39,12 +39,8 @@ def main(worker, probe, cmake, build, config, vmaf):
         (cwd / "config/learned_metrics.local.toml").write_text("unexpected")
         subprocess.run([target / probe.name], cwd=cwd, check=True, timeout=10)
         banner = subprocess.check_output([target / worker.name, "--version"], cwd=cwd, timeout=10)
-        if banner.startswith(b"pixvqa version "):
-            assert b"decode: software" in banner, banner
-            version = banner.split()[2]
-        else:
-            assert b"FIPC/3.5" in banner, banner
-            version = banner.split()[1]
+        assert banner.startswith(b"pixvqa version ") and b"decode: software" in banner, banner
+        version = banner.split()[2]
         demo = subprocess.check_output(
             [sys.executable, "-I", prefix / "examples/fipc_demo.py", target / worker.name],
             cwd=cwd, timeout=15, text=True)
@@ -66,18 +62,17 @@ def main(worker, probe, cmake, build, config, vmaf):
         assert b"version=" + version in ready
         for name in (b"vmaf", b"cambi"):
             description = next(row for row in result.stdout.splitlines() if b"METRIC name=" + name + b" " in row)
-            assert (b",unavailable " not in description) == (vmaf == "ON")
+            assert b",unavailable " not in description
         final = next(s[2:] for s in fixture.read_text().splitlines() if s.startswith("< FIPC/3 DONE "))
         if not result.stdout.endswith((final + "\n").encode()):
             raise RuntimeError(result.stdout)
         # Exercise the actual model loader after moving to a Unicode path.
-        if vmaf == "ON":
-            black = bytes(1920 * 1080 * 6)
-            with Worker("none", binary=target / worker.name) as process:
-                records = sequence(process, 1920, 1080, 2, lambda i, side: black,
-                                   transfers=("hlg", "pq"), metrics="vmaf", threads=2)
-                assert records[-1]["status"] == "ok", records
-                assert any(r["op"] == "SUMMARY" and r["metric"] == "vmaf" for r in records), records
+        black = bytes(1920 * 1080 * 6)
+        with Worker("none", binary=target / worker.name) as process:
+            records = sequence(process, 1920, 1080, 2, lambda i, side: black,
+                               transfers=("hlg", "pq"), metrics="vmaf", threads=2)
+            assert records[-1]["status"] == "ok", records
+            assert any(r["op"] == "SUMMARY" and r["metric"] == "vmaf" for r in records), records
 
         # Discover both the installed script and the config, despite hostile
         # files with the same names in the media directory.

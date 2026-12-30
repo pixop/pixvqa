@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """Qualify FIPC/3.5 on identical YUV against PixVQA and its pinned libvmaf CLI.
 
-Requires NumPy and a CPU build with the pinned HDR dependencies. When
-PIXVQA_BIN points at the worker-only package, set PIXVQA_FILE_BIN to a full
-PixVQA CLI with libvmaf. Use --uhd to
+Requires NumPy and a CPU build with the pinned HDR dependencies. Set
+PIXVQA_FILE_BIN to compare against a different file CLI. Use --uhd to
 include all four 2160p auto models and --distances for the eight alternates.
 Synthetic RGB tiles keep memory bounded.
 """

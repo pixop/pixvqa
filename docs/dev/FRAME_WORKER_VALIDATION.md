@@ -5,15 +5,14 @@ See [building and checking](../FRAME_IPC.md#building-and-checking) for setup.
 ## Sequence checks
 
 For independent sequence verification run these commands from a checkout.
-To check an extracted worker set `PIXVQA_BIN` to its absolute path and
-`PIXVQA_FILE_BIN` to a matching full CPU CLI for the VMAF comparison.
+To test an extracted package set `PIXVQA_BIN` to its absolute executable path.
+Optionally set `PIXVQA_FILE_BIN` for comparison with a different CLI.
 The VMAF test needs NumPy, the file CLI and the pinned libvmaf CLI.
 The SimpleVQA check also needs the configured model environment, the
 pinned FFmpeg reader and a fixture encoder supporting FFV1.
 
 ```sh
-export PIXVQA_FILE_BIN="$PWD/build/cpu/pixvqa"
-export PIXVQA_BIN="${PIXVQA_BIN:-$PIXVQA_FILE_BIN}"
+export PIXVQA_BIN="${PIXVQA_BIN:-$PWD/build/cpu/pixvqa}"
 export VMAF_CLI="$PWD/deps/libvmaf-74f930d/bin/vmaf"
 python3 scripts/validate_sequence_vmaf.py --uhd --distances
 .venv/bin/python scripts/validate_sequence_perceptual.py --device cpu --chipqa
@@ -96,7 +95,7 @@ binary transport without PyTorch. The model path is optional in production.
 Use a Python environment with the pinned dependencies for real validation.
 Set `PIXVQA_BIN` to the worker you are testing. The following test also
 requires an FFmpeg encoder supporting FFV1 and the pinned PixVQA learned
-FFmpeg tools for file decoding. Omit `--file` for the worker-only checks.
+FFmpeg tools for file decoding. Omit `--file` for the frame checks.
 
 ```sh
 export PIXVQA_BIN="$PWD/build/cpu/pixvqa"

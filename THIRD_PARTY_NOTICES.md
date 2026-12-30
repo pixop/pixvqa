@@ -17,15 +17,13 @@ GPL, version 3, nonfree components, network protocols and autodetection.
 It includes software decoders and links the BSD-licensed dav1d 1.5.1
 statically into libavcodec. The exact build script, configuration and
 notices are under `share/licenses/pixvqa/ffmpeg`. The matching source
-archives are in `pixvqa-codec-sources` in the same GitHub Actions run.
+archives are in the `pixvqa-codec-sources` bundle on the release or in the
+same GitHub Actions run.
 
 The package excludes CUDA, Python runtimes and learned weights. The optional
 launcher downloads third-party packages and models separately.
 
-## Standalone frame worker
-
-The smaller `pixvqa-worker` archive ships without FFmpeg, CUDA, Python environments or learned
-weights. The VMAF build includes the model files and statically links the
+The CPU package statically links the
 pinned libvmaf and zimg. Its archive includes their notices next to PixVQA's
 license and the PU21 notice. The Windows UCRT64 package also includes the
 MinGW-w64 runtime, GCC and winpthreads notices under `share/licenses/pixvqa`.

@@ -20,29 +20,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  portable-worker:
-    name: Portable frame worker (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, macos-15, windows-2022]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Build and verify the standalone worker
-        run: |
-          cmake -S . -B build/portable -DPIXVQA_FRAME_WORKER_ONLY=ON -DCMAKE_BUILD_TYPE=Release
-          cmake --build build/portable --config Release --parallel
-          ctest --test-dir build/portable -C Release --output-on-failure --no-tests=error
-          cmake --build build/portable --config Release --target package
-      - name: Check learned dependency profiles and paths
-        run: |
-          python scripts/test_learned_env_pins.py
-          python scripts/test_learned_config_path_migration.py
-
   cpu-hosted:
     name: CPU build and hosted tests
     runs-on: ubuntu-24.04

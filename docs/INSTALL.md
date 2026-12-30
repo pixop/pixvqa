@@ -61,8 +61,7 @@ make install VARIANT=swdec PREFIX="$PWD"
 Replace `swdec` with `cpu` or `full` as appropriate. Building alone does not update `bin/pixvqa`. Bundled model JSON files are installed with the program; VMAF chooses an appropriate model automatically when it can.
 
 For Python-backed metrics, see [Learned Metrics](LEARNED_METRICS.md#install)
-for the CPU and CUDA profiles. For a separate, relocatable IPC binary,
-see [Packaging a standalone worker](FRAME_IPC.md#packaging-a-standalone-worker).
+for the CPU and CUDA profiles.
 For file scoring, see [CLI Usage](CLI_USAGE.md).
 
 ## Build the portable CPU package
@@ -80,7 +79,7 @@ On Windows, run these steps in the MSYS2 UCRT64 shell with
 bash scripts/build_libvmaf.sh
 bash scripts/build_portable_ffmpeg.sh
 cmake -S . -B build/cpu-package -DPIXVQA_PORTABLE_CPU=ON \
-  -DPIXVQA_WORKER_VERSION="$(bash scripts/version.sh)" -DCMAKE_BUILD_TYPE=Release
+  -DPIXVQA_PACKAGE_VERSION="$(bash scripts/version.sh)" -DCMAKE_BUILD_TYPE=Release
 cmake --build build/cpu-package --parallel
 ctest --test-dir build/cpu-package --output-on-failure --no-tests=error
 cmake --build build/cpu-package --target package
@@ -105,6 +104,15 @@ export PIXVQA_VVC_REFERENCE="$PWD/reports/qa/vvc-fixture/reference.yuv"
 export PIXVQA_VVC_SIZE=176x144
 python3 scripts/run_qa.py --profile full --cpu /path/to/extracted/bin/pixvqa
 ```
+
+### Draft releases
+
+Push a new version tag such as `v0.3.0` or `v0.3.0-rc1` on a commit in
+`main`. The [release workflow](../.github/workflows/release.yml) runs the
+CPU package and video-compare checks on all three platforms. It attaches
+the tested archives, matching codec sources and SHA-256 files to a draft.
+A suffix such as `-rc1` marks a prerelease. Review the generated notes and
+publish manually.
 
 ## Rebuilding an Existing Installation
 

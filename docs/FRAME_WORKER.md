@@ -2,8 +2,7 @@
 
 Use this worker to score decoded RGB frames from your application. It runs
 locally over private pipes. The portable CPU archive uses the same
-`bin/pixvqa` executable for video files and frame analysis. A custom
-worker-only build accepts only frames.
+`bin/pixvqa` executable for video files and frame analysis.
 
 ## Use with video-compare
 
@@ -80,7 +79,6 @@ Native metrics run on CPU without Python. Use `--metrics vmaf,cambi` in
 video-compare with a 1920 × 1080 or 3840 × 2160 comparison area and a
 known frame rate. The worker selects the VMAF model automatically.
 CAMBI also works independently on areas of at least 216 × 216 pixels.
-Custom builds marked `no-vmaf` omit both metrics.
 
 ## Manual model configuration
 
