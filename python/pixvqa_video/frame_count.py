@@ -77,25 +77,24 @@ def _mp4_packet_summary(ffprobe: str, source: str, stream: str) -> tuple[int, bo
     return count, discarded
 
 
-def _decoded_count(ffprobe: str, source: str, stream: str) -> int:
-    return _positive_count(probe_checked(ffprobe, [
-        "-count_frames", "-select_streams", stream,
-        "-show_entries", "stream=nb_read_frames", "-of", "default=nw=1:nk=1", source,
-    ]), "decoded frame count")
-
-
-def _prefix_count(ffprobe: str, source: str, stream: str, limit: int) -> int:
-    """Bound the probe by packets while counting actual presentation frames."""
+def _decoded_count(ffprobe: str, source: str, stream: str, limit: int = -1) -> int:
+    """Count presented frames, bounding the probe by packets for a prefix."""
     packet_limit = limit
     while True:
+        interval = (["-read_intervals", f"%+#{packet_limit}", "-count_packets"]
+                    if limit > 0 else [])
         result = json.loads(probe_checked(ffprobe, [
-            "-select_streams", stream, "-read_intervals", f"%+#{packet_limit}",
-            "-count_frames", "-count_packets", "-show_entries",
+            "-select_streams", stream, *interval, "-count_frames", "-show_entries",
             "stream=nb_read_frames,nb_read_packets", "-of", "json", source,
         ]))
+        # MPEG-TS also lists tracks inside programs. Read only the top-level
+        # stream so the same count is never returned twice.
         if len(result.get("streams", [])) != 1:
             raise RuntimeError(f"ffprobe expected one video stream for {stream}")
         info = result["streams"][0]
+        if limit < 0:
+            return _positive_count(info.get("nb_read_frames", "0"), "decoded frame count")
+
         # ffprobe omits zero counts, e.g. when every packet so far is preroll.
         frames = int(info.get("nb_read_frames", 0))
         packets = int(info.get("nb_read_packets", 0))
@@ -111,7 +110,7 @@ def _prefix_count(ffprobe: str, source: str, stream: str, limit: int) -> int:
 def _resolve_count(ffprobe: str, source: str, advertised: int | None,
                    mov: bool, stream: str = "v:0", max_frames: int = -1) -> tuple[int, str]:
     if max_frames > 0 and (advertised is None or (mov and max_frames < advertised)):
-        count = _prefix_count(ffprobe, source, stream, max_frames)
+        count = _decoded_count(ffprobe, source, stream, max_frames)
         return count, "decoded_prefix" if count == max_frames else "decoded_count"
     if advertised is None:
         return _decoded_count(ffprobe, source, stream), "decoded_count"

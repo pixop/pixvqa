@@ -167,6 +167,14 @@ class CountContracts(unittest.TestCase):
         with patch.object(frame_count, "_decoded_count", return_value=32):
             self.assertEqual(frame_count._resolve_count("probe", "file", None, True), (32, "decoded_count"))
 
+    def test_transport_stream_count_uses_only_the_selected_track(self):
+        # MPEG-TS lists the same track in its program and at the top level.
+        track = {"nb_read_frames": "23"}
+        data = {"programs": [{"streams": [track]}], "streams": [track]}
+        with patch.object(frame_count, "probe_checked", return_value=json.dumps(data)):
+            self.assertEqual(frame_count._resolve_count("probe", "file.ts", None, False),
+                             (23, "decoded_count"))
+
     def test_probe_errors_rejected_even_with_zero_exit(self):
         with patch.object(frame_count.subprocess, "run", return_value=subprocess.CompletedProcess([],0,"32","corrupt slice")):
             with self.assertRaisesRegex(RuntimeError, "corrupt slice"):
@@ -188,7 +196,7 @@ class CountContracts(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "unknown.mkv"
             path.touch()
-            with patch.object(frame_count, "_prefix_count", side_effect=[100, 132]) as probe:
+            with patch.object(frame_count, "_decoded_count", side_effect=[100, 132]) as probe:
                 for limit, expected in ((100, 100), (100, 100), (200, 132)):
                     count, _ = frame_count.resolve_presentation_frame_count(
                         "probe", path, None, "matroska", stream="2", max_frames=limit)
@@ -393,6 +401,13 @@ def real_fixtures(native=None):
                              "-bf","2","-pix_fmt","yuv420p",str(source)])
         run_command(encoder,["-y","-ss","1.25","-i",str(source),"-t","2.5","-map","0:v:0",
                              "-c","copy","-avoid_negative_ts","disabled","-use_editlist","1",str(edited)])
+        transport = root / "broadcast.ts"
+        run_command(encoder, ["-y", "-i", str(source), "-c", "copy", str(transport)])
+        entire, _ = decode_hashes(transport, None, 60, "decoded_count")
+        prefix, _ = decode_hashes(transport, None, 10, "decoded_prefix", max_frames=10)
+        assert prefix == entire[:10]
+        print("PASS: MPEG-TS full length and first ten presentation frames")
+
         advertised,presented=probe_counts(probe,edited)
         assert advertised>presented, (advertised,presented)
         a,fps=decode_hashes(edited,advertised,presented,"mp4_edit_list_decoded_count")
