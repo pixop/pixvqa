@@ -900,6 +900,13 @@ def run(repo: Path, checkpoint: Path, video: Path, *,
                 _SIMPLEVQA_CAPTURE_HELPER + "from functools import partial\n"
                 f"_pixvqa_video_capture = partial(_pixvqa_video_capture, max_frames={max_frames!r}, fps={fps!r})\n",
             )
+        # For files without a container count, preflight can only estimate
+        # duration. Reuse the spatial decoder's exact count without another pass.
+        if info["input"]["frame_count"] is None:
+            length = "    video_length = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))"
+            if length not in demo:
+                raise SetupError("SimpleVQA frame count initialization changed")
+            demo = demo.replace(length, length + '\n    print("pixvqa-frames", video_length)', 1)
         try:
             if exported:
                 from . import SLOWFAST_NAME
@@ -954,6 +961,12 @@ def run(repo: Path, checkpoint: Path, video: Path, *,
                 err = f"(stderr empty; stdout tail) {out_snip}"
             raise InferenceError(
                 f"SimpleVQA upstream failed (exit {proc.returncode}): {err or 'no error output'}")
+        if info["input"]["frame_count"] is None:
+            match = re.search(r"^pixvqa-frames ([1-9][0-9]*)$", proc.stdout, re.MULTILINE)
+            if not match:
+                raise InferenceError("SimpleVQA did not report the decoded frame count")
+            info["input"]["frame_count"] = int(match[1])
+            info["input"]["frame_count_basis"] = "decoded_count"
         if not out.is_file():
             raise InferenceError("SimpleVQA upstream produced no result file")
         try:

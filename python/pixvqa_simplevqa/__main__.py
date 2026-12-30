@@ -82,8 +82,14 @@ def main(argv=None) -> int:
         except FFmpegBinError as exc:
             print(f"pixvqa-simplevqa: {exc}", file=sys.stderr)
             return 2
-    if (args.use_worker or args.use_shared_gpu_worker) and (args.max_frames != -1 or args.fps is not None):
-        ap.error("--max-frames and --fps require standalone file scoring")
+    if args.use_worker or args.use_shared_gpu_worker:
+        if args.fps is not None:
+            ap.error("--fps requires standalone file scoring")
+        # These optional CUDA clients still submit whole clips.
+        if args.max_frames not in (-1, 0):
+            print("pixvqa-simplevqa: --max-frames is not enforced by the upstream demo (full-clip score)",
+                  file=sys.stderr)
+        args.max_frames = -1
     try:
         if args.check:
             result = validate(args.repo, args.checkpoint, args.test, ffprobe=ffprobe,

@@ -945,7 +945,7 @@ constexpr MetricCaps kMetricCaps[] = {
     {"pu21-psnr", true, MetricExec::Native, true, true, MetricQcs::PerFrame},
     {"pu21-ssim", true, MetricExec::Native, true, true, MetricQcs::PerFrame},
     {"pu21-msssim", true, MetricExec::Native, true, true, MetricQcs::PerFrame},
-      {"cvvdp", true, MetricExec::PythonBackend, true, true, MetricQcs::Unsupported},
+    {"cvvdp", true, MetricExec::PythonBackend, true, true, MetricQcs::Unsupported},
     {"cvqa-hdr-nr", false, MetricExec::PythonBackend, false, true, MetricQcs::SampledFrames},
     {"simplevqa", false, MetricExec::PythonBackend, false, true, MetricQcs::Unsupported},
     {"hdr-chipqa", false, MetricExec::PythonBackend, true, true, MetricQcs::Unsupported},
@@ -1420,17 +1420,18 @@ bool validate_simplevqa_options(SimplevqaOptions& simplevqa) {
   return true;
 }
 
-std::string learned_test_transfer(const Options& opt) {
+std::string test_transfer_override(const Options& opt) {
   if (opt.dist_hdr.transfer_set) return transfer_family_token(opt.dist_hdr.transfer);
   if (opt.dist_transfer_set) return transfer_family_token(opt.dist_transfer);
-  if (opt.hdr.transfer_set || opt.hdr.transfer_inferred)
-    return transfer_family_token(opt.hdr.transfer);
+  if (opt.hdr.transfer_set) return transfer_family_token(opt.hdr.transfer);
   if (opt.transfer_set) return transfer_family_token(opt.transfer);
-  return transfer_family_token(opt.metric_group);
+  return {};
 }
 
 int validate_simplevqa_transfer(const Options& opt, SideSpec& test) {
-  const std::string transfer = learned_test_transfer(opt);
+  // CVVDP can infer a family for its own display without changing the
+  // transfer of the test video that SimpleVQA decodes independently.
+  const std::string transfer = test_transfer_override(opt);
   if (!transfer.empty() && transfer != "sdr") {
     std::fprintf(stderr, "pixvqa: simplevqa is SDR-only. Test transfer %s is unsupported\n",
                  transfer.c_str());
@@ -1593,6 +1594,15 @@ bool validate_hdr_chipqa_options(HdrChipqaOptions& hdr_chipqa) {
   return true;
 }
 
+std::string hdr_chipqa_resolved_transfer(const Options& opt, bool raw) {
+  const std::string transfer = test_transfer_override(opt);
+  if (!transfer.empty()) return transfer;
+  // Only headerless YUV needs a transfer inferred from the other input.
+  // For compressed video, let HDR-ChipQA check the test stream's own tags.
+  if (raw && opt.hdr.transfer_inferred) return transfer_family_token(opt.hdr.transfer);
+  return transfer_family_token(opt.metric_group);
+}
+
 bool validate_hdr_chipqa_geometry(const Options& opt, const SideSpec& test) {
   if (test.compressed) return true;
   if (!test.has_size) {
@@ -1604,7 +1614,7 @@ bool validate_hdr_chipqa_geometry(const Options& opt, const SideSpec& test) {
                  "pixvqa: hdr-chipqa raw test requires -f 420p:8 or -f 420p:10\n");
     return false;
   }
-  const std::string transfer = learned_test_transfer(opt);
+  const std::string transfer = hdr_chipqa_resolved_transfer(opt, true);
   const bool pq = transfer == "pq";
   const bool hlg = transfer == "hlg";
   if (pq || hlg) {
@@ -2311,7 +2321,7 @@ bool hdr_chipqa_command(LearnedPlan& plan, std::vector<std::string>& args) {
     return false;
   const std::string output_json =
       hc.output_json_set ? hc.output_json : plan.hdr_chipqa_temporary.path + "/result.json";
-  const std::string transfer = learned_test_transfer(plan.opt);
+  const std::string transfer = hdr_chipqa_resolved_transfer(plan.opt, plan.hdr_chipqa_raw);
   const std::string feature_python =
       backend_python(hc.feature_python, "PIXVQA_HDR_CHIPQA_FEATURE_PYTHON",
                      g_learned_config.hdr_chipqa_feature_python);

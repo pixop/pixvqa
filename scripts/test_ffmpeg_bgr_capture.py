@@ -194,7 +194,28 @@ class CountContracts(unittest.TestCase):
                         "probe", path, None, "matroska", stream="2", max_frames=limit)
                     self.assertEqual(count, expected)
                 self.assertEqual(probe.call_count, 2)
-                self.assertEqual([call.args[1:] for call in probe.call_args_list], [("2", 100), ("2", 200)])
+                self.assertEqual([call.args[-2:] for call in probe.call_args_list], [("2", 100), ("2", 200)])
+
+    def test_prefix_probe_counts_presented_frames_after_preroll(self):
+        # The first ten packets are discarded. ffprobe omits a zero frame count.
+        responses = [
+            {"nb_read_packets": "10"},
+            {"nb_read_packets": "20", "nb_read_frames": "7"},
+            {"nb_read_packets": "23", "nb_read_frames": "10"},
+        ]
+        with patch.object(frame_count, "probe_checked", side_effect=[
+            json.dumps({"streams": [info]}) for info in responses
+        ]) as probe:
+            self.assertEqual(frame_count._resolve_count("probe", "file", 47, True, "2", 10),
+                             (10, "decoded_prefix"))
+            self.assertEqual(probe.call_count, 3)
+            for call in probe.call_args_list:
+                binary, args = call.args
+                self.assertEqual(binary, "probe")
+                self.assertEqual(args[args.index("-select_streams") + 1], "2")
+                self.assertIn("-read_intervals", args)
+                self.assertIn("-count_frames", args)
+                self.assertIn("-count_packets", args)
 
     def test_simplevqa_prefix_uses_the_requested_time_base(self):
         with tempfile.TemporaryDirectory() as d:
@@ -318,6 +339,8 @@ def real_fixtures(native=None):
                 assert ok and frame.shape == (64, 96, 3)
                 assert frame[0, 0, 0] > 200 and frame[0, 0, 2] < 30  # BGR blue
             assert cap.read() == (False, None)
+        prefix, rate = decode_hashes(multi, 4, 3, "decoded_prefix", max_frames=3)
+        assert len(prefix) == 3 and rate == 2
         # These upstream readers do not expose a stream selector to PixVQA.
         from pixvqa_cvvdp import adapter as cvvdp
         from pixvqa_hdr_chipqa import adapter as chipqa
@@ -375,11 +398,10 @@ def real_fixtures(native=None):
         a,fps=decode_hashes(edited,advertised,presented,"mp4_edit_list_decoded_count")
         b,_=decode_hashes(edited,advertised,presented,"mp4_edit_list_decoded_count")
         assert a==b and fps==12.0
-        with patch.object(frame_count, "resolve_ffmpeg_bin", return_value=decoder):
-            prefix, rate = decode_hashes(edited, advertised, 10, "decoded_prefix", max_frames=10, fps=24)
-            assert prefix == a[:10] and rate == 24
-            limited, _ = decode_hashes(edited, advertised, presented, "decoded_count", max_frames=presented + 1)
-            assert limited == a
+        prefix, rate = decode_hashes(edited, advertised, 10, "decoded_prefix", max_frames=10, fps=24)
+        assert prefix == a[:10] and rate == 24
+        limited, _ = decode_hashes(edited, advertised, presented, "decoded_count", max_frames=presented + 1)
+        assert limited == a
         # Independent FFmpeg playback oracle (no ignore_editlist, no resampling).
         raw=run_command(decoder,["-xerror","-nostdin","-threads","1","-i",str(edited),
                                  "-map","0:v:0","-an","-sn","-dn","-fps_mode","passthrough",

@@ -17,7 +17,15 @@ with open("calls.jsonl", "a", encoding="utf-8") as log:
                       "admit": os.getenv("PIXVQA_SCHEDULER_ADMISSION"),
                       "interval": os.getenv("PIXVQA_CVQA_NR_SAMPLE_INTERVAL_SEC"),
                       "chunk": os.getenv("PIXVQA_CVQA_NR_CHUNK_SIZE_SEC")}), file=log)
-print("{}")
+if "--protocol" in sys.argv:
+    print("pixvqa-protocol 1")
+    if "--interpretation" in sys.argv:
+        print("pixvqa-value jod 9")
+    else:
+        print("pixvqa-value quality_score 3")
+    print("pixvqa-end")
+else:
+    print("{}")
 """
 
 
@@ -56,8 +64,11 @@ class CliOptions(unittest.TestCase):
             self.assertFalse(self.log.exists(), "an adapter ran before CLI validation")
             return
         self.assertEqual(result.returncode, 0, result.stderr)
-        call, = self.log.read_text(encoding="utf-8").splitlines()
-        return json.loads(call)
+        calls = [json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines()]
+        if "," in metrics:
+            return calls
+        call, = calls
+        return call
 
     def test_sampling_and_scheduler(self):
         for metric in ("cvqa-hdr-nr", "simplevqa"):
@@ -72,6 +83,25 @@ class CliOptions(unittest.TestCase):
                 self.assertIsNone(default["admit"])
                 self.assertNotIn("--max-frames", default["args"])
                 self.assertNotIn("--fps", default["args"])
+
+    def test_cvvdp_interpretation_is_independent_of_compressed_nr_inputs(self):
+        calls = self.cli("cvvdp,simplevqa,hdr-chipqa", "--cvvdp-interpretation", "pq",
+                         "--fps", "12", "-n", "100", "--scheduler-admission", ref=VIDEO)
+        chipqa = [call for call in calls if "--feature-python" in call["args"]]
+        self.assertEqual(len(chipqa), 2)
+        for call in chipqa:
+            args = call["args"]
+            self.assertNotIn("--transfer", args)
+            self.assertEqual(args[args.index("--max-frames") + 1], "100")
+        simple = [call for call in calls if "--checkpoint" in call["args"]]
+        self.assertEqual(len(simple), 2)
+        self.assertIn("--check", simple[0]["args"])
+        self.assertNotIn("--check", simple[1]["args"])
+        for call in simple:
+            args = call["args"]
+            self.assertEqual(call["admit"], "1")
+            self.assertEqual(args[args.index("--max-frames") + 1], "100")
+            self.assertEqual(args[args.index("--fps") + 1], "12")
 
     def test_cvqa_sampling_precision(self):
         call = self.cli("cvqa-hdr-nr", "--cvqa-nr-sample-interval-sec", "1e-7",

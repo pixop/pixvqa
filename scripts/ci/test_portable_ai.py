@@ -322,7 +322,10 @@ def check_learned_cli(root):
             if metric == "simplevqa":
                 trimmed = json.loads(run_tool(root, "pixvqa", "--metrics", "simplevqa", "--device",
                                               "cpu", "-t", prefix, timeout=360))
-                assert record["frames_evaluated"] == 100 and record["video_metadata"]["fps"] == 12
+                for result in (record, trimmed):
+                    assert result["frames_evaluated"] == 100, result
+                    assert result["video_metadata"]["frame_count"] == 100, result
+                    assert result["video_metadata"]["fps"] == 12, result
                 assert value == trimmed[field], (value, trimmed[field])
                 print("PASS SimpleVQA limit and fps match the trimmed input", value)
             if metric == "hdr-chipqa":

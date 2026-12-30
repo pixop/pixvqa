@@ -7,13 +7,12 @@ Only regular, unchanged local files are cached within the current process.
 """
 from __future__ import annotations
 
+import json
 import os
 import stat
 import subprocess
 import tempfile
 from functools import lru_cache
-
-from .ffmpeg_bins import resolve_ffmpeg_bin
 
 _MOV_FORMATS = frozenset(("mov", "mp4", "m4a", "3gp", "3g2", "mj2"))
 
@@ -85,25 +84,34 @@ def _decoded_count(ffprobe: str, source: str, stream: str) -> int:
     ]), "decoded frame count")
 
 
-def _prefix_count(source: str, stream: str, limit: int) -> int:
-    """Count presented frames, not packets (which may include edit-list preroll)."""
-    result = subprocess.run([
-        resolve_ffmpeg_bin(), "-v", "error", "-xerror", "-nostdin", "-noautorotate",
-        "-threads", "1", "-i", source, "-map", f"0:{stream}", "-fps_mode", "passthrough",
-        "-frames:v", str(limit), "-progress", "pipe:1", "-f", "null", "-",
-    ], capture_output=True, text=True)
-    if result.returncode or result.stderr.strip():
-        raise RuntimeError(f"FFmpeg prefix count failed (exit={result.returncode}): {result.stderr[-1000:]}")
-    for line in reversed(result.stdout.splitlines()):
-        if line.startswith("frame="):
-            return _positive_count(line[6:], "decoded prefix count")
-    raise RuntimeError("FFmpeg did not report a decoded prefix count")
+def _prefix_count(ffprobe: str, source: str, stream: str, limit: int) -> int:
+    """Bound the probe by packets while counting actual presentation frames."""
+    packet_limit = limit
+    while True:
+        result = json.loads(probe_checked(ffprobe, [
+            "-select_streams", stream, "-read_intervals", f"%+#{packet_limit}",
+            "-count_frames", "-count_packets", "-show_entries",
+            "stream=nb_read_frames,nb_read_packets", "-of", "json", source,
+        ]))
+        if len(result.get("streams", [])) != 1:
+            raise RuntimeError(f"ffprobe expected one video stream for {stream}")
+        info = result["streams"][0]
+        # ffprobe omits zero counts, e.g. when every packet so far is preroll.
+        frames = int(info.get("nb_read_frames", 0))
+        packets = int(info.get("nb_read_packets", 0))
+        if frames >= limit:
+            return limit
+        if packets < packet_limit:
+            return _positive_count(str(frames), "decoded prefix count")
+        # An edit list can discard the first packets. Allow for the deficit
+        # and grow the extra allowance geometrically for long prerolls.
+        packet_limit += max(limit - frames, packet_limit - limit)
 
 
 def _resolve_count(ffprobe: str, source: str, advertised: int | None,
                    mov: bool, stream: str = "v:0", max_frames: int = -1) -> tuple[int, str]:
     if max_frames > 0 and (advertised is None or (mov and max_frames < advertised)):
-        count = _prefix_count(source, stream, max_frames)
+        count = _prefix_count(ffprobe, source, stream, max_frames)
         return count, "decoded_prefix" if count == max_frames else "decoded_count"
     if advertised is None:
         return _decoded_count(ffprobe, source, stream), "decoded_count"
