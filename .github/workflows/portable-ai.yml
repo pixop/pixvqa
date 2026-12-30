@@ -19,7 +19,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15, windows-2022]
+        include:
+          - os: ubuntu-24.04
+            platform: linux-x86_64
+          - os: macos-15
+            platform: macos-arm64
+          - os: windows-2022
+            platform: windows-x86_64
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -130,8 +136,8 @@ jobs:
       - name: Save the CPU archive and checksum
         uses: actions/upload-artifact@v7
         with:
-          name: pixvqa-cpu-${{ matrix.os }}
-          path: build/portable/pixvqa-cpu-*
+          name: pixvqa-cpu-${{ matrix.platform }}
+          path: build/portable/pixvqa-cpu-*-${{ matrix.platform }}.*
           if-no-files-found: error
 
   integration:
@@ -144,11 +150,11 @@ jobs:
           # Keep the distribution on the older glibc baseline. The player
           # uses Ubuntu 26.04's SDL3 packages and its own FFmpeg build.
           - os: ubuntu-26.04
-            archive: ubuntu-24.04
+            platform: linux-x86_64
           - os: macos-15
-            archive: macos-15
+            platform: macos-arm64
           - os: windows-2022
-            archive: windows-2022
+            platform: windows-x86_64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
@@ -157,7 +163,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
-          name: pixvqa-cpu-${{ matrix.archive }}
+          name: pixvqa-cpu-${{ matrix.platform }}
           path: build/portable
       - uses: actions/checkout@v6
         with:

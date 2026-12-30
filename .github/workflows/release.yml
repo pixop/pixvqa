@@ -73,7 +73,7 @@ jobs:
         run: |
           set -euo pipefail
           assets=(pixvqa-codec-sources-"$VERSION".tar.gz{,.sha256})
-          for platform in Linux-x86_64.tar.gz Darwin-arm64.tar.gz Windows-AMD64.zip; do
+          for platform in linux-x86_64.tar.gz macos-arm64.tar.gz windows-x86_64.zip; do
             file="pixvqa-cpu-$VERSION-$platform"
             sha256sum --check --strict "$file.sha256"
             assets+=("$file" "$file.sha256")
