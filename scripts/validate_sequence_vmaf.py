@@ -96,7 +96,6 @@ def standalone(directory, model, width, height, depth, fps, hdr, paths, count, a
     reference = [f["metrics"]["vmaf"] for f in lib["frames"]]
     pooled = lib["pooled_metrics"]["vmaf"]["mean"]
     fmt = ["-s", f"{w}x{h}", "-f", f"420p:{depth}"]
-    # A packaged frame-only binary needs a separate file CLI as its reference.
     pix = subprocess.run([os.environ.get("PIXVQA_FILE_BIN", str(BIN)), "--metrics", "vmaf", "--model", "auto" if automatic else str(model), "--device", "cpu",
                           "--hdr-transfer", "pq" if hdr else "sdr", "--qcs", "--threads", "4",
                           "--fps", f"{fps[0]}/{fps[1]}", "-r", ref, *fmt, "-t", dist, *fmt],

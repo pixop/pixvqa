@@ -1,4 +1,4 @@
-"""Files needed from the pinned upstream revisions by the portable frame worker."""
+"""Files needed from pinned upstream revisions for the optional AI metrics."""
 
 from hashlib import sha256
 from pathlib import Path

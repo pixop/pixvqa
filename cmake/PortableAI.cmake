@@ -1,4 +1,4 @@
-# Only the small launcher ships in the worker archive. The optional runtime
+# Only the small launcher ships in the CPU archive. The optional runtime
 # is fetched and verified on the user's machine when they choose Install AI.
 set(UV_VERSION 0.14.0)
 if(WIN32 AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64)$")

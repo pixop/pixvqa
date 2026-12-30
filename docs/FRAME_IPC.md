@@ -8,11 +8,11 @@ models. You can reuse one worker for successive jobs.
 ## Try it with Python
 
 Run the [standalone example](../examples/fipc_demo.py) from a checkout
-after [building the worker](#building-and-checking). For an extracted
+after [building PixVQA](#building-and-checking) with `make cpu`. For an extracted
 archive, see the [package instructions](FRAME_WORKER.md).
 
 ```sh
-python3 examples/fipc_demo.py ./build/portable/pixvqa
+python3 examples/fipc_demo.py ./build/cpu/pixvqa
 ```
 
 The example generates two pairs of 64 × 64 RGB frames at 25 fps using
