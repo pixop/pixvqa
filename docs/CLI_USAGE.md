@@ -97,8 +97,9 @@ Native metrics work immediately. In an Ubuntu source checkout, use
 # Full-reference ColorVideoVDP (opt-in, GPU-intensive):
 ./bin/pixvqa --metrics cvvdp --hdr-transfer pq -r reference.mp4 -t distorted.mp4
 
-# HDR-ChipQA (opt-in, host-memory-intensive):
-./bin/pixvqa --metrics hdr-chipqa -t distorted.mp4
+# HDR-ChipQA on compressed SDR or raw PQ
+./bin/pixvqa --metrics hdr-chipqa -t distorted-sdr.mp4
+./bin/pixvqa --metrics hdr-chipqa -t distorted-pq.yuv -s 1920x1080 -f 420p:10 --fps 30 --hdr-transfer pq
 ```
 
 **Resource limits:** CVVDP can use substantial **GPU VRAM**; HDR-ChipQA can use substantial **host RAM**, especially with several jobs in parallel. See [Performance considerations](LEARNED_METRICS.md#performance-considerations).
@@ -142,7 +143,7 @@ Groups interpret samples; they do not convert video pixel values. With `--qcs`, 
 | `cvvdp` | 10-bit 4:2:0 with declared format/rate | Yes, including mixed pairs | Yes |
 | `cvqa-hdr-nr` | No | SDR or HDR10 only | Yes |
 | `simplevqa` | No | Compressed SDR only (PQ/HLG rejected) | Yes |
-| `hdr-chipqa` | YUV420 8/10-bit (`-s`, `-f`, `--fps` for raw PQ/HLG) | Yes (SDR, PQ; HLG experimental) | Yes |
+| `hdr-chipqa` | YUV420 8/10-bit (10-bit and `--fps` for PQ/HLG) | SDR and experimental HLG. Use raw YUV for PQ. | Yes |
 
 Full-reference metrics compare matching frames in presentation order, stopping at the **shorter** input with a warning. Decode/I/O errors, truncated raw frames, and incompatible geometry remain errors. An NR-only invocation ignores `-r`.
 

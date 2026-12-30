@@ -7,7 +7,7 @@ PixVQA supports four optional Python-based video quality metrics. They are **not
 | `cvvdp` (ColorVideoVDP) | Full-reference, perceptual JOD | SDR, PQ and HLG; compressed and supported raw 10-bit YUV420 |
 | `cvqa-hdr-nr` (CompressedVQA-HDR NR) | No-reference | Compressed SDR and HDR10 |
 | `simplevqa` (SimpleVQA) | No-reference | Compressed SDR only |
-| `hdr-chipqa` (HDR-ChipQA) | No-reference, one score per video | SDR and PQ; experimental HLG; compressed or supported raw YUV420 |
+| `hdr-chipqa` (HDR-ChipQA) | No-reference, one score per video | SDR and experimental HLG in compressed or raw YUV420 files. PQ requires raw 10-bit YUV420 or decoded frames. |
 
 All four models also accept comparison frames through the
 [frame worker](FRAME_IPC.md#metric-behavior). See the individual

@@ -6,6 +6,10 @@ files and accepts decoded frames from video-compare. Native metrics are
 ready immediately. You can use them offline without installing Python,
 FFmpeg, GPU drivers or any models.
 
+The GitHub packages target Windows x64, macOS 15 or later on Apple
+Silicon, and Linux x86-64. The Linux build uses Ubuntu 24.04 and needs
+glibc 2.38 or later and libstdc++ with GLIBCXX_3.4.30.
+
 ## Score a video
 
 From the extracted folder, use two videos with matching dimensions and
@@ -60,7 +64,16 @@ reference and a test video.
 ./bin/pixvqa --metrics cvqa-hdr-nr -t encoded.mp4
 ./bin/pixvqa --metrics simplevqa -t encoded.mp4
 ./bin/pixvqa --metrics cvvdp -r original.mp4 -t encoded.mp4
-./bin/pixvqa --metrics hdr-chipqa -t encoded.mp4
+./bin/pixvqa --metrics hdr-chipqa -t encoded-sdr.mp4
+```
+
+For HDR-ChipQA on PQ video, use video-compare or supply raw 10-bit
+4:2:0 YUV to the file CLI. For a 1920×1080, 30 fps PQ input, you can
+decode it with the included FFmpeg. Raw video needs substantial disk space.
+
+```sh
+./bin/ffmpeg -i encoded-pq.mp4 -pix_fmt yuv420p10le -f rawvideo encoded-pq.yuv
+./bin/pixvqa --metrics hdr-chipqa -t encoded-pq.yuv -s 1920x1080 -f 420p:10 --fps 30 --hdr-transfer pq
 ```
 
 ## Use with video-compare
