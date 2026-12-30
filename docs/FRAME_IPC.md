@@ -741,16 +741,6 @@ checksum. Verify the checksum, extract into a new directory and follow the
 separately. A `no-vmaf` package can run the native metrics other than VMAF
 and CAMBI.
 
-### Draft releases
-
-Push a version tag such as `v0.3.0` or `v0.3.0-rc1` on a commit reachable
-from `main`. The [release workflow](../.github/workflows/release.yml) runs
-hosted QA and tests the extracted CPU worker on Linux x86-64, macOS arm64
-and Windows x86-64. Only workers with all native metrics, including SDR and
-HDR VMAF and CAMBI, are released. Each archive and its `.sha256` file go into a draft
-with generated release notes. A suffix such as `-rc1` marks a prerelease.
-Review the draft and publish it manually. Existing releases are left intact.
-
 ### Reference checks
 
 See [frame worker validation](dev/FRAME_WORKER_VALIDATION.md) for independent

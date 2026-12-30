@@ -95,8 +95,7 @@ if [[ -z "$LIB_A" ]]; then
 fi
 export PKG_CONFIG_PATH="$PC_DIR${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 resolved_pc="$(pkg-config --variable=pcfiledir libvmaf)"
-# MSYS2 can report the same directory as either D:/... or /d/....
-if [[ ! "$resolved_pc" -ef "$PC_DIR" ]]; then
+if [[ "$resolved_pc" != "$PC_DIR" ]]; then
   echo "build_libvmaf: incorrect pkg-config resolution: $resolved_pc (expected $PC_DIR)" >&2
   exit 1
 fi
