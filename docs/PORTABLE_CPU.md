@@ -23,13 +23,33 @@ if you trust the download and recognize the file as part of this package.
 1. Click **Done** in the alert.
 2. Open **System Settings → Privacy & Security** and scroll down to **Security**.
 3. Check the filename, click **Open Anyway** and confirm when prompted.
-4. Run `./bin/pixvqa --version` again. Repeat for each blocked library
-   until PixVQA prints its version.
+4. Retry the same command. Repeat for each blocked library until the
+   command prints its version.
 
-You may see separate prompts when you first use `ffmpeg`, `ffprobe` or
-`install-ai.command`, or after installing a new release. If macOS reports
+You may see another prompt for `install-ai.command` or need to repeat
+these steps after installing a new release. If macOS reports
 malware or says a file is damaged, stop and follow
 [Apple’s guidance](https://support.apple.com/en-us/102445).
+
+### Do I need to approve ffmpeg and ffprobe?
+
+- **video-compare** sends decoded frames to PixVQA. Neither command needs
+  approval for this workflow, even when using AI metrics.
+- **Native CLI metrics** such as PSNR, SSIM, VMAF and CAMBI use the FFmpeg
+  libraries directly. They do not launch either command.
+- **AI metrics on video files** can launch `ffprobe` to read metadata and
+  `ffmpeg` to decode frames, depending on the metric and input. This also
+  applies to the `sdr` and `pq` presets, which include CVQA-HDR-NR.
+
+For file-based AI analysis, you can approve both tools before your first
+run. From the extracted folder, run these commands **one at a time**.
+If macOS blocks a tool or library, follow the **Open Anyway** steps above.
+Wait until the first command prints its version before starting the second.
+
+```sh
+./bin/ffmpeg -version
+./bin/ffprobe -version
+```
 
 ## Score a video
 
@@ -75,6 +95,9 @@ frames. Existing Python installations and your system PATH stay unchanged.
 | Windows x64 | Double-click `install-ai.cmd` |
 | macOS on Apple Silicon | Open `install-ai.command` |
 | Linux x86-64 | Run `./install-ai.sh` |
+
+On macOS, see [First launch on macOS](#first-launch-on-macos) to approve
+the bundled FFmpeg tools before running the CLI examples.
 
 After setup you can run these examples offline. For SimpleVQA, choose an SDR
 clip at least eight seconds long. CVQA-HDR-NR needs at least two complete
